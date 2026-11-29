@@ -40,9 +40,21 @@
     if (!element || !element.animate) return;
     try { element.animate(keyframes, options); } catch (_) { /* Optional visual enhancement. */ }
   }
+  /* Sentinel for ambient (non-essential) motion: the HTML shell pauses ambient
+   * animations with an !important rule for reduced-motion users; any ambient
+   * selector's computed animation-name therefore collapses to 'none', so JS can
+   * ask the cascade instead of parsing media queries itself. */
+  function ambientOK() {
+    try {
+      if (typeof getComputedStyle !== 'function' || typeof document === 'undefined' || !document.querySelector) return true;
+      const probe = document.querySelector('.interface-kicker, .simulation-clock, .interface-status-dot');
+      if (!probe) return true;
+      return getComputedStyle(probe).animationName !== 'none';
+    } catch (_) { return true; }
+  }
   function panelEntrance(element) {
-    animate(element, [{ opacity: 0, transform: 'translateY(9px)' },
-      { opacity: 1, transform: 'translateY(0)' }], { duration: 240, easing: 'ease-out' });
+    animate(element, [{ opacity: .3, transform: 'translateY(12px) scale(.975)' },
+      { opacity: 1, transform: 'translateY(0) scale(1)' }], { duration: 340, easing: 'cubic-bezier(.2, 1.22, .3, 1)' });
   }
   function controlFeedback(element) {
     animate(element, [{ filter: 'brightness(1)' }, { filter: 'brightness(1.5)', offset: 0.35 },
@@ -62,9 +74,9 @@
     const rows = inner.querySelectorAll(':scope > li:not(.title)');
     const limit = Math.min(rows.length, 14);
     for (let i = 0; i < limit; i++) {
-      animate(rows[i], [{ transform: 'translateY(10px)' },
+      animate(rows[i], [{ transform: 'translateY(12px)' },
         { transform: 'translateY(0)' }],
-        { duration: 230, delay: i * 28, easing: 'ease-out' });
+        { duration: 320, delay: i * 28, easing: 'cubic-bezier(.2, 1.35, .32, 1)' });
     }
   }
   /* Accordion: opening a top-level category tab closes the others, so the
@@ -105,9 +117,9 @@
     if (!panel) return;
     const children = [...(panel.children || [])].slice(0, 12);
     children.forEach((child, i) => {
-      animate(child, [{ transform: 'translateY(14px)' },
-        { transform: 'translateY(0)' }],
-        { duration: 320, delay: 60 + i * 55, easing: 'cubic-bezier(.2,.9,.25,1)' });
+      animate(child, [{ transform: 'perspective(1100px) rotateX(38deg) translateY(26px)' },
+        { transform: 'perspective(1100px) rotateX(0deg) translateY(0)' }],
+        { duration: 460, delay: 60 + i * 55, easing: 'cubic-bezier(.17, 1.35, .3, 1)' });
     });
   }
   function startMotion() {
@@ -254,6 +266,7 @@
         expandExclusive(folder);
         cascadeReveal(folder);
       }
+      armTabSheen();
       return;
     }
     const control = target.closest(controlSelector);
@@ -290,4 +303,112 @@
     animate(control, [{ filter: 'brightness(1)' }, { filter: 'brightness(1.25)' },
       { filter: 'brightness(1)' }], { duration: 230, easing: 'ease-out' });
   });
+  /* ------------------------------------------------------------------
+   * Advanced motion runtime: ripple shockwaves, magnetic buttons, a
+   * travelling energy sweep on the open category tab, and a one-shot
+   * decode for the kicker. Everything here is finite WAAPI except the
+   * tab sheen (iterated), and everything is gated on the ambient sentinel.
+   * ------------------------------------------------------------------ */
+  const rippleSelector = '.main-menu-action, .main-menu-submit, .dg li.title, .sim-option-item';
+  document.addEventListener('pointerdown', event => {
+    if (!ambientOK()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const host = target && target.closest(rippleSelector);
+    if (!host) return;
+    const rect = host.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    const size = Math.max(12, Math.min(rect.width, rect.height) * 0.6);
+    const ring = document.createElement('span');
+    ring.className = 'click-ripple';
+    ring.style.width = size + 'px';
+    ring.style.height = size + 'px';
+    ring.style.left = ((event.clientX - rect.left) - size / 2) + 'px';
+    ring.style.top = ((event.clientY - rect.top) - size / 2) + 'px';
+    host.appendChild(ring);
+    const reach = (Math.hypot(rect.width, rect.height) / size) + 0.4;
+    animate(ring, [{ transform: 'scale(.35)', opacity: .95 },
+      { transform: 'scale(' + reach.toFixed(2) + ')', opacity: 0 }],
+      { duration: 640, easing: 'cubic-bezier(.16, .8, .26, 1)' });
+    const cleanup = () => { if (ring.parentNode) ring.parentNode.removeChild(ring); };
+    ring.addEventListener('animationfinish', cleanup, { once: true });
+    setTimeout(cleanup, 900);
+  }, true);
+
+  const magnetSelector = '.main-menu-action, .main-menu-submit';
+  let magnetEl = null, magnetRaf = 0, magnetX = 0, magnetY = 0;
+  document.addEventListener('pointermove', event => {
+    if (event.pointerType === 'touch' || !ambientOK()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const host = target && target.closest(magnetSelector);
+    if (magnetEl && magnetEl !== host) magnetEl.style.transform = '';
+    magnetEl = host;
+    if (!host) return;
+    magnetX = event.clientX; magnetY = event.clientY;
+    if (magnetRaf) return;
+    magnetRaf = requestAnimationFrame(() => {
+      magnetRaf = 0;
+      const rect = host.getBoundingClientRect();
+      const nx = (magnetX - (rect.left + rect.width / 2)) / (rect.width / 2 || 1);
+      const ny = (magnetY - (rect.top + rect.height / 2)) / (rect.height / 2 || 1);
+      host.style.transform = 'translate(' + (nx * 5).toFixed(2) + 'px, ' + (ny * 4).toFixed(2) + 'px)';
+    });
+  }, { passive: true });
+  document.addEventListener('pointerout', event => {
+    const target = event.target instanceof Element ? event.target : null;
+    const host = target && target.closest(magnetSelector);
+    if (host && !(event.relatedTarget && host.contains(event.relatedTarget))) host.style.transform = '';
+  });
+
+  let tabSheens = [];
+  function armTabSheen() {
+    tabSheens.forEach(sheen => { try { sheen.cancel(); } catch (_) { /* already gone */ } });
+    tabSheens = [];
+    if (!ambientOK() || typeof document.querySelectorAll !== 'function') return;
+    document.querySelectorAll('.dg.main > ul > li.folder > .dg > ul:not(.closed) > li.title').forEach(tab => {
+      try {
+        const sheen = tab.animate([{ backgroundPosition: '0% 0' }, { backgroundPosition: '200% 0' }],
+          { duration: 2300, iterations: Infinity, easing: 'linear' });
+        tabSheens.push(sheen);
+      } catch (_) { /* Sheen is decorative; tabs stay readable either way. */ }
+    });
+  }
+
+  /* One-shot decode for the kicker: glyphs resolve into the final string. */
+  function scrambleIn(element) {
+    const glyphs = '!<>-_\\/[]{}=+*^?#ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    const textNodes = [];
+    element.childNodes.forEach(node => {
+      if (node.nodeType === 3 && node.textContent.trim()) {
+        textNodes.push({ node, final: node.textContent });
+      }
+    });
+    if (!textNodes.length) return;
+    const steps = 24, frameMs = 38;
+    let frame = 0;
+    const tick = () => {
+      frame += 1;
+      const reveal = Math.pow(frame / steps, 1.55);
+      textNodes.forEach(({ node, final }) => {
+        const keep = Math.floor(final.length * reveal);
+        let out = '';
+        for (let i = 0; i < final.length; i += 1) {
+          const ch = final[i];
+          out += (i < keep || ch === ' ' || frame >= steps) ? ch : glyphs[(Math.random() * glyphs.length) | 0];
+        }
+        node.textContent = out;
+      });
+      if (frame < steps) setTimeout(tick, frameMs);
+      else textNodes.forEach(({ node, final }) => { node.textContent = final; });
+    };
+    tick();
+  }
+
+  try {
+    armTabSheen();
+    if (ambientOK()) {
+      const kicker = document.querySelector('.interface-kicker');
+      if (kicker) scrambleIn(kicker);
+    }
+  } catch (_) { /* Motion is decorative; the UI is fully usable without it. */ }
+
 })();
