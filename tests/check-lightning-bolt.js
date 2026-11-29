@@ -432,7 +432,9 @@ check('the curved network is fine and sparse, not a bloated white web',
     /cloudCurveProjection\(start, end, bow, skew, u, t, gradX, gradY\)/.test(displayShader) &&
     /adaptedUpstreamArtwork\(u, t, gradX, gradY\)/.test(displayShader));
   check('IC filters pre-thresholded upstream artwork',
-    /textureGrad\(lightningTex, vec2\(u, t\), gradX, gradY\)\.r/.test(displayShader));
+    (/adaptedUpstreamArtwork\(u, t, gradX, gradY\)/.test(displayShader) &&
+     /sampleArtworkCoverage\(lightningTex, u, t, gradX, gradY\)/.test(displayShader) &&
+     /textureGrad\(artworkTex, vec2\(u, t\), gradX, gradY\)\.r/.test(displayShader)));
 
   check('all IC variants use the already requested upstream bolt tile',
     /if \(wantedLightningTexNum >= lightningTexturesReady\)/.test(app) &&

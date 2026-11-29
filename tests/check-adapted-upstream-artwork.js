@@ -5,7 +5,8 @@ const s = fs.readFileSync('shaders/fragment/realisticDisplayShader.frag', 'utf8'
 const section = (a,b) => s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)));
 const artwork = section('float adaptedUpstreamArtwork(', '\n}\n');
 assert.match(artwork, /originalBoltBottomU - 0\.5/);
-assert.match(artwork, /textureGrad\(lightningTex, vec2\(u, t\), gradX, gradY\)\.r/);
+assert.match(artwork, /sampleArtworkCoverage\(lightningTex, u, t, gradX, gradY\)/);
+assert.match(fs.readFileSync('shaders/fragment/realisticDisplayShader.frag', 'utf8'), /textureGrad\(artworkTex, vec2\(u, t\), gradX, gradY\)\.r/);
 const flash = section('vec3 displayAdaptedFlash(', '\n}\n');
 assert.match(flash,/adaptedUpstreamArtwork\(u, t, gradX, gradY\)/);
 assert.match(flash,/positive \? 3600\.0 : 2400\.0/);

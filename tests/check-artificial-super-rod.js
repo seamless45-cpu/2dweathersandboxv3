@@ -86,9 +86,9 @@ check('rod types are uploaded to both shader programs with dirty tracking',
   /uploadLightningRodUniforms\(lightningLocationProgram\)/.test(app) && /uploadLightningRodUniforms\(realisticDisplayProgram\)/.test(app));
 check('super rod extends reach, guaranteed capture, visible height, tip termination and preview',
   /radiusMeters \* \(superRod \? 2\.5 : 1\.0\)/.test(location) &&
-  /winningRod\.z > 0\.5 \? 0\.70 : 0\.35/.test(location) &&
+  /winningRod\.z > 0\.5 && winningRod\.z < 1\.5\) \? 0\.70 : 0\.35/.test(location) &&
   /sqrt\(max\(2\.0 \* strikingDistance \* heightMeters/.test(location) &&
-  /rodHeight \* \(rod\.z > 0\.5 \? 1\.8 : 1\.0\)/.test(display) &&
+  /rodHeight \* \(\(rod\.z > 0\.5 && rod\.z < 1\.5\) \? 1\.8 : 1\.0\)/.test(display) &&
   /float thisRodHeight = rodHeight \* \(isSuperRod \? 1\.8 : 1\.0\)/.test(display) &&
   /cursor\.w >= 5\.0/.test(cursor));
 check('superbolt rod capture still preserves 9–37 km range',
@@ -110,7 +110,7 @@ check('manual strike pass runs when precipitation is disabled and acknowledges o
 check('artificial channel and rod share the same extended animation clock and lifetime',
   /artificialMeta\(meta\.z\)[\s\S]{0,120}\* 4\.0/.test(common) &&
   /\(iterNum - lightningStartIterNum\) \/ 20\.0/.test(display) &&
-  /\(iterNum - strikeData\[START_ITERNUM\]\) \/ 20\.0/.test(display));
+  /\(iterNum - strikeData\[START_ITERNUM\]\) \/ \(abs\(strikeMeta\.y - 7\.0\) < 0\.25 \? 120\.0 : 20\.0\)/.test(display));
 // Propagation remains attached, including every sub-branch; growth begins only
 // after the feeder reaches the common anvil root and the relevant parent joint is complete.
 const smoothstep = (edge0, edge1, value) => {

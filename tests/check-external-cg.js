@@ -105,7 +105,7 @@ check('lightningLocationShader.frag gates external positive CG on cloud temperat
 check('realisticDisplayShader.frag draws external positive CG via displayExternalLightning and illuminates origin + ground',
   /vec3 displayExternalLightning\(/.test(displayShader) &&
   /vec4 lightningMeta = texelFetch\(lightningDataTex, ivec2\(slot, 1\), 0\);/.test(displayShader) &&
-  /bool isExternalPositive = !isFlash && abs\(lightningMeta\.y - 1\.0\) < 0\.25;/.test(displayShader) &&
+  /bool isExternalPositive = !isFlash && abs\(lightningMeta\.y - 1\.0\) < 0\.25 && !isGeneratorStrike;/.test(displayShader) &&
   /if \(isExternalPositive\) \{/.test(displayShader) &&
   /originDist/.test(displayShader),
   'external positive CG must arch from storm origin to distant ground and light both ends');

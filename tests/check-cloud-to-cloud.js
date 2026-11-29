@@ -87,8 +87,8 @@ check('lightningLocationShader.frag defines selectCloudToCloudTarget and both -C
   'meta row 1 must encode polarity 2.0 (-CC) and 3.0 (+CC) with targetY in .z');
 
 check('realisticDisplayShader.frag separates External +CG (meta.y == 1.0), -CC (2.0), and +CC (3.0)',
-  /bool isExternalPositive = !isFlash && abs\(lightningMeta\.y - 1\.0\) < 0\.25;/.test(displayShader) &&
-  /bool isCloudToCloud = !isFlash && lightningMeta\.y >= 1\.5;/.test(displayShader) &&
+  /bool isExternalPositive = !isFlash && abs\(lightningMeta\.y - 1\.0\) < 0\.25 && !isGeneratorStrike;/.test(displayShader) &&
+  /bool isCloudToCloud = !isFlash && lightningMeta\.y >= 1\.5 && !isChargeStrike && !isGeneratorStrike;/.test(displayShader) &&
   /bool isPositiveCC = isCloudToCloud && lightningMeta\.y >= 2\.5;/.test(displayShader) &&
   /vec3 displayCloudToCloudLightning\(/.test(displayShader),
   'all four lightning modes must dispatch cleanly without overlap');
