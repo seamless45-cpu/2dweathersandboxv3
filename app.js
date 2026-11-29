@@ -683,8 +683,8 @@ const guiControls_default = {
   realDewPoint : false, // show real dew point in graph, instead of dew point with cloud water included
   enablePrecipitation : true,
   showDrops : false,
-  showChargeParticles : true,   // glints on the charged carriers; physics continues while hidden
-  chargeParticleLightning : true, // carriers recombine into their own discharges (Physics > Charge Particle Discharge)
+  showChargeParticles : false,  // Physics > Render Charge Particles; off by default like every charge toggle
+  chargeParticleLightning : false, // Physics > Charge Particle Discharge; off by default
   paused : false,
   IterPerFrame : 10,
   auto_IterPerFrame : true,
@@ -6302,6 +6302,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       .onChange(function() {});
     if (chargeParticleDischargeController.domElement)
       chargeParticleDischargeController.domElement.title = 'Ice crystals (lofted, positive) and graupel (settling, negative) germinate in the supercooled mixed-phase layer, gather charge, and recombine into their own discharges when they reach the breakdown floor. Restroke count scales with the charge that recombined.';
+    const showChargeParticlesController = physics_folder
+      .add(guiControls, 'showChargeParticles')
+      .name('Render Charge Particles')
+      .listen();
+    if (showChargeParticlesController.domElement)
+      showChargeParticlesController.domElement.title = 'Shows or hides the charged-particle glints drifting through the mixed-phase layer. Hiding them skips their display draw; the carriers still drift, charge and discharge on their own field lines. Every charge toggle in this folder is off by default.';
 
     const chargeSeparationStatusController = physics_folder.add(chargeSeparationStatus, 'text').name('Lightning Source').listen();
     const chargeSeparationStatusInput = chargeSeparationStatusController.domElement.querySelector('input');
@@ -6529,9 +6535,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       });
     performanceFolder.add(guiControls, 'showDrops')
       .name('Render Precipitation Particles')
-      .listen();
-    performanceFolder.add(guiControls, 'showChargeParticles')
-      .name('Render Charge Particles')
       .listen();
     weatherStationsVisibilityController = performanceFolder.add(guiControls, 'showWeatherStations')
       .name('Weather Station Overlays')
@@ -7917,8 +7920,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-11-29.1'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-11-29.1')
+    loadSourceFile('shaders/common.glsl?v=2026-11-29.2'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-11-29.2')
   ]);
 
   const [
@@ -8001,7 +8004,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-11-29.1').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-11-29.2').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9052,7 +9055,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-11-29.1');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-11-29.2');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -9361,6 +9364,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.useProgram(chargeParticleProgram);
   gl.uniform1i(gl.getUniformLocation(chargeParticleProgram, 'baseTex'), 0);
   gl.uniform1i(gl.getUniformLocation(chargeParticleProgram, 'waterTex'), 1);
+  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'velocityToMs'), cellHeight / (timePerIteration * 3600.0)); // raw velocity -> m/s
   gl.uniform2f(gl.getUniformLocation(chargeParticleProgram, 'resolution'), sim_res_x, sim_res_y);
   gl.uniform2f(gl.getUniformLocation(chargeParticleProgram, 'texelSize'), texelSizeX, texelSizeY);
   gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'dryLapse'), dryLapse);
@@ -10113,11 +10117,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
             // Charge particles: the carriers drift, gather charge, and recombine on
             // their own field lines, writing their discharges into a 1×1 additive
-            // feedback texel. Runs with precipitation; the carriers are what make
-            // strikes when they let go, and they keep moving when the precipitation
-            // toggle is off (the storm does not stop being charged because the drops
-            // stopped rendering).
-            if (guiControls.enablePrecipitation || guiControls.chargeParticleLightning) {
+            // feedback texel. The pass only runs while a charge toggle is on
+            // (Physics folder) — with everything off it costs nothing at all, and
+            // the discharge feedback texel is idle.
+            if (guiControls.chargeParticleLightning || guiControls.showChargeParticles) {
               if (chargeParticleEven) {
                 srcVAO = chargeParticleVao_0;
                 destTF = chargeParticleTF_1;
@@ -10946,6 +10949,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // additive: the glints are tiny emitters, not surfaces
         gl.blendFunc(gl.ONE, gl.ONE);
         gl.useProgram(chargeParticleDisplayProgram);
+        gl.uniform1f(getUniformLoc(chargeParticleDisplayProgram, 'uTime'), (performance.now() * 0.001) % 3600.0);
         gl.uniform2f(getUniformLoc(chargeParticleDisplayProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
         gl.uniform3f(getUniformLoc(chargeParticleDisplayProgram, 'view'), renderViewX, renderViewY, cam.curZoom);
         gl.bindVertexArray(chargeParticleEven ? chargeParticleVao_0 : chargeParticleVao_1);
@@ -11789,7 +11793,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-11-29.1');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-11-29.2');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
