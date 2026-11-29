@@ -29,19 +29,19 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Weather Sandbox" />
-    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-11-28.9" />
-    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-11-28.9" />
+    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-11-28.10" />
+    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-11-28.10" />
     <script type="text/javascript" src="libraries/dat.gui.min.js"></script>
     <script type="text/javascript" src="libraries/pako.min.js"></script>
     <script type="text/javascript" src="libraries/chart.js"></script>
     <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js"></script>
     <!-- Complex charge separation system (Physics folder). Defines window.ComplexChargeSeparation;
          inert until the Physics > Complex Charge Separation toggle is enabled (off by default). -->
-    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-11-28.9"></script>
-    <script type="text/javascript" src="app.js?v=2026-11-28.9"></script>
+    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-11-28.10"></script>
+    <script type="text/javascript" src="app.js?v=2026-11-28.10"></script>
     <script type="text/javascript" src="pwa.js"></script>
-    <script defer src="sci-fi-ui.js?v=2026-11-28.9"></script>
-    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-11-28.9">
+    <script defer src="sci-fi-ui.js?v=2026-11-28.10"></script>
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-11-28.10">
     <style>
         #dg-new-constructor { box-shadow: none; }
 
@@ -105,8 +105,102 @@
             to { transform: translateX(100%); }
         }
 
+        /* -------------------------------------------------------------------
+           Ambient motion layer — the sci-fi theme breathes here. One-shot
+           and looping animations for HUD chrome, the deck and the menus;
+           interaction feedback stays in sci-fi-ui.js as finite JS motion.
+           All from-states keep a visible opacity floor so nothing can be
+           stranded invisibly if the animation clock stalls.
+           ------------------------------------------------------------------- */
+        @keyframes watermark-bre {
+            0%, 100% { opacity: .38; letter-spacing: .3em; }
+            50% { opacity: .95; letter-spacing: .36em; }
+        }
+        @keyframes chip-pulse {
+            0%, 100% { opacity: .4; }
+            50% { opacity: .95; }
+        }
+        @keyframes hud-in {
+            from { opacity: .25; transform: translateY(-20px) scale(.96); }
+            55% { opacity: 1; }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes clock-sheen {
+            0%, 55% { left: -18%; opacity: 0; }
+            64% { opacity: .9; }
+            88%, 100% { left: 118%; opacity: 0; }
+        }
+        @keyframes station-in {
+            from { opacity: .2; transform: translateX(-20px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+        @keyframes wheel-dot {
+            0% { transform: translateY(-2px) scale(.7); opacity: 0; }
+            35% { opacity: 1; }
+            78%, 100% { transform: translateY(10px) scale(1.15); opacity: 0; }
+        }
+        @keyframes marker-idle {
+            0%, 100% { opacity: .8; }
+            50% { opacity: 1; }
+        }
+        @keyframes toast-pop {
+            0% { opacity: .25; transform: translate(-50%, -50%) scale(.88); letter-spacing: .3em; }
+            45% { transform: translate(-50%, -50%) scale(1.05); }
+            100% { opacity: 1; transform: translate(-50%, -50%) scale(1); letter-spacing: normal; }
+        }
+        @keyframes legend-in {
+            from { opacity: .25; transform: translateX(-50%) translateY(14px) scale(.9); }
+            to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+        }
+        @keyframes menu-iris {
+            from { opacity: .25; transform: translateY(-8px) scaleY(.76); }
+            60% { transform: translateY(0) scaleY(1.06); }
+            to { opacity: 1; transform: translateY(0) scaleY(1); }
+        }
+        @keyframes status-blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: .3; }
+        }
+        @keyframes kicker-sheen {
+            from { background-position: 0% 0; }
+            to { background-position: 220% 0; }
+        }
+        @keyframes prompt-line {
+            from { opacity: .32; }
+            to { opacity: 1; }
+        }
+        @keyframes accent-breathe {
+            0%, 100% { width: 40px; opacity: .5; }
+            50% { width: 96px; opacity: 1; }
+        }
+        @keyframes grid-drift {
+            from { background-position: 0 0, 0 0, 0 0; }
+            to { background-position: 96px 48px, 96px 48px, 0 0; }
+        }
+        @keyframes clock-flicker {
+            0%, 91%, 94.5%, 98%, 100% { border-color: rgba(125, 210, 214, .35); }
+            92.5% { border-color: #b8fffb; }
+            96.5% { border-color: #69dde0; }
+        }
+        .dg.ac .dg.main > ul:not(:has(> li.folder > .dg > ul:not(.closed)))::after { animation: watermark-bre 3.1s ease-in-out infinite; }
+        #deckReopenBtn::after { animation: chip-pulse 2.2s ease-in-out infinite; }
+        .simulation-clock::before { animation: clock-sheen 4.8s ease-in-out infinite; }
+        .weather-station { animation: station-in .42s ease-out; }
+        .weather-station .scroller { animation: wheel-dot 1.5s ease-in-out infinite; }
+        .weather-station-marker img { animation: marker-idle 2.8s ease-in-out infinite; }
+        .display-mode-toast.is-visible { animation: toast-pop .36s cubic-bezier(.2, 1.25, .3, 1); }
+        .diagnostic-legend:not([hidden]) { animation: legend-in .32s cubic-bezier(.2, 1.2, .3, 1); }
+        .sim-option-menu { animation: menu-iris .26s cubic-bezier(.2, 1.15, .3, 1); }
+        .interface-status-dot { animation: status-blink 1.6s steps(2, jump-none) infinite; }
+        .interface-kicker { animation: kicker-sheen 4.2s linear infinite; }
+        .main-menu-prompt::before, .main-menu-prompt::after { animation: prompt-line 2.6s ease-in-out infinite alternate; }
+        .tips h2::after, .controls h2::after, .support h1::after, .example-files h3::after { animation: accent-breathe 3.4s ease-in-out infinite; }
+        #IntroScreen { animation: grid-drift 46s linear infinite; }
+        .simulation-clock { animation: hud-in .5s cubic-bezier(.2, 1.18, .3, 1), clock-flicker 7.3s steps(1, end) infinite; }
+
         @media (prefers-reduced-motion: reduce) {
-            .loading-screen, .loading-screen *, .dg.ac .dg.main::after {
+            .loading-screen, .loading-screen *, .dg.ac .dg.main::after,
+            .simulation-clock, #IntroScreen {
                 animation: none !important;
             }
             .interface-status-dot, .interface-kicker, .main-menu-prompt::before, .main-menu-prompt::after,
@@ -1816,7 +1910,7 @@
         }
 
     </style>
-    <link rel="stylesheet" href="sci-fi-ui.css?v=2026-11-28.9" />
+    <link rel="stylesheet" href="sci-fi-ui.css?v=2026-11-28.10" />
 </head>
 
 <body id="body" onload="updateSetupSliders();">

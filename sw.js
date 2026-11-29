@@ -23,7 +23,7 @@
 
 'use strict';
 
-const VERSION = '2026-11-28.9';
+const VERSION = '2026-11-28.10';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -52,6 +52,12 @@ const PRECACHE = [
   './resources/sounds/ui/slider.wav',
   './resources/sounds/ui/toggle.wav',
   './resources/fonts/orbitron-variable.ttf',
+  './resources/fonts/rajdhani-latin-500-normal.woff2',
+  './resources/fonts/rajdhani-latin-600-normal.woff2',
+  './resources/fonts/rajdhani-latin-700-normal.woff2',
+  './resources/fonts/share-tech-mono-latin-400-normal.woff2',
+  './resources/fonts/rajdhani-OFL.txt',
+  './resources/fonts/share-tech-mono-OFL.txt',
   './lightningGenerator.js',
   './upstreamLightningGenerator.js',
   './physics/chargeSeparation.js',
