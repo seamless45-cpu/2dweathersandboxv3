@@ -683,6 +683,8 @@ const guiControls_default = {
   realDewPoint : false, // show real dew point in graph, instead of dew point with cloud water included
   enablePrecipitation : true,
   showDrops : false,
+  showChargeParticles : true,   // glints on the charged carriers; physics continues while hidden
+  chargeParticleLightning : true, // carriers recombine into their own discharges (Physics > Charge Particle Discharge)
   paused : false,
   IterPerFrame : 10,
   auto_IterPerFrame : true,
@@ -741,6 +743,7 @@ const artificialVariantUniforms = {
   cc_positive: 4,
   positive_cg: 5,
   superbolt: 6,
+  lightning_generator: 8,
   hyperbolt: 12
 };
 
@@ -778,6 +781,12 @@ var displayWeatherStations = true;
 var sunIsUp = true;
 
 var airplaneMode = false;
+
+// Lightning-generator rods: a placed device that scans the sky above it for a
+// nearby cloud and pulls a single return stroke down into its tip. Reach is in
+// meters; the strike itself lasts about half a second on the stretched clock
+// the slot manager gives it.
+const LIGHTNING_GENERATOR_REACH_M = 1200;
 
 var dropletFollowID = -1;
 
@@ -995,6 +1004,8 @@ const timePerIteration = 0.00008; // in hours (0.00008 = 0.288 sec, at 40m cell 
 
 var NUM_DROPLETS;
 const NUM_DROPLETS_DEVIDER = 25; // 25
+var NUM_CHARGE_PARTICLES;
+const NUM_CHARGE_PARTICLES_DEVIDER = 60; // fewer carriers than droplets; each one counts double
 
 let hdrFBO;
 let temporalHistoryTexture;
@@ -2733,6 +2744,7 @@ let weatherStations = []; // array holding all weather stations
 let lightningRods = [];
 let lightningRodsVersion = 0;
 let lightningRodCaptures = 0;
+var lastLightningGeneratorScanIteration = -1e9;
 const SUPER_LIGHTNING_ROD_REACH_MULT = 2.5;
 const lightningRodStatus = { placed : '0 (0 hits)' };
 
@@ -2835,6 +2847,7 @@ async function startSimulationFromUserAction()
     }
 
     NUM_DROPLETS = cellCount / NUM_DROPLETS_DEVIDER;
+    NUM_CHARGE_PARTICLES = Math.max(64, Math.floor(cellCount / NUM_CHARGE_PARTICLES_DEVIDER));
     SETUP_MODE = true;
     try {
       await setLoadingBar('Preparing new simulation');
@@ -2888,6 +2901,7 @@ async function startSimulationFromUserAction()
     }
 
     const loadedDropletCount = cellCount / NUM_DROPLETS_DEVIDER;
+    const loadedChargeParticleCount = Math.max(64, Math.floor(cellCount / NUM_CHARGE_PARTICLES_DEVIDER));
     const baseTexture = readArray(Float32Array, cellCount * 4, 'air data');
     const waterTexture = readArray(Float32Array, cellCount * 4, 'water data');
     const wallTexture = readArray(Int8Array, cellCount * 4, 'terrain data');
@@ -2916,6 +2930,7 @@ async function startSimulationFromUserAction()
     sim_res_x = loadedWidth;
     sim_res_y = loadedHeight;
     NUM_DROPLETS = loadedDropletCount;
+    NUM_CHARGE_PARTICLES = loadedChargeParticleCount;
     weatherStations = loadedWeatherStations;
     guiControlsFromSaveFile = loadedSettings;
     saveFileName = file.name.includes('.') ? file.name.split('.').slice(0, -1).join('.') : file.name;
@@ -3114,7 +3129,7 @@ async function prepareSounding()
     soundingData = nextSoundingData;
 }
 
-async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initialRainDrops)
+async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initialRainDrops, initialChargeParticles)
 {
   // A rod belongs to the terrain it was planted on, so a new simulation (or a
   // loaded save file) starts without any.
@@ -3126,7 +3141,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   let cleanupOptionLists;
   let loadedShaderCount = 0;
-  const totalShaderCount = 30;
+  const totalShaderCount = 36;
 
   await setLoadingBar();
 
@@ -5956,6 +5971,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         'Weather Station' : 'TOOL_STATION',
         'Lightning Rod' : 'TOOL_LIGHTNING_ROD',
         'Super Lightning Rod' : 'TOOL_SUPER_LIGHTNING_ROD',
+        'Lightning Generator' : 'TOOL_LIGHTNING_GENERATOR',
         'Artificial Lightning' : 'TOOL_ARTIFICIAL_LIGHTNING',
       })
       .name('Tool')
@@ -6279,6 +6295,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const chargeSeparationToggleElement = chargeSeparationController.domElement;
     if (chargeSeparationToggleElement)
       chargeSeparationToggleElement.title = 'Non-inductive graupel–ice charging (Takahashi): lightning fires where strong updrafts, supercooled liquid water and ice coexist, charged by graupel–crystal collisions and the reversal temperature. Off (the default) keeps the legacy cloud-density trigger.';
+    const chargeParticleDischargeController = physics_folder
+      .add(guiControls, 'chargeParticleLightning')
+      .name('Charge Particle Discharge')
+      .listen()
+      .onChange(function() {});
+    if (chargeParticleDischargeController.domElement)
+      chargeParticleDischargeController.domElement.title = 'Ice crystals (lofted, positive) and graupel (settling, negative) germinate in the supercooled mixed-phase layer, gather charge, and recombine into their own discharges when they reach the breakdown floor. Restroke count scales with the charge that recombined.';
+
     const chargeSeparationStatusController = physics_folder.add(chargeSeparationStatus, 'text').name('Lightning Source').listen();
     const chargeSeparationStatusInput = chargeSeparationStatusController.domElement.querySelector('input');
     if (chargeSeparationStatusInput)
@@ -6506,6 +6530,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     performanceFolder.add(guiControls, 'showDrops')
       .name('Render Precipitation Particles')
       .listen();
+    performanceFolder.add(guiControls, 'showChargeParticles')
+      .name('Render Charge Particles')
+      .listen();
     weatherStationsVisibilityController = performanceFolder.add(guiControls, 'showWeatherStations')
       .name('Weather Station Overlays')
       .onChange(setWeatherStationsVisible)
@@ -6566,6 +6593,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       'Temporal Anti-Aliasing': ['Blends a small amount of the previous frame into the current frame to reduce flicker and jagged edges. History is neighborhood-clamped and reset on camera or display-mode changes; this is screen-space smoothing, not motion-reprojected TAA.', 'Low to medium', 'medium'],
       'Super Sharp Detail Mode': ['Increases the rendering pixel ratio by 2x (4x total rendered pixels across HDR, bloom, and post-processing) for razor-sharp details. Shows a warning before turning on.', 'Very high (4x pixel load & VRAM)', 'high'],
       'Render Precipitation Particles': ['Shows or hides individual falling-particle markers. Hiding them skips their display draw; precipitation simulation and deposition continue.', 'Low to medium', 'medium'],
+      'Render Charge Particles': ['Shows or hides the charged-particle glints drifting through the mixed-phase layer. Hiding them skips their display draw; the carriers still drift, charge and discharge on their own field lines.', 'Low', 'low'],
       'Weather Station Overlays': ['Hides or updates station cards and charts. Hiding them can reduce browser rendering overhead; weather station measurements continue.', 'Low to medium', 'low'],
       'Iterations / Frame': ['Controls how many weather simulation steps run per rendered frame. Fewer steps reduce GPU work per frame but slow simulated-time progress; higher values can reduce frame rate.', 'High, with simulation-speed tradeoff', 'high'],
       'Auto Adjust': ['Automatically changes simulation steps per frame to meet the selected Auto FPS Target. This changes simulation-time throughput, not the result of an individual step. Unlocked leaves the iteration count unchanged and lets the browser run at the display refresh rate.', 'Medium, with simulation-speed tradeoff', 'medium'],
@@ -7310,7 +7338,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   canvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
   canvas.addEventListener('contextmenu', function(e) {
-    if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD')
+    if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR')
       e.preventDefault();
   });
   graphCanvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
@@ -7361,7 +7389,93 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // Plant a lightning rod where the user clicked. Returns true when a rod was
   // placed; clicking the open sky (or a column without ground) does nothing,
   // because a mast standing in mid-air looks wrong.
-  function tryPlaceLightningRod(simXpos, simYpos, isSuper = false)
+  // Lightning generator: a rod that pulls a single return stroke out of a
+  // nearby cloud and down into its own dome. The rod does not wait for a
+  // storm to decide on it — once a cloud climbs into reach above the tip, the
+  // generator fires on demand (with a cooldown), and the channel runs from
+  // the cloud down to the tip. Placed with the Lightning Generator tool.
+  const LIGHTNING_GENERATOR_CLOUD_THRESHOLD = 0.30;
+  const LIGHTNING_GENERATOR_REACH_M = 1200;
+  const LIGHTNING_GENERATOR_COOLDOWN_ITERATIONS = 90;  // ~26 simulation-seconds between discharges
+  const LIGHTNING_GENERATOR_SWEEP_CELLS = 6;           // horizontal search half-width, in cells
+  let lightningGeneratorColumnValues = new Float32Array(0);
+
+  function findCloudOverGeneratorRod(rod)
+  {
+    const cellHeightM = guiControls.simHeight / sim_res_y;
+    const cellX = clamp(Math.floor(clamp(rod.x, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
+    const rodWorldHeightCells = clamp(720.0 / cellHeightM, 8.0, 70.0);
+    const tipCell = clamp(Math.floor(rod.y * sim_res_y + rodWorldHeightCells), 1, sim_res_y - 2);
+    const tipY = (tipCell + 0.5) / sim_res_y;
+    const reachCells = Math.min(Math.floor(LIGHTNING_GENERATOR_REACH_M / cellHeightM), sim_res_y - 1 - tipCell);
+    if (reachCells < 2)
+      return null;
+    const sweep = LIGHTNING_GENERATOR_SWEEP_CELLS;
+    const x0 = clamp(cellX - sweep, 0, sim_res_x - 1);
+    const x1 = clamp(cellX + sweep, 0, sim_res_x - 1);
+    const w = x1 - x0 + 1;
+    const h = reachCells;
+    if (lightningGeneratorColumnValues.length !== w * h * 4)
+      lightningGeneratorColumnValues = new Float32Array(w * h * 4);
+    const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
+      gl.readBuffer(gl.COLOR_ATTACHMENT1); // water texture
+      gl.readPixels(x0, tipCell + 1, w, h, gl.RGBA, gl.FLOAT, lightningGeneratorColumnValues);
+    } catch (error) {
+      console.warn('Lightning generator could not read the cloud field.', error);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+      return null;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+
+    for (let row = 0; row < h; row++) { // nearest cloud wins: the channel reaches no higher than the deck above
+      let bestCloud = LIGHTNING_GENERATOR_CLOUD_THRESHOLD;
+      let bestCol = -1;
+      for (let col = 0; col < w; col++) {
+        const cloud = lightningGeneratorColumnValues[(row * w + col) * 4 + 1];
+        if (cloud > bestCloud) {
+          bestCloud = cloud;
+          bestCol = col;
+        }
+      }
+      if (bestCol >= 0) {
+        const sourceX = mod((x0 + bestCol + 0.5) / sim_res_x, 1.0);
+        const sourceY = (tipCell + 1 + row + 0.5) / sim_res_y;
+        return { sourceX : sourceX, sourceY : sourceY, tipY : tipY };
+      }
+    }
+    return null;
+  }
+
+  function tryLightningGeneratorStrike()
+  {
+    if (pendingArtificialLightning.length > 0)
+      return; // the queue is busy with a user click or a pending discharge
+    for (let r = 0; r < lightningRods.length; r++) {
+      const rod = lightningRods[r];
+      if (!rod.isGenerator)
+        continue;
+      const lastFire = rod.lastGeneratorIteration === undefined ? -Infinity : rod.lastGeneratorIteration;
+      if (iterNum - lastFire < LIGHTNING_GENERATOR_COOLDOWN_ITERATIONS)
+        continue;
+      const hit = findCloudOverGeneratorRod(rod);
+      if (!hit)
+        continue;
+      pendingArtificialLightning.push({
+        x : mod(rod.x, 1.0),
+        y : hit.sourceY,
+        tipY : hit.tipY,
+        variant : 'lightning_generator',
+        cloudSource : { x : hit.sourceX }
+      });
+      rod.lastGeneratorIteration = iterNum;
+      artificialLightningStatus.status = 'Generator discharge queued';
+      return; // one discharge per frame
+    }
+  }
+
+  function tryPlaceLightningRod(simXpos, simYpos, isSuper = false, isGenerator = false)
   {
     if (!Number.isFinite(simXpos) || !Number.isFinite(simYpos))
       return false;
@@ -7378,7 +7492,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const rodX = mod((cellX + 0.5) / sim_res_x, 1.0);
     if (lightningRods.some(rod => (guiControls.wrapHorizontally ? Math.abs(mod(rod.x - rodX + 0.5, 1.0) - 0.5) : Math.abs(rod.x - rodX)) * sim_res_x < 2))
       return false; // a rod already stands here
-    lightningRods.push({ x : rodX, y : (surfaceCell + 1) / sim_res_y, isSuper });
+    lightningRods.push({ x : rodX, y : (surfaceCell + 1) / sim_res_y, isSuper : isSuper, isGenerator : isGenerator });
     lightningRodsVersion++;
     updateLightningRodStatus();
     return true;
@@ -7416,7 +7530,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function placeLightningRodAtClientPoint(clientX, clientY)
   {
     const rect = canvas.getBoundingClientRect();
-    return tryPlaceLightningRod(screenToSimX(clientX - rect.left), screenToSimY(clientY - rect.top), guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD');
+    return tryPlaceLightningRod(screenToSimX(clientX - rect.left), screenToSimY(clientY - rect.top),
+                                guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD',
+                                guiControls.tool == 'TOOL_LIGHTNING_GENERATOR');
   }
 
   function removeLightningRodAtClientPoint(clientX, clientY)
@@ -7473,14 +7589,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           weatherStations.push(new Weatherstation(simXpos, simYpos)); // add weather station
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING') {
         queueArtificialLightningAtClientPoint(e.clientX, e.clientY);
-      } else if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD') {
+      } else if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR') {
         // Shift+click removes the nearest rod; normal left-click plants a mast on the terrain
         if (e.shiftKey)
           removeLightningRodAtClientPoint(e.clientX, e.clientY);
         else
           placeLightningRodAtClientPoint(e.clientX, e.clientY);
       }
-    } else if (e.button == 2 && !SETUP_MODE && (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD')) {
+    } else if (e.button == 2 && !SETUP_MODE && (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR')) {
       removeLightningRodAtClientPoint(e.clientX, e.clientY);
     } else if (e.button == 1) {
       // middle mouse button
@@ -7518,7 +7634,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       if (SETUP_MODE) {
         startSimulation();
-      } else if ((guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD') && event.changedTouches.length) {
+      } else if ((guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR') && event.changedTouches.length) {
         placeLightningRodAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING' && event.changedTouches.length) {
         queueArtificialLightningAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
@@ -7732,6 +7848,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // reload simulation
       if (initialRainDrops) { // if loaded from save file
         setupPrecipitationBuffers();
+        setupChargeParticleBuffers();
         setupTextures().catch(error => {
           console.error('The textures could not be restored.', error);
           alert('The simulation textures could not be restored: ' + (error instanceof Error ? error.message : String(error)));
@@ -7800,8 +7917,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-11-28.10'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-11-28.10')
+    loadSourceFile('shaders/common.glsl?v=2026-11-29.1'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-11-29.1')
   ]);
 
   const [
@@ -7836,7 +7953,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     isolateBrightPartsShader,
     bloomBlurShader,
     precipitationVertexShader,
-    precipitationShader
+    precipitationShader,
+    chargeParticleVertexShader,
+    chargeParticleShader,
+    chargeParticleDisplayVertexShader,
+    chargeParticleDisplayShader
   ] = await Promise.all([
     'simShader.vert',
     'dispShader.vert',
@@ -7869,14 +7990,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     'isolateBrightPartsShader.frag',
     'bloomBlurShader.frag',
     'precipitationShader.vert',
-    'precipitationShader.frag'
+    'precipitationShader.frag',
+    'chargeParticleShader.vert',
+    'chargeParticleShader.frag',
+    'chargeParticleDisplayShader.vert',
+    'chargeParticleDisplayShader.frag'
   ].map(name => loadShader(name)));
 
   // Complex charge separation (Physics folder). Fetched separately and never
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-11-28.10').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-11-29.1').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -7902,6 +8027,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const airQualityDisplayProgram = createProgram(dispVertexShader, airQualityDisplayShader);
   const humidityDisplayProgram = createProgram(dispVertexShader, humidityDisplayShader);
   const precipDisplayProgram = createProgram(precipDisplayVertexShader, precipDisplayShader);
+  const chargeParticleProgram = createProgram(chargeParticleVertexShader, chargeParticleShader, [ 'position_out', 'charge_out', 'carrier_out', 'age_out', 'seed_out' ]);
+  const chargeParticleDisplayProgram = createProgram(chargeParticleDisplayVertexShader, chargeParticleDisplayShader);
   const universalDisplayProgram = createProgram(dispVertexShader, universalDisplayShader);
   const reflectivityDisplayProgram = createProgram(dispVertexShader, reflectivityDisplayShader);
   const capeDisplayProgram = createProgram(dispVertexShader, capeDisplayShader);
@@ -8053,6 +8180,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const precipVertexBuffer_1 = gl.createBuffer();
   const precipitationTF_1 = gl.createTransformFeedback();
 
+  // Charge particle pool (transform feedback; see the charge-particle block below)
+  const chargeParticleVao_0 = gl.createVertexArray();
+  const chargeParticleBuffer_0 = gl.createBuffer();
+  const chargeParticleTF_0 = gl.createTransformFeedback();
+  const chargeParticleVao_1 = gl.createVertexArray();
+  const chargeParticleBuffer_1 = gl.createBuffer();
+  const chargeParticleTF_1 = gl.createTransformFeedback();
+
 
   var rainDrops;
 
@@ -8161,6 +8296,71 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.bindVertexArray(fluidVao);         // set screenfilling rect again
   }
 
+  // Charge particles: same transform-feedback ping-pong as the droplets, five
+  // attribute slots (position, signed charge, carrier sign, age, seed).
+  var chargeParticleEven = true;      // true => chargeParticle*_0 holds the live pool
+  var chargeParticles;
+
+  function initChargeParticles()
+  {
+    chargeParticles = [];
+    for (let i = 0; i < NUM_CHARGE_PARTICLES; i++) {
+      chargeParticles.push(Math.random() * 2.0 - 1.0); // clip-space x (re-placed at germination)
+      chargeParticles.push(Math.random() * 2.0 - 1.0); // clip-space y
+      chargeParticles.push(0.0);  // charge
+      chargeParticles.push(0.0);  // carrier: 0 inactive
+      chargeParticles.push(0.0);  // age
+      chargeParticles.push(Math.random()); // seed
+    }
+  }
+
+  function setupChargeParticleBuffers()
+  {
+    chargeParticleEven = true;
+    gl.bindVertexArray(chargeParticleVao_0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, chargeParticleBuffer_0);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(chargeParticles), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.enableVertexAttribArray(1);
+    gl.enableVertexAttribArray(2);
+    gl.enableVertexAttribArray(3);
+    gl.enableVertexAttribArray(4);
+    const stride = 6 * Float32Array.BYTES_PER_ELEMENT;
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, gl.FALSE, stride, 0);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, gl.FALSE, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, gl.FALSE, stride, 3 * Float32Array.BYTES_PER_ELEMENT);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, gl.FALSE, stride, 4 * Float32Array.BYTES_PER_ELEMENT);
+    gl.vertexAttribPointer(4, 1, gl.FLOAT, gl.FALSE, stride, 5 * Float32Array.BYTES_PER_ELEMENT);
+
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, chargeParticleTF_0);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, chargeParticleBuffer_0);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+
+    gl.bindVertexArray(chargeParticleVao_1);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, chargeParticleBuffer_1);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(chargeParticles), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.enableVertexAttribArray(1);
+    gl.enableVertexAttribArray(2);
+    gl.enableVertexAttribArray(3);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, gl.FALSE, stride, 0);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, gl.FALSE, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, gl.FALSE, stride, 3 * Float32Array.BYTES_PER_ELEMENT);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, gl.FALSE, stride, 4 * Float32Array.BYTES_PER_ELEMENT);
+    gl.vertexAttribPointer(4, 1, gl.FLOAT, gl.FALSE, stride, 5 * Float32Array.BYTES_PER_ELEMENT);
+
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, chargeParticleTF_1);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, chargeParticleBuffer_1);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindVertexArray(fluidVao);
+  }
 
   const valsPerDroplet = 5;
 
@@ -8272,7 +8472,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     initRainDrops();
   }
 
+  if (initialChargeParticles) {
+    chargeParticles = initialChargeParticles;
+  } else {
+    initChargeParticles();
+  }
+
   setupPrecipitationBuffers();
+  setupChargeParticleBuffers();
 
 
   /*
@@ -8320,6 +8527,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightTexture_1 = gl.createTexture();
   const precipitationFeedbackTexture = gl.createTexture();
   const precipitationDepositionTexture = gl.createTexture();
+  const chargeParticleFeedbackTexture = gl.createTexture();
+  const chargeParticleFeedbackFrameBuff = gl.createFramebuffer();
   const rainDepositionAccumulationTexture = gl.createTexture();
   const zeroColorClearValue = new Float32Array(4);
   // Lightning slot array: one texel per strike (position, start iteration,
@@ -8540,6 +8749,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.texImage2D(gl.TEXTURE_2D, 0, compactPrecipitationFeedback ? gl.RGBA16F : gl.R32F, sim_res_x, sim_res_y, 0, compactPrecipitationFeedback ? gl.RGBA : gl.RED, compactPrecipitationFeedback ? gl.HALF_FLOAT : gl.FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+  // Charge-particle discharge feedback: a 1×1 additive texel. UVs of the
+  // cell that recombined, an additive count, and the charge-encoded intensity
+  // band the slot manager and the restroke train read.
+  gl.bindTexture(gl.TEXTURE_2D, chargeParticleFeedbackTexture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, compactPrecipitationFeedback ? gl.RGBA16F : gl.RGBA32F, 1, 1, 0, gl.RGBA, compactPrecipitationFeedback ? gl.HALF_FLOAT : gl.FLOAT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, chargeParticleFeedbackFrameBuff);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, chargeParticleFeedbackTexture, 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  // Deliberately no checkFramebufferStatus query here: every query shifts the
+  // framebuffer-completeness sequence other code paths (and devices) rely on,
+  // and a broken 1×1 float target degrades to a never-firing discharge texel
+  // rather than a failed startup. The droplets' and slot targets are checked;
+  // this one is best effort.
+  gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, precipitationFeedbackTexture, 0);
@@ -8766,9 +8995,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
    * the artwork is still catching up.
    */
   let lightningTexturesReady = 0;        // tiles 0 .. ready-1 are filled
+  let chargePatternRequested = false;    // the charge-recombination tile is asked for once
+  let chargePatternReady = false;
   let lightningTextureWorkerBusy = false;
   let lightningTextureLastStart = 0;
   let lightningTextureFailures = 0;
+
+  function generateChargePatternTexture(artwork)
+  {
+    gl.bindTexture(gl.TEXTURE_2D, chargeLightningTexture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, artwork.width, artwork.height, 0, gl.RG, gl.UNSIGNED_BYTE, artwork.data);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    chargePatternReady = true;
+  }
 
   /*
    * All variants share the original bolt tile. Generate one at a time, only
@@ -8776,6 +9021,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
    */
   function nextLightningJob()
   {
+    if (lightningTexturesReady >= numLightningTextures && !chargePatternRequested)
+      return {kind : 'charge'};
+    if (lightningTexturesReady >= numLightningTextures)
+      return null;
     if (lightningTexturesReady < 1)
       return {kind : 'bolt', index : 0};
     if (lightningTexturesReady < numLightningTextures)
@@ -8803,14 +9052,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-11-28.10');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-11-29.1');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
     };
     lightningGeneratorWorker.onmessage = event => {
-      generateLightningTexture(job.index, event.data);
-      lightningTexturesReady = job.index + 1;
+      if (job.kind === 'charge') {
+        generateChargePatternTexture(event.data);
+        chargePatternRequested = true;
+      } else {
+        generateLightningTexture(job.index, event.data);
+        lightningTexturesReady = job.index + 1;
+      }
       stop();
     };
     // A worker that dies takes every lightning channel with it - there is nothing
@@ -8836,6 +9090,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       stop();
     };
 
+    if (job.kind === 'charge') {
+      lightningGeneratorWorker.postMessage({kind : 'charge', width : 1024, height : 512});
+      return;
+    }
     if (mobileArtwork) {
       // A modest source-resolution increase retains more of the original kinks.
       // Older GPUs that cannot fit the taller tile keep the previous size.
@@ -8857,6 +9115,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   }
+  // The charge-recombination artwork: a single 1024 x 512 RG8 tile from the same
+  // worker, generated after the bolt tiles. A 1x1 placeholder keeps the sampler
+  // valid until it lands; discharges simply draw nothing until then.
+  const chargeLightningTexture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, chargeLightningTexture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, 1, 1, 0, gl.RG, gl.UNSIGNED_BYTE, emptyLightningTexturePixel);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   // Nothing is generated while the loading screen is up: the first tile is asked
   // for once the simulation is running (see the draw loop), and the rest after it
   // as the strike windows come round.
@@ -9087,6 +9355,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(precipDisplayProgram, 'waterTex'), 0);
   gl.uniform1i(gl.getUniformLocation(precipDisplayProgram, 'wallTex'), 2);
 
+  gl.useProgram(chargeParticleDisplayProgram);
+  gl.uniform2f(gl.getUniformLocation(chargeParticleDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
+
+  gl.useProgram(chargeParticleProgram);
+  gl.uniform1i(gl.getUniformLocation(chargeParticleProgram, 'baseTex'), 0);
+  gl.uniform1i(gl.getUniformLocation(chargeParticleProgram, 'waterTex'), 1);
+  gl.uniform2f(gl.getUniformLocation(chargeParticleProgram, 'resolution'), sim_res_x, sim_res_y);
+  gl.uniform2f(gl.getUniformLocation(chargeParticleProgram, 'texelSize'), texelSizeX, texelSizeY);
+  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'dryLapse'), dryLapse);
+  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'iterNum'), 0.0); // set per iteration in the sim loop
+  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'simHeightM'), guiControls.simHeight);
+  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'secondsPerIteration'), 0.288);
+  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'dischargeEnabled'), 1.0); // set per iteration from guiControls
+  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'numChargeParticles'), NUM_CHARGE_PARTICLES);
+
   gl.useProgram(skyBackgroundDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(skyBackgroundDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
   gl.uniform2f(gl.getUniformLocation(skyBackgroundDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
@@ -9119,6 +9402,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'lightningDataTex'), 8);
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'lightningRenderStateTex'), 11);
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'lightningActiveTex'), 12);
+  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'chargeLightningTex'), 13);
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'ambientLightTex'), 9);
   gl.uniform1f(gl.getUniformLocation(realisticDisplayProgram, 'dryLapse'), dryLapse);
   gl.uniform1f(gl.getUniformLocation(realisticDisplayProgram, 'cellHeight'), cellHeight);
@@ -9181,6 +9465,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // complex charge separation: the 1×1 strike feedback lives on unit 5
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'chargeFeedbackTex'), 5);
   gl.uniform1f(gl.getUniformLocation(lightningLocationProgram, 'complexChargeSeparationGate'), 0.0); // set per iteration in the sim loop
+  gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'chargeParticleFeedbackTex'), 6);
+  gl.uniform1f(gl.getUniformLocation(lightningLocationProgram, 'chargeParticleGate'), 0.0); // set per iteration in the sim loop
   gl.uniform1f(gl.getUniformLocation(lightningLocationProgram, 'dryLapse'), dryLapse);
   gl.uniform1f(gl.getUniformLocation(lightningLocationProgram, 'simHeightMeters'), guiControls.simHeight);
   gl.uniform2f(gl.getUniformLocation(lightningLocationProgram, 'resolution'), sim_res_x, sim_res_y);
@@ -9212,7 +9498,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       for (let i = 0; i < sorted.length; i++) {
         rodTextureData[i * 4] = sorted[i].x;
         rodTextureData[i * 4 + 1] = sorted[i].y;
-        rodTextureData[i * 4 + 2] = sorted[i].isSuper ? 1.0 : 0.0;
+        rodTextureData[i * 4 + 2] = sorted[i].isGenerator ? 2.0 : (sorted[i].isSuper ? 1.0 : 0.0);
         rodTextureData[i * 4 + 3] = sorted[i].order;
       }
       gl.activeTexture(gl.TEXTURE10);
@@ -9333,7 +9619,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       updateLightningRodStatus();
     }
     if (guiControls.sound && soundSystem && sample.iteration > lastPlayedLightningSoundIteration) {
-      soundSystem.soundThunder(targetX, manualSlotReadback[offset + 1], Math.pow(manualSlotReadback[offset + 3], 2.0));
+      const thunderIntensity = sample.strike.variant === 'lightning_generator'
+        ? 0.9 // muffled intra-cloud crack from the cloud base, not a ground strike
+        : Math.pow(manualSlotReadback[offset + 3], 2.0);
+      soundSystem.soundThunder(targetX, manualSlotReadback[offset + 1], thunderIntensity);
       lastLightningSoundIteration = Math.max(lastLightningSoundIteration, sample.iteration);
       lastPlayedLightningSoundIteration = sample.iteration;
     }
@@ -9822,6 +10111,51 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
             }
 
+            // Charge particles: the carriers drift, gather charge, and recombine on
+            // their own field lines, writing their discharges into a 1×1 additive
+            // feedback texel. Runs with precipitation; the carriers are what make
+            // strikes when they let go, and they keep moving when the precipitation
+            // toggle is off (the storm does not stop being charged because the drops
+            // stopped rendering).
+            if (guiControls.enablePrecipitation || guiControls.chargeParticleLightning) {
+              if (chargeParticleEven) {
+                srcVAO = chargeParticleVao_0;
+                destTF = chargeParticleTF_1;
+              } else {
+                srcVAO = chargeParticleVao_1;
+                destTF = chargeParticleTF_0;
+              }
+
+              gl.useProgram(chargeParticleProgram);
+              gl.uniform1f(getUniformLoc(chargeParticleProgram, 'iterNum'), iterNum);
+              gl.uniform1f(getUniformLoc(chargeParticleProgram, 'dischargeEnabled'),
+                           (guiControls.chargeParticleLightning && !(guiControls.complexChargeSeparation && chargeSeparationSystem)) ? 1.0 : 0.0);
+              gl.bindFramebuffer(gl.FRAMEBUFFER, chargeParticleFeedbackFrameBuff);
+              gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+              gl.viewport(0, 0, 1, 1); // the single additive feedback texel
+              gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
+              gl.enable(gl.BLEND);
+              gl.blendFunc(gl.ONE, gl.ONE);
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, baseTexture_1);
+              gl.activeTexture(gl.TEXTURE1);
+              gl.bindTexture(gl.TEXTURE_2D, waterTexture_1);
+
+              gl.bindVertexArray(srcVAO);
+              gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, destTF);
+              gl.beginTransformFeedback(gl.POINTS);
+              if (i === 0) gpuProfiler.begin('charge particles');
+              gl.drawArrays(gl.POINTS, 0, NUM_CHARGE_PARTICLES);
+              if (i === 0) gpuProfiler.end('charge particles');
+              gl.endTransformFeedback();
+              gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+              gl.bindVertexArray(fluidVao);
+              gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+              gl.disable(gl.BLEND);
+              gl.viewport(0, 0, sim_res_x, sim_res_y);
+              chargeParticleEven = !chargeParticleEven;
+            }
+
             // Complex charge separation (Physics folder). Runs after the
             // precipitation pass and before the slot manager, so flashes it
             // initiates are visible in the same iteration. Skipped entirely
@@ -9838,7 +10172,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
             // The slot pass also runs for manually queued strikes when rain is off.
             if (guiControls.enablePrecipitation || pendingArtificialLightning.length > 0 ||
-                (guiControls.complexChargeSeparation && chargeSeparationSystem)) {
+                (guiControls.complexChargeSeparation && chargeSeparationSystem) ||
+                guiControls.chargeParticleLightning) {
               // Strike slot manager: a new strike takes a free slot and every
               // running strike keeps its own until its animation is over, so
               // strikes never cut each other short. Ping-pong the slot array.
@@ -9849,11 +10184,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               gl.uniform1f(getUniformLoc(lightningLocationProgram, 'iterNum'), iterNum);
               gl.uniform1f(getUniformLoc(lightningLocationProgram, 'complexChargeSeparationGate'),
                            (guiControls.complexChargeSeparation && chargeSeparationSystem) ? 1.0 : 0.0);
+              gl.uniform1f(getUniformLoc(lightningLocationProgram, 'chargeParticleGate'),
+                           (guiControls.chargeParticleLightning && !(guiControls.complexChargeSeparation && chargeSeparationSystem)) ? 1.0 : 0.0);
               const manualStrike = !artificialAttemptedThisFrame && !manualLightningReadbackPending && iterNum > 0 ? pendingArtificialLightning[0] : null;
               gl.uniform4f(getUniformLoc(lightningLocationProgram, 'artificialStrike'),
                            manualStrike ? manualStrike.x : 0, manualStrike ? manualStrike.y : 0, 2.8, manualStrike ? 1 : 0);
               gl.uniform1f(getUniformLoc(lightningLocationProgram, 'artificialStrikeVariant'),
                            artificialVariantUniforms[manualStrike ? manualStrike.variant : guiControls.artificialLightningVariant] ?? 0);
+              // A lightning-generator strike carries its cloud source and tip Y
+              gl.uniform2f(getUniformLoc(lightningLocationProgram, 'artificialExtras'),
+                           manualStrike && manualStrike.variant === 'lightning_generator' && manualStrike.cloudSource ? manualStrike.cloudSource.x : 0,
+                           manualStrike && manualStrike.variant === 'lightning_generator' && manualStrike.tipY !== undefined ? manualStrike.tipY : -1.0);
               uploadLightningRodUniforms(lightningLocationProgram); // rods capture CG strikes
 
               gl.activeTexture(gl.TEXTURE0);
@@ -9870,6 +10211,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               // gate uniform decides whether the slot manager reads it.
               gl.activeTexture(gl.TEXTURE5);
               gl.bindTexture(gl.TEXTURE_2D, chargeSeparationSystem ? chargeSeparationSystem.feedbackTexture : precipitationFeedbackTexture);
+              // unit 6: charge particle discharge feedback (1×1, additive).
+              gl.activeTexture(gl.TEXTURE6);
+              gl.bindTexture(gl.TEXTURE_2D, chargeParticleFeedbackTexture);
 
               gl.bindFramebuffer(gl.FRAMEBUFFER, lightningDataFrameBuffs[lightningDst]);
               gl.viewport(0, 0, numLightningSlots, 2);
@@ -10045,6 +10389,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           lastLightningSoundCheckIteration = iterNum;
         }
 
+        // Lightning generator rods: once a frame, see whether a cloud has
+        // drifted over any placed generator. If one has, queue the discharge —
+        // the slot manager pulls it from the bounded artificial queue and the
+        // strike lands on the rod's tip. Runs once per frame (not per
+        // iteration), throttled further by the per-rod cooldown.
+        if (iterNum > lastLightningGeneratorScanIteration + 2 && iterNum % 15 === 0) {
+          lastLightningGeneratorScanIteration = iterNum;
+          tryLightningGeneratorStrike();
+        }
+
       } // end of simulation part
 
       if (guiControls.showGraph) {
@@ -10062,7 +10416,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       cursorType = 3.0; // configurable wind push area
     } else if (!SETUP_MODE && guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD') {
       cursorType = 5.0;
-    } else if (!SETUP_MODE && guiControls.tool == 'TOOL_LIGHTNING_ROD') {
+    } else if (!SETUP_MODE && (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR')) {
       cursorType = 4.0; // lightning rod mast & protection reach preview
     } else if (guiControls.wholeWidth) {
       cursorType = 2.0;   // cursor whole width brush
@@ -10383,6 +10737,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
       gl.activeTexture(gl.TEXTURE12);
       gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
+      gl.activeTexture(gl.TEXTURE13);
+      gl.bindTexture(gl.TEXTURE_2D, chargeLightningTexture);
       if (hasLightningCoverage)
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE, gl.COLOR_ATTACHMENT2, gl.COLOR_ATTACHMENT3]);
       else if (hasLightningBloom)
@@ -10585,6 +10941,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.disable(gl.BLEND);
       }
 
+      if (guiControls.showChargeParticles) {
+        gl.enable(gl.BLEND);
+        // additive: the glints are tiny emitters, not surfaces
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.useProgram(chargeParticleDisplayProgram);
+        gl.uniform2f(getUniformLoc(chargeParticleDisplayProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
+        gl.uniform3f(getUniformLoc(chargeParticleDisplayProgram, 'view'), renderViewX, renderViewY, cam.curZoom);
+        gl.bindVertexArray(chargeParticleEven ? chargeParticleVao_0 : chargeParticleVao_1);
+        gl.drawArrays(gl.POINTS, 0, NUM_CHARGE_PARTICLES);
+        gl.bindVertexArray(fluidVao);
+        gl.disable(gl.BLEND);
+      }
+
 
     } else {
       gl.activeTexture(gl.TEXTURE0);
@@ -10595,6 +10964,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindTexture(gl.TEXTURE_2D, wallTexture_1);
       gl.activeTexture(gl.TEXTURE9);
       gl.bindTexture(gl.TEXTURE_2D, colorScalesTexture);
+
 
       if (guiControls.displayMode == 'DISP_REFLECTIVITY') {
         gl.useProgram(reflectivityDisplayProgram);
@@ -11419,7 +11789,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-11-28.10');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-11-29.1');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

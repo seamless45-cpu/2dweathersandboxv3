@@ -251,6 +251,17 @@ float lightningFlickers(vec4 strike)
   if (strike[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY)
     return floor(map_range(r, 0., 1., 2.0, 5.0)); // 2, 3 or 4 strokes
 
+  // A lightning-generator discharge fires exactly one return stroke, always.
+  if (strike[INTENSITY] > 7.0)
+    return 0.0;
+
+  // A charge-particle discharge re-strikes as many times as the recombined
+  // charge floor allows: none right at the breakdown floor, up to three on a
+  // violent recombination. The intensity is charge-encoded by the particle
+  // system (6.25 .. 6.95), so the restroke count is charge-based.
+  if (strike[INTENSITY] > 6.25)
+    return clamp(floor((strike[INTENSITY] - 6.25) * 6.0), 0.0, 3.0);
+
   // Positive cloud-to-cloud (+CC) often fires as a single strike with an
   // occasional single restroke.
   if (strike[INTENSITY] > 5.45)
@@ -275,6 +286,13 @@ float lightningLifetimeScale(vec4 strike)
   float i = strike[INTENSITY];
   if (i <= LIGHTNING_IC_MAX_INTENSITY)
     return 0.72; // intra-cloud: a shorter, brighter flicker train
+  // Lightning-generator discharge: its clock is already stretched (render pass);
+  // do not stretch it again here or the slot end and the visible end diverge.
+  if (i > 7.0)
+    return 1.0;
+  // Charge-particle discharge: the ordinary return-stroke clock fits it.
+  if (i > 6.25)
+    return 1.0;
   if (i > 5.45)
     return 1.25; // +CC: the long single discharge
   if (i > 4.5)
@@ -360,10 +378,15 @@ float parentStrikeAnimEnd(vec4 strike, vec4 meta)
 
 // Optical effects need enough simulation steps to be seen at up to 50 steps
 // per rendered frame. Ordinary strikes and superbolts retain their own timing.
+// A lightning-generator discharge runs on a deliberately stretched clock
+// (lightningTime / 120 in the render pass) so it lasts about half a second
+// at default iteration rates; hold its slot for the whole discharge.
 float lightningSlotEnd(vec4 strike, vec4 meta)
 {
   if (strike[START_ITERNUM] <= 0.0)
     return 0.0;
+  if (abs(meta.y - 7.0) < 0.25)
+    return strike[START_ITERNUM] + 2.93 * 120.0 + 8.0;
   float end = parentStrikeAnimEnd(strike, meta);
   // Artificial CG stores -1 in otherwise-unused targetY and plays its parent
   // channel at quarter speed so a manual click survives high iteration rates.

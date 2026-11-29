@@ -81,7 +81,7 @@ float findCapturedRodTipY(float strikeX)
   if (index < rodCount) {
     vec4 rod = rodDataAt(index);
     if (abs(strikeX - rod.x) < 1e-5)
-      return rod.y + rodHeight * (rod.z > 0.5 ? 1.8 : 1.0) / max(resolution.y, 1.0);
+      return rod.y + rodHeight * ((rod.z > 0.5 && rod.z < 1.5) ? 1.8 : 1.0) / max(resolution.y, 1.0);
   }
   return -1.0;
 }
@@ -124,7 +124,16 @@ void main()
       return;
 
     vec2 lightningPos = lightningData.xy;
-    float lightningTime = metaArt ? (iterNum - lightningStartIterNum) / 20.0 : calcLightningTime(lightningStartIterNum);
+    bool isChargeStrike = abs(lightningMeta.y - 6.0) < 0.25;
+    bool isGeneratorStrike = abs(lightningMeta.y - 7.0) < 0.25;
+    // metaArt timeline would run at 1/20 speed; the generator discharge runs on
+    // its own stretched clock so the whole single-stroke event spans about
+    // half a second at default iteration rates.
+    float lightningTime = isGeneratorStrike
+      ? (iterNum - lightningStartIterNum) / 120.0
+      : (metaArt ? (iterNum - lightningStartIterNum) / 20.0 : calcLightningTime(lightningStartIterNum));
+    if (isGeneratorStrike && lightningTime >= 2.93)
+      return; // the single return stroke is over
     // Every strike starts directly on the trigger iteration with zero fixed delay.
     bool ordinaryCG = lightningData[INTENSITY] > LIGHTNING_IC_MAX_INTENSITY && abs(lightningMeta.y) < 0.25;
     float currentLightningIntensity = ordinaryCG
@@ -147,8 +156,8 @@ void main()
     // the channel exists.
     bool isFlash = lightningData[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY;
     bool isPositiveIC = isFlash && lightningMeta.y >= 3.5;
-    bool isExternalPositive = !isFlash && abs(lightningMeta.y - 1.0) < 0.25;
-    bool isCloudToCloud = !isFlash && lightningMeta.y >= 1.5;
+    bool isExternalPositive = !isFlash && abs(lightningMeta.y - 1.0) < 0.25 && !isGeneratorStrike;
+    bool isCloudToCloud = !isFlash && lightningMeta.y >= 1.5 && !isChargeStrike && !isGeneratorStrike;
     bool isPositiveCC = isCloudToCloud && lightningMeta.y >= 2.5;
     bool isSuperbolt = isExternalPositive && lightningMeta.w >= 0.5;
     bool isHyperbolt = isExternalPositive && lightningMeta.w >= 1.5;
@@ -213,9 +222,9 @@ void main()
       vec2 p0 = evalExtArc(float(first) / 3.0, Hw, V);
       vec2 p1 = evalExtArc(float(first + 1) / 3.0, Hw, V);
       stateOutput = vec4(p0, p1);
-    } else if (isFlash || isCloudToCloud) {
+    } else if (isFlash || isCloudToCloud || isChargeStrike) {
       float seed, shape;
-      if (isFlash) {
+      if (isFlash || isChargeStrike) {
         seed = random2d(vec2(lightningPos.x * 37.7 + lightningPos.y * 13.3, lightningPos.y * 29.1 + 3.17));
         shape = random2d(vec2(lightningPos.x * 61.3 + 7.9, lightningPos.y * 41.7 + 5.1));
       } else {
@@ -226,7 +235,7 @@ void main()
         shape = random2d(vec2(targetPos.y * 61.1 + 11.7, originPos.x * 47.9 + 8.3));
       }
       vec2 axis = vec2(0.0);
-      if (isFlash) {
+      if (isFlash || isChargeStrike) {
         float angle = mix(-0.70, 0.70, seed);
         float direction = shape < 0.5 ? -1.0 : 1.0;
         axis = direction * vec2(cos(angle), sin(angle));
@@ -234,5 +243,16 @@ void main()
       float bow = (seed < 0.5 ? -1.0 : 1.0) * mix(0.65, 1.05, shape);
       float skew = mix(-0.65, 0.65, seed);
       stateOutput = row == 2 ? vec4(seed, shape, axis) : vec4(bow, skew, 0.0, 0.0);
+    } else if (isGeneratorStrike) {
+      // Lightning generator: cloud source (meta.x, data.y) arches down to the
+      // rod tip (data.x, tipY in metaRawZ). Seed/shape from both endpoints.
+      vec2 originPos = vec2(lightningMeta.x, lightningPos.y);
+      vec2 targetPos = vec2(lightningPos.x, metaRawZ);
+      float seed = random2d(vec2(originPos.x * 29.1 + originPos.y * 17.7,
+                                 targetPos.x * 41.3 + targetPos.y * 13.9));
+      float shape = random2d(vec2(targetPos.y * 61.1 + 11.7, originPos.x * 47.9 + 8.3));
+      float bow = (seed < 0.5 ? -1.0 : 1.0) * mix(0.30, 0.62, shape); // a shorter, stiffer arc
+      float skew = mix(-0.35, 0.35, seed);
+      stateOutput = row == 2 ? vec4(seed, shape, vec2(0.0)) : vec4(bow, skew, 0.0, 0.0);
     }
 }

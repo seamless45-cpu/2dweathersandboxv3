@@ -12,11 +12,12 @@ check('IC and ground strikes filter coverage and retain raw leader and rod shear
   /displayAdaptedFlash\(pos, lightningTime, currentLightningIntensity, false\)/.test(shader) &&
   /displayAdaptedFlash\(pos, lightningTime, currentLightningIntensity, true\)/.test(shader) &&
   /textureLod\(lightningTex, lightningTexCoord, 0\.0\)\.g/.test(shader) &&
-  /textureGrad\(lightningTex, vec2\(u, t\), gradX, gradY\)\.r/.test(shader) &&
+  /sampleArtworkCoverage\(lightningTex, u, t, gradX, gradY\)/.test(shader) &&
+  /textureGrad\(artworkTex, vec2\(u, t\), gradX, gradY\)\.r/.test(shader) &&
   /originalBoltBottomU - 0\.5/.test(shader));
 check('external and CC paths sample adapted original artwork rather than procedural cores',
   /vec2 c = evalExtArc\(t, Hw, V\)/.test(shader) && /cloudCurveProjection\(start, end, bow, skew, u, t, gradX, gradY\)/.test(shader) &&
-  (shader.match(/adaptedUpstreamArtwork\(u, t, gradX, gradY\)/g) || []).length === 3);
+  (shader.match(/adaptedUpstreamArtwork\(u, t, gradX, gradY\)/g) || []).length === 4);
 check('mipmapped RG8 bolt allocation is initialized safely before upload',
   /gl\.texImage2D\(gl\.TEXTURE_2D, 0, gl\.RG8, 1, 1, 0, gl\.RG, gl\.UNSIGNED_BYTE, emptyLightningTexturePixel\);\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR\)/.test(app) &&
   /gl\.generateMipmap\(gl\.TEXTURE_2D\);\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR_MIPMAP_LINEAR\)/.test(app));
@@ -24,6 +25,7 @@ check('mipmapped RG8 bolt allocation is initialized safely before upload',
 // subpixel coverage contributes instead of being removed after averaging.
 const coverage = x => Math.max(x - .95, 0) * 20;
 check('original threshold is baked into filtered coverage',
-  /textureGrad\(lightningTex, vec2\(u, t\), gradX, gradY\)\.r/.test(shader) &&
+  /sampleArtworkCoverage\(lightningTex, u, t, gradX, gradY\)/.test(shader) &&
+  /textureGrad\(artworkTex, vec2\(u, t\), gradX, gradY\)\.r/.test(shader) &&
   coverage(.8) === 0 && Math.abs(coverage(1) - 1) < 1e-12 && Math.abs(coverage(.975) - .5) < 1e-12);
 if (failed) process.exitCode = 1;

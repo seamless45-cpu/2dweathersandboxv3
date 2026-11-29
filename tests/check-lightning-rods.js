@@ -78,7 +78,7 @@ check('IC and +IC project the original artwork onto compact cloud paths',
   /adaptedUpstreamArtwork\(u, t, gradX, gradY\)/.test(displayShader) &&
   /cloudCurveProjection\(start, end, bow, skew, u, t, gradX, gradY\)/.test(displayShader));
 check('a flash lights the slab it lives in and a stroke lights the cloud under it',
-  /if \(isFlash\) \{\s*\n\s*\/\/ A flash lights the whole slab/.test(displayShader) &&
+  /if \(isFlash \|\| isChargeStrike\) \{\s*\n\s*\/\/ A flash lights the whole slab/.test(displayShader) &&
   /vec2 flashDist = vec2\(\(lightningPos\.x - texCoord\.x\) \* aspectRatios\[0\], texCoord\.y - lightningPos\.y\);/.test(displayShader) &&
   /float cgDx = lightningPos\.x - texCoord\.x;\s*\n\s*vec2 dist = vec2\(cgDx, max\(\(abs\(lightningPos\.y \/ 2\. - texCoord\.y\) - 0\.1 \* lightningHeightScale\(\)\), 0\.\)\);/.test(displayShader),
   'the shipped lobe is a point below the strike (clipped at the tile edge); a network is a slab');

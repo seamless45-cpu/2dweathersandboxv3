@@ -20,6 +20,9 @@ for (const positive of ['false', 'true'])
   assert(shader.includes(`displayAdaptedFlash(pos, lightningTime, currentLightningIntensity, ${positive})`));
 const artStart = shader.indexOf('float adaptedUpstreamArtwork(');
 const art = shader.slice(artStart, shader.indexOf('\n}', artStart));
-assert(art.indexOf('if (u < 0.01') < art.indexOf('textureGrad('));
+assert.match(art, /sampleArtworkCoverage\(lightningTex, u, t, gradX, gradY\)/);
+const coverageStart = shader.indexOf('float sampleArtworkCoverage(');
+const coverage = shader.slice(coverageStart, shader.indexOf('\n}', coverageStart));
+assert(coverage.indexOf('if (u < 0.01') < coverage.indexOf('textureGrad('));
 assert.doesNotMatch(shader, /drawUpperAtmosphereLightning|drawAnvilCrawler|displayGroundToCloud/);
 console.log('Lightning appearance, performance and defaults regression checks passed');

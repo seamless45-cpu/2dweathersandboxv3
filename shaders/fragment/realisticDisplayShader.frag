@@ -25,6 +25,7 @@ uniform sampler2D lightningTex;        // the bolt: one channel, for a stroke
 uniform sampler2D lightningDataTex;
 uniform sampler2D lightningRenderStateTex;
 uniform sampler2D lightningActiveTex; // 1 x 1 flag from the render-state pass: is any slot animating?
+uniform sampler2D chargeLightningTex; // the charge-recombination pattern: a modified Niels747 network
 
 uniform sampler2D ambientLightTex;
 
@@ -255,7 +256,7 @@ float findCapturedRodTipY(float strikeX)
   if (index < rodCount) {
     vec4 rod = rodDataAt(index);
     if (abs(strikeX - rod.x) < 1e-5)
-      return rod.y + rodHeight * (rod.z > 0.5 ? 1.8 : 1.0) / max(resolution.y, 1.0);
+      return rod.y + rodHeight * ((rod.z > 0.5 && rod.z < 1.5) ? 1.8 : 1.0) / max(resolution.y, 1.0);
   }
   return -1.0;
 }
@@ -527,6 +528,16 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
   return outputColor;
 }
 
+// Shared coverage sampler for the artwork tiles (the bolt and the charge
+// pattern). Bounds-checks before sampling, exactly like adaptedUpstreamArtwork.
+float sampleArtworkCoverage(sampler2D artworkTex, float u, float t, vec2 gradX, vec2 gradY)
+{
+  if (u < 0.01 || u > 0.99 || t < 0.01 || t > 0.99)
+    return 0.0;
+  sampledStrikeCoverage = textureGrad(artworkTex, vec2(u, t), gradX, gradY).r;
+  return sampledStrikeCoverage;
+}
+
 // Project the original bolt tile onto a path. The green channel stores the
 // unpremultiplied Niels747 artwork; the endpoint shear keeps captured rods and
 // cloud-to-cloud targets attached to the generated bolt's actual lower tip.
@@ -538,8 +549,7 @@ float adaptedUpstreamArtwork(float u, float t, vec2 gradX, vec2 gradY)
     return 0.0;
   gradX.x += shear * gradX.y;
   gradY.x += shear * gradY.y;
-  sampledStrikeCoverage = textureGrad(lightningTex, vec2(u, t), gradX, gradY).r;
-  return sampledStrikeCoverage;
+  return sampleArtworkCoverage(lightningTex, u, t, gradX, gradY);
 }
 
 // Project a bent cloud channel in a local orthonormal frame. The asymmetric
@@ -711,6 +721,62 @@ vec3 displayCloudToCloudLightning(vec2 targetPos, vec2 originPos, bool isPositiv
   return upstreamLightningColor * pixVal * cloudChannelStage(lightningTime, t) * ccCurve * ccBaseBrightness;
 }
 
+// A charge-particle discharge: the whole pocket recombines along its own field
+// lines. Drawn with the charge-recombination tile — the Niels747 network
+// generator modified into a denser, finer, deeper-forking pattern — projected
+// onto the same asymmetric arch as an intra-cloud flash, spreading outward
+// from the discharge point. One leader train; the restroke count (set off the
+// recombined charge in lightningFlickers) re-illuminates the established
+// network.
+vec3 displayChargeDischarge(vec2 pos, float lightningTime, float currentLightningIntensity)
+{
+  if (!inLightningWorldTile()) return vec3(0.0);
+  float height = 0.085 * lightningHeightScale();
+  float lengthWorld = height * 2.0;
+  // A conservative square covers every angle, curve and artwork edge.
+  vec2 offset = vec2((texCoord.x - pos.x) * aspectRatios[0], texCoord.y - pos.y);
+  if (max(abs(offset.x), abs(offset.y)) > lengthWorld * 1.7) return vec3(0.0);
+  vec2 axis = lightningCloudShape.zw;
+  vec2 center = vec2(pos.x * aspectRatios[0], pos.y);
+  vec2 start = center - axis * lengthWorld * 0.5;
+  vec2 end = center + axis * lengthWorld * 0.5;
+  float bow = lightningCloudCurve.x;
+  float skew = lightningCloudCurve.y;
+  float u, t; vec2 gradX, gradY;
+  if (!cloudCurveProjection(start, end, bow, skew, u, t, gradX, gradY)) return vec3(0.0);
+  float coverage = sampleArtworkCoverage(chargeLightningTex, u, t, gradX, gradY);
+  if (coverage <= 0.0) return vec3(0.0);
+  float stage = cloudChannelStage(lightningTime, abs(t - 0.5) * 2.0);
+  const float chargeBrightness = 1500.0;
+  return upstreamLightningColor * coverage * currentLightningIntensity * chargeBrightness * stage;
+}
+
+// A lightning-generator discharge: the rod called a cloud down. The leader
+// leaves the cloud source and burns down toward the tip; the return stroke
+// runs back up the same channel, and there is only the one stroke. Drawn
+// with the same Niels747 artwork on a stiffer, shorter arc, timed on the
+// /120 clock so the whole event spans about half a second.
+vec3 displayGeneratorStrike(vec2 targetPos, vec2 originPos, float lightningTime, float currentLightningIntensity)
+{
+  if (!inLightningWorldTile()) return vec3(0.0);
+  vec2 start = vec2(originPos.x * aspectRatios[0], originPos.y);
+  vec2 end = vec2(targetPos.x * aspectRatios[0], targetPos.y);
+  float span = length(end - start);
+  if (span < 1e-4) return vec3(0.0);
+  vec2 point = vec2(texCoord.x * aspectRatios[0], texCoord.y);
+  vec2 pad = vec2(span * 1.1);
+  if (any(lessThan(point, min(start, end) - pad)) ||
+      any(greaterThan(point, max(start, end) + pad))) return vec3(0.0);
+  float bow = lightningCloudCurve.x;
+  float skew = lightningCloudCurve.y;
+  float u, t; vec2 gradX, gradY;
+  if (!cloudCurveProjection(start, end, bow, skew, u, t, gradX, gradY)) return vec3(0.0);
+  float pixVal = adaptedUpstreamArtwork(u, t, gradX, gradY);
+  if (pixVal <= 0.0) return vec3(0.0);
+  const float generatorBrightness = 1500.0;
+  return upstreamLightningColor * pixVal * groundChannelStage(lightningTime, t) * currentLightningIntensity * generatorBrightness;
+}
+
 
 
 float saturate(float x) { return min(1.0, max(0.0, x)); }
@@ -835,15 +901,17 @@ vec4 computeAirColor(vec2 bndFragCoord)
     bool ordinaryCG = lightningData[INTENSITY] > LIGHTNING_IC_MAX_INTENSITY && abs(lightningMeta.y) < 0.25;
     bool isFlash = lightningData[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY;
     bool isPositiveIC = isFlash && lightningMeta.y >= 3.5;
-    bool isExternalPositive = !isFlash && abs(lightningMeta.y - 1.0) < 0.25;
-    bool isCloudToCloud = !isFlash && lightningMeta.y >= 1.5;
+    bool isChargeStrike = abs(lightningMeta.y - 6.0) < 0.25;
+    bool isGeneratorStrike = abs(lightningMeta.y - 7.0) < 0.25;
+    bool isExternalPositive = !isFlash && abs(lightningMeta.y - 1.0) < 0.25 && !isGeneratorStrike;
+    bool isCloudToCloud = !isFlash && lightningMeta.y >= 1.5 && !isChargeStrike && !isGeneratorStrike;
     bool isPositiveCC = isCloudToCloud && lightningMeta.y >= 2.5;
     bool isSuperbolt = isExternalPositive && lightningMeta.w >= 0.5;
     bool isHyperbolt = isExternalPositive && lightningMeta.w >= 1.5;
     vec3 lightningIlluminationTint = vec3(1.0);
     float strokeBrightnessMult = isHyperbolt ? 30.0 : 12.0;
     sampledStrikeCoverage = 0.0;
-    if (isFlash || isCloudToCloud) {
+    if (isFlash || isCloudToCloud || isChargeStrike || isGeneratorStrike) {
       lightningCloudShape = texelFetch(lightningRenderStateTex, ivec2(slot, 2), 0);
       lightningCloudCurve = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
     }
@@ -856,6 +924,12 @@ vec4 computeAirColor(vec2 bndFragCoord)
                                                      lightningTime);
       if (isSuperbolt)
         strikeChannel *= strokeBrightnessMult;
+    } else if (isGeneratorStrike) {
+      strikeChannel += displayGeneratorStrike(vec2(lightningPos.x, metaRawZ),
+                                              vec2(lightningMeta.x, lightningPos.y),
+                                              lightningTime, currentLightningIntensity);
+    } else if (isChargeStrike) {
+      strikeChannel += displayChargeDischarge(lightningPos, lightningTime, currentLightningIntensity);
     } else if (isCloudToCloud) {
       strikeChannel += displayCloudToCloudLightning(vec2(lightningPos.x, metaRawZ),
                                                          vec2(lightningMeta.x, lightningPos.y),
@@ -896,7 +970,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
       // is dot(v, v): avoid a square root followed by a square for each lobe
       // of every active strike. Roundoff can differ by a few float32 ulps.
       float lightningOnLight;
-      if (isFlash) {
+      if (isFlash || isChargeStrike) {
         // A flash lights the whole slab it lives in, not a point below itself: its
         // lobe is centred on the strike, reaches twice as far and is twice as bright,
         // because what a player sees of an intra-cloud flash from outside the cloud is
@@ -905,7 +979,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
         lightningOnLight = lightningOnLightBrightness * 2.0 / ((dot(flashDist, flashDist) * 0.25) + 0.03 * lightningHeightScale());
         if (isPositiveIC)
           lightningOnLight *= 1.5;
-      } else if (isCloudToCloud) {
+      } else if (isCloudToCloud || isGeneratorStrike) {
         vec2 ccTargetDist = vec2((lightningPos.x - texCoord.x) * aspectRatios[0],
                                  texCoord.y - metaRawZ);
         lightningOnLight = lightningOnLightBrightness * 1.4 / ((dot(ccTargetDist, ccTargetDist) * 0.25) + 0.03 * lightningHeightScale()) * ccIntensityGain * ccTailFade;
@@ -1343,7 +1417,8 @@ void main()
     vec4 rodInfo = rodDataAt(i);
     if (rodInfo.x > right) break;
     vec2 rod = rodInfo.xy;
-    bool isSuperRod = rodInfo.z > 0.5;
+    bool isSuperRod = rodInfo.z > 0.5 && rodInfo.z < 1.5;
+    bool isGeneratorRod = rodInfo.z > 1.5;   // lightning generator: domed copper air terminal
     float thisRodHeight = rodHeight * (isSuperRod ? 1.8 : 1.0);
     float thisRodThickness = rodThickness * (isSuperRod ? 1.35 : 1.0);
     float dyCells = (texCoord.y - rod.y) * resolution.y; // height above surface, in cells
@@ -1365,15 +1440,18 @@ void main()
         continue;
       vec4 strikeMeta = texelFetch(lightningDataTex, ivec2(slot, 1), 0);
       // Only ground strokes can energize a mast; a cloud channel may happen
-      // to share its x coordinate without ever touching it.
+      // to share its x coordinate without ever touching it. A lightning
+      // generator's own discharge ends at the tip, so it energizes too.
       if (strikeData[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY ||
-          (abs(strikeMeta.y) >= 0.25 && abs(strikeMeta.y - 1.0) >= 0.25))
+          (abs(strikeMeta.y) >= 0.25 && abs(strikeMeta.y - 1.0) >= 0.25 && abs(strikeMeta.y - 7.0) >= 0.25))
         continue;
       if (iterNum < strikeData[START_ITERNUM] || (artificialMeta(strikeMeta.z)
           ? iterNum >= lightningSlotEnd(strikeData, strikeMeta)
           : iterNum >= parentStrikeAnimEnd(strikeData, strikeMeta)))
         continue; // this strike is not running
-      float rodStrikeT = artificialMeta(strikeMeta.z) ? (iterNum - strikeData[START_ITERNUM]) / 20.0 : calcLightningTime(strikeData[START_ITERNUM]);
+      float rodStrikeT = artificialMeta(strikeMeta.z)
+        ? (iterNum - strikeData[START_ITERNUM]) / (abs(strikeMeta.y - 7.0) < 0.25 ? 120.0 : 20.0)
+        : calcLightningTime(strikeData[START_ITERNUM]);
       bool rodOrdinaryCG = strikeData[INTENSITY] > LIGHTNING_IC_MAX_INTENSITY && abs(strikeMeta.y) < 0.25;
       float slotGlow = rodOrdinaryCG
         ? upstreamGroundIntensity(rodStrikeT, strikeData.xy, strikeData[INTENSITY])
@@ -1406,7 +1484,26 @@ void main()
     float halfWidth = dyCells < rodBaseCells ? baseWidth : mastWidth;
     bool onMetal = dyCells >= -0.75 && abs(dxCells) <= halfWidth;
 
-    if (onMetal && rodInfo.w > lastMetalRodOrder) {
+      bool domePainted = false;
+      if (isGeneratorRod && dyCells > thisRodHeight - 2.6) {
+        // Domed copper air terminal: the strike's target at the very top.
+        float domeR = max(thisRodThickness * 2.9, 2.1);
+        vec2 domeVec = vec2(dxCells, dyCells - thisRodHeight);
+        if (length(domeVec) < domeR) {
+          float domeShade = clamp(dot(normalize(domeVec + vec2(0.0, 0.40 * domeR)),
+                                      normalize(vec2(-0.30, 1.0))), 0.0, 1.0);
+          vec3 domeCol = mix(vec3(0.98, 0.56, 0.24), vec3(0.30, 0.14, 0.06), pow(1.0 - domeShade, 1.7));
+          domeCol += vec3(0.55, 0.34, 0.12) * pow(domeShade, 5.0);
+          if (strikeGlow > 0.0)
+            domeCol = mix(domeCol, vec3(1.0, 0.93, 0.82), clamp(strikeGlow * 0.65, 0.0, 1.0));
+          color = domeCol;
+          shadowLight = max(shadowLight, 0.40);
+          opacity = 1.0;
+          domePainted = true;
+        }
+      }
+
+      if (!domePainted && onMetal && rodInfo.w > lastMetalRodOrder) {
       lastMetalRodOrder = rodInfo.w;
       float acrossRod = clamp(abs(dxCells) / max(halfWidth, 1e-4), 0.0, 1.0);
       vec3 matCol;
@@ -1432,12 +1529,14 @@ void main()
 
     // Dynamic tip ionization: subtle St. Elmo's fire intensifies under overhead
     // storm clouds and erupts into a plasma arc when capturing a CG bolt.
+    // Lightning generators hiss with warm amber fire; ordinary masts glow blue.
     float tipDistance = length(vec2(dxCells, dyCells - thisRodHeight));
     if (tipDistance < rodCoronaReach) {
       float stormCloud = texture(waterTex, vec2(rod.x, clamp(rod.y + 0.16, 0.0, 0.96)))[CLOUD];
       float ambientIon = clamp(stormCloud * 0.75, 0.0, 1.4) * (0.85 + 0.15 * sin(iterNum * 0.45 + rod.x * 40.0));
       float corona = exp(-tipDistance / max(rodThickness * 1.05, 1.3));
-      rodGlow += vec3(0.38, 0.50, 0.96) * corona * (0.28 + 0.60 * ambientIon + strikeGlow * 55.0);
+      vec3 coronaCol = isGeneratorRod ? vec3(1.00, 0.62, 0.22) : vec3(0.38, 0.50, 0.96);
+      rodGlow += coronaCol * corona * (0.28 + 0.60 * ambientIon + strikeGlow * 55.0);
     }
 
     // Captured return stroke conducts down the mast to the grounding plinth.

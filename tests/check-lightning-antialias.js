@@ -47,7 +47,8 @@ check('branch core is footprint-filtered, not a fixed world-space smoothstep',
 
 check('cloud-to-cloud filters the original artwork on its cubic path',
   /adaptedUpstreamArtwork\(u, t, gradX, gradY\)/.test(display) &&
-  /textureGrad\(lightningTex, vec2\(u, t\), gradX, gradY\)\.r/.test(display));
+  /sampleArtworkCoverage\(lightningTex, u, t, gradX, gradY\)/.test(display) &&
+  /textureGrad\(artworkTex, vec2\(u, t\), gradX, gradY\)\.r/.test(display));
 
 check('ccEvalBranch takes the pixel footprint as its last argument',
   /vec2 ccEvalBranch\(vec2 target, vec2 bStart, vec2 bDir, float bLen, float curveSign,\s*\n\s*float seed, float coreW, float weight, float pixelT\)/.test(display));

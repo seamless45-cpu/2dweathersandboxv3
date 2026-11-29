@@ -25,6 +25,7 @@ uniform vec4 artificialStrike;      // x, origin y, intensity, active
 uniform bool compactFeedback; // half-float feedback encodes count directly
 uniform float artificialStrikeVariant; // which kind of event a manual click queues (see app.js)
 uniform float simHeightMeters; // simulation height in meters, for physical strike ranges
+uniform vec2 artificialExtras; // (sourceX, tipY) for the lightning-generator discharge (variant 8); otherwise (0, -1)
 
 // Complex charge separation (physics/, Physics > Complex Charge Separation).
 // When the gate is armed, the charge model owns lightning initiation: the
@@ -34,6 +35,13 @@ uniform float simHeightMeters; // simulation height in meters, for physical stri
 // (one additive entry per initiating cell), in either float format.
 uniform sampler2D chargeFeedbackTex;
 uniform float complexChargeSeparationGate; // 1.0 => the charge model owns strikes
+
+// Charge-particle discharges (Physics > Charge Particle Discharge, on by
+// default). Their strikes are count-encoded like the charge model's and carry
+// a charge-encoded intensity band (6.25..6.95), which is what supplies the
+// restroke behaviour. Ignored while the charge-separation model owns strikes.
+uniform sampler2D chargeParticleFeedbackTex; // 1×1 (uv, 1, intensity), additive
+uniform float chargeParticleGate; // 1.0 => the particle system's discharges are live
 
 #include "common.glsl"
 
@@ -84,7 +92,7 @@ bool sameNaturalStrike(vec4 data, vec4 meta, vec4 incoming, bool isArtificial, f
 float rodEffectiveRadius(float rodType, float strikingDistance, float worldWidth)
 {
   float heightMeters = rodHeight * simHeightMeters / max(resolution.y, 1.0);
-  bool superRod = rodType > 0.5;
+  bool superRod = rodType > 0.5 && rodType < 1.5; // lightning generators are dischargers, not collectors
   heightMeters = min(heightMeters * (superRod ? 1.8 : 1.0), strikingDistance);
   float radiusMeters = sqrt(max(2.0 * strikingDistance * heightMeters - heightMeters * heightMeters, 0.0));
   return min(0.5, radiusMeters * (superRod ? 2.5 : 1.0) / worldWidth);
@@ -138,11 +146,12 @@ vec4 attractToRodWithinRange(vec4 strike, float originX, float minRangeMeters, f
   for (int i = startRod; i < rodCount; i++) {
     vec4 rod = rodDataAt(i);
     if (rod.x > strike.x + maxReach) break;
+    if (rod.z > 1.5) continue; // a generator rod never collects a nearby strike
     float rodRangeMeters = lightningHorizontalDist(originX, rod.x) * worldWidth;
     if (rodRangeMeters < minRangeMeters || rodRangeMeters > maxRangeMeters)
       continue;
     float dx = lightningHorizontalDist(strike.x, rod.x);
-    float maxReachMeters = strikingDistance * (rod.z > 0.5 ? 2.5 : 1.0);
+    float maxReachMeters = strikingDistance * ((rod.z > 0.5 && rod.z < 1.5) ? 2.5 : 1.0);
     if (dx * worldWidth >= maxReachMeters)
       continue;
     float effRadius = max(rodEffectiveRadius(rod.z, strikingDistance, worldWidth), 1e-5);
@@ -157,7 +166,7 @@ vec4 attractToRodWithinRange(vec4 strike, float originX, float minRangeMeters, f
     return strike;
 
   vec4 winningRod = rodDataAt(nearestRod);
-  float guaranteedReach = winningRod.z > 0.5 ? 0.70 : 0.35;
+  float guaranteedReach = (winningRod.z > 0.5 && winningRod.z < 1.5) ? 0.70 : 0.35;
   float pull = bestNormalizedDist <= guaranteedReach
     ? 1.0
     : pow(clamp((1.0 - bestNormalizedDist) / (1.0 - guaranteedReach), 0.0, 1.0), 1.35);
@@ -332,7 +341,20 @@ void main()
   // its feedback is count-encoded regardless of the droplet encoding.
   if (chargeArmed)
     incomingRaw = texelFetch(chargeFeedbackTex, ivec2(0, 0), 0);
-  float strikeCount = max(round(incomingRaw[START_ITERNUM] / (chargeArmed || compactFeedback ? 1.0 : max(iterNum, 1.0))), 1.0);
+  // A charge-particle discharge is the second natural strike source. When one
+  // happened this iteration it forms the strike (the droplet trigger waits a
+  // beat); both are count-encoded into 1×1 texels, so the same averaging math
+  // applies. Intensity is 6.25..6.95 — the charge band, decoded by
+  // lightningFlickers() for the restroke train.
+  bool chargeParticleHit = false;
+  if (!chargeArmed && chargeParticleGate > 0.5) {
+    vec4 particleRaw = texelFetch(chargeParticleFeedbackTex, ivec2(0, 0), 0);
+    if (particleRaw[START_ITERNUM] >= 0.5 && particleRaw[INTENSITY] >= 0.5) {
+      incomingRaw = particleRaw;
+      chargeParticleHit = true;
+    }
+  }
+  float strikeCount = max(round(incomingRaw[START_ITERNUM] / (chargeArmed || compactFeedback || chargeParticleHit ? 1.0 : max(iterNum, 1.0))), 1.0);
   vec4 incoming = vec4(incomingRaw.xy / strikeCount,
                        iterNum,
                        incomingRaw[INTENSITY] / strikeCount);
@@ -409,6 +431,15 @@ void main()
         artData[INTENSITY] = 4.8;
         artMeta.y = 1.0;
         artData = attractToRod(artData);
+      } else if (variant > 7.5 && variant < 8.5) {  // lightning generator: cloud source -> rod tip
+        // The rod "seeks" a nearby charged cloud cell on the CPU (app.js) and
+        // queues this discharge. The target of the strike is the rod tip; the
+        // cloud cell is its source; the channel runs from the cloud down to
+        // the tip. Intensity 7.25 => single return stroke, ~half-second clock.
+        float sourceX = artificialExtras.x;
+        float tipY = clamp(artificialExtras.y, 0.0, 1.0);
+        artData = vec4(artificialStrike.x, incoming.y, iterNum, 7.25);
+        artMeta = vec4(sourceX, 7.0, 10.0 + tipY, 0.0);
       } else if (variant > 5.5 && variant < 6.5) {  // superbolt
         artData[INTENSITY] = 5.0;
         artMeta = vec4(originX, 1.0, -1.0, 1.0); // integer meta.w = 1 superbolt, 2 hyperbolt
@@ -421,6 +452,14 @@ void main()
         artData = attractToRod(artData);
       }
       result = (row == 0) ? artData : artMeta;
+    } else if (chargeParticleHit) {
+      // A charge-particle discharge: a class-6 strike. The channel is drawn as
+      // a radiating recombination network and the restroke count is read off
+      // the charge-encoded intensity by lightningFlickers(). Cloud discharges
+      // only — no rod attraction, never a ground stroke.
+      float cpIntensity = clamp(incoming[INTENSITY], 6.25, 6.95);
+      vec4 cpData = vec4(fract(incoming.x), incoming.y, iterNum, cpIntensity);
+      result = (row == 0) ? cpData : vec4(fract(incoming.x), 6.0, 0.0, 0.0);
     } else {
       // Tall convective clouds only initiate external positive CG from cold upper
       // charge regions strictly below -25 °C.

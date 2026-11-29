@@ -23,7 +23,7 @@
 
 'use strict';
 
-const VERSION = '2026-11-28.10';
+const VERSION = '2026-11-29.1';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -76,6 +76,8 @@ const PRECACHE = [
   './shaders/fragment/boundaryShader.frag',
   './shaders/fragment/capeColumnShader.frag',
   './shaders/fragment/capeDisplayShader.frag',
+  './shaders/fragment/chargeParticleDisplayShader.frag',
+  './shaders/fragment/chargeParticleShader.frag',
   './shaders/fragment/curlShader.frag',
   './shaders/fragment/humidityDisplayShader.frag',
   './shaders/fragment/isolateBrightPartsShader.frag',
@@ -98,6 +100,8 @@ const PRECACHE = [
   './shaders/vertex/dispShader.vert',
   './shaders/vertex/postProcessingShader.vert',
   './shaders/vertex/precipDisplayShader.vert',
+  './shaders/vertex/chargeParticleDisplayShader.vert',
+  './shaders/vertex/chargeParticleShader.vert',
   './shaders/vertex/precipitationShader.vert',
   './shaders/vertex/realDispShader.vert',
   './shaders/vertex/simShader.vert',
