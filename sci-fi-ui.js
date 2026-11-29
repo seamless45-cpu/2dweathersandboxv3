@@ -67,6 +67,34 @@
         { duration: 230, delay: i * 28, easing: 'ease-out' });
     }
   }
+  /* Accordion: opening a top-level category tab closes the others, so the
+   * deck always shows exactly one focused group instead of stacking every
+   * opened category. Nested tabs (Wind Push Extras, Current Performance)
+   * stay independent of the top-level accordion. */
+  let syncingCategory = false;
+  const TOP_FOLDER_SELECTOR = '.dg.main > ul > li.folder';
+  function expandExclusive(folder) {
+    if (!folder || typeof folder.matches !== 'function') return; // exotic DOMs / test shims: keep the default toggle
+    if (!folder.matches(TOP_FOLDER_SELECTOR)) return; // nested tabs keep their own state
+    const inner = folder.querySelector(':scope > .dg > ul');
+    if (!inner || inner.classList.contains('closed')) return; // it was just collapsed; leave the rest alone
+    if (typeof document.querySelectorAll !== 'function') return;
+    syncingCategory = true;
+    try {
+      document.querySelectorAll(TOP_FOLDER_SELECTOR).forEach(sibling => {
+        if (sibling === folder) return;
+        const ul = sibling.querySelector(':scope > .dg > ul');
+        if (ul && !ul.classList.contains('closed')) {
+          // Click through dat.gui's own toggle so its internal folder state stays consistent.
+          const siblingTitle = sibling.querySelector(':scope > .dg > ul > li.title');
+          if (siblingTitle) siblingTitle.click();
+        }
+      });
+    } catch (_) { /* Accordion is an enhancement; dat.gui's own toggle always wins. */ }
+    finally {
+      syncingCategory = false;
+    }
+  }
   function isDisabled(control) {
     return control.disabled || control.getAttribute('aria-disabled') === 'true' ||
       (control.disabled === undefined && control.classList && control.classList.contains('disabled'));
@@ -218,10 +246,14 @@
     // Folder tabs: flash the tab and cascade-reveal the newly opened controls.
     const title = target.closest('.dg li.title');
     if (title && !isDisabled(title)) {
+      if (syncingCategory) return; // accordion sync click: dat.gui toggles, we stay quiet
       cue('activate');
       controlFeedback(title);
       const folder = title.closest('li.folder');
-      if (folder) cascadeReveal(folder);
+      if (folder) {
+        expandExclusive(folder);
+        cascadeReveal(folder);
+      }
       return;
     }
     const control = target.closest(controlSelector);
