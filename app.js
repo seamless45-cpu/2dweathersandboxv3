@@ -214,7 +214,13 @@ function showNewSimulationSetup()
   if (!menu || !setup || !form)
     return;
 
-  setup.insertBefore(form, document.getElementById('performanceEstimate'));
+  // performanceEstimate may now live inside an inner wrapper (aero-body) of the
+  // setup window; insert against its actual parent rather than the section.
+  const estimate = document.getElementById('performanceEstimate');
+  if (estimate && estimate.parentNode)
+    estimate.parentNode.insertBefore(form, estimate);
+  else
+    setup.appendChild(form);
   menu.classList.add('is-configuring');
   setup.setAttribute('aria-hidden', 'false');
   updateSetupSliders();
@@ -2177,7 +2183,7 @@ class Weatherstation
               color : 'white', // White color for legend text
               font : {
                 size : 14,
-                family : 'Plus Jakarta Sans'
+                family : 'Segoe UI'
               },
               filter : function(item, chart) { return !chart.datasets[item.datasetIndex].reallyHidden; }
             }
@@ -2186,7 +2192,7 @@ class Weatherstation
         responsive : false, // Auto rescale on canvas resize
         maintainAspectRatio : false,
         animation : false,  // Disables all animations
-        font : {family : 'Plus Jakarta Sans'},
+        font : {family : 'Segoe UI'},
         normalized : true
         // parsing : false
       }
@@ -2674,7 +2680,7 @@ class Weatherstation
       c.rect(0, 0, this.#width, this.#height - 20);
       c.clip();
       c.translate(0, offsetY);
-      c.font = '600 11px "Orbitron", sans-serif';
+      c.font = '600 11px "Segoe UI", Tahoma, sans-serif';
       c.fillStyle = this.#textColor;
       c.shadowColor = 'transparent';
       c.shadowBlur = 0;
@@ -2699,11 +2705,11 @@ class Weatherstation
       c.fillStyle = this.#textColor;
       c.shadowColor = 'transparent';
       c.shadowBlur = 0;
-      c.font = '600 16px "Orbitron", sans-serif';
+      c.font = '600 16px "Segoe UI", Tahoma, sans-serif';
       c.fillText(headlineValue, this.#width / 2, contentTop + 25, this.#width - 24);
-      drawFadedText(title, this.#width / 2, contentTop + 41, '600 10px "Orbitron", sans-serif');
+      drawFadedText(title, this.#width / 2, contentTop + 41, '600 10px "Segoe UI", Tahoma, sans-serif');
       details.forEach(([label, value], index) => {
-        drawFadedText(label + ': ' + value, this.#width / 2, contentTop + 55 + index * lineHeight, '400 10px "Orbitron", sans-serif');
+        drawFadedText(label + ': ' + value, this.#width / 2, contentTop + 55 + index * lineHeight, '400 10px "Segoe UI", Tahoma, sans-serif');
       });
       c.restore();
     };
@@ -3002,41 +3008,32 @@ class LoadingBar
     this.#screen.setAttribute('aria-valuemin', '0');
     this.#screen.setAttribute('aria-valuemax', '100');
     this.#screen.innerHTML = `
-      <div class="ls-corner ls-corner-tl" aria-hidden="true"></div>
-      <div class="ls-corner ls-corner-tr" aria-hidden="true"></div>
-      <div class="ls-corner ls-corner-bl" aria-hidden="true"></div>
-      <div class="ls-corner ls-corner-br" aria-hidden="true"></div>
-      <div class="ls-radar" aria-hidden="true">
-        <i class="ls-ring ls-ring-1"></i>
-        <i class="ls-ring ls-ring-2"></i>
-        <i class="ls-ring ls-ring-3"></i>
-        <span class="ls-sweep"></span>
-        <span class="ls-blip ls-blip-1"></span>
-        <span class="ls-blip ls-blip-2"></span>
-        <span class="ls-blip ls-blip-3"></span>
-      </div>
-      <div class="loading-brand">
-        <div class="ls-kicker"><span class="ls-kicker-dot"></span>ATMOSPHERIC SYSTEMS // BOOT SEQUENCE</div>
-        <svg class="loading-bolt" viewBox="0 0 24 24" aria-hidden="true">
-          <path fill="#ffd76a" d="M13 2 L5 13 h4 L8 24 L19.5 10 h-4.5 L17 2 Z"></path>
-        </svg>
-        <div class="loading-title">2D WEATHER <span>SANDBOX</span></div>
-        <div class="loading-tagline">Particle microphysics &middot; cloud dynamics &middot; emergent lightning —
-          every storm grows out of the fluid physics</div>
-      </div>
-      <div class="ls-console">
-        <div class="loading-progress">
-          <span class="loading-percentage"></span>
-          <span class="loading-complete">Complete</span>
+      <div class="aero-window ls-window" role="presentation">
+        <div class="aero-caption" aria-hidden="true">
+          <span class="aero-caption-icon"><svg viewBox="0 0 24 24" fill="none"><path fill="#ffd76a" stroke="#7a5b00" stroke-width="1.2" stroke-linejoin="round" d="M13 2 L5 13 h4 L8 24 L19.5 10 h-4.5 L17 2 Z"/></svg></span>
+          <span class="aero-caption-text">2D Weather Sandbox — starting up</span>
+          <span class="aero-caption-buttons">
+            <span class="aero-caption-btn"><svg viewBox="0 0 12 12" fill="none"><path d="M2 9h8" stroke-width="1.4" stroke-linecap="round"/></svg></span>
+            <span class="aero-caption-btn"><svg viewBox="0 0 12 12" fill="none"><rect x="2.5" y="2.5" width="7" height="7" rx="0.8" stroke-width="1.3"/></svg></span>
+            <span class="aero-caption-btn is-close"><svg viewBox="0 0 12 12" fill="none"><path d="M3 3l6 6M9 3l-6 6" stroke-width="1.4" stroke-linecap="round"/></svg></span>
+          </span>
         </div>
-        <div class="loading-bar-track"><div class="loading-bar-fill"></div></div>
-        <div class="ls-telemetry" aria-hidden="true">
-          <span>SYS.CHK <b>OK</b></span>
-          <span>GPU.LINK <b class="ls-blink">ESTABLISHED</b></span>
-          <span>VORTEX.FIELD <b class="ls-blink ls-blink-2">CALIBRATING</b></span>
+        <div class="aero-body ls-body">
+          <div class="loading-brand">
+            <svg class="loading-bolt" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#ffd76a" stroke="#7a5b00" stroke-width="0.8" stroke-linejoin="round" d="M13 2 L5 13 h4 L8 24 L19.5 10 h-4.5 L17 2 Z"></path>
+            </svg>
+            <div class="loading-title">2D Weather <span>Sandbox</span></div>
+            <div class="loading-tagline">Particle microphysics · cloud dynamics · emergent lightning</div>
+          </div>
+          <div class="loading-progress">
+            <span class="loading-percentage"></span>
+            <span class="loading-complete">Complete</span>
+          </div>
+          <div class="loading-bar-track"><div class="loading-bar-fill"></div></div>
+          <div class="loading-task"></div>
         </div>
       </div>
-      <div class="loading-task"></div>
     `;
     this.#progress = this.#screen.querySelector('.loading-percentage');
     this.#task = this.#screen.querySelector('.loading-task');
@@ -4512,7 +4509,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         ctx.lineTo(width / 2 + width * 0.15, runwayIndY);
         ctx.stroke();
         ctx.fillStyle = 'blue';
-        ctx.font = '20px Orbitron, sans-serif';
+        ctx.font = '20px "Segoe UI", Tahoma, sans-serif';
         ctx.fillText(printDistance(vecToRunway.x), width / 2 - width * 0.15 - 70, runwayIndY - 5);
         ctx.fillText(printDistance(vecToRunway.y + 7.5), width / 2 + width * 0.15, runwayIndY - 5);
         ctx.fillText((vecToRunway.angle() * radToDeg).toFixed(1) + ' °', width / 2 + width * 0.23, runwayIndY - 5);
@@ -4532,7 +4529,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       ctx.strokeStyle = 'white';
       ctx.fillStyle = 'white';
       ctx.stroke();
-      ctx.font = '30px Orbitron, sans-serif';
+      ctx.font = '30px "Segoe UI", Tahoma, sans-serif';
 
       let unit = ' m'
 
@@ -4587,7 +4584,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       ctx.strokeStyle = 'white';
       ctx.fillStyle = 'white';
       ctx.stroke();
-      ctx.font = '30px Orbitron, sans-serif';
+      ctx.font = '30px "Segoe UI", Tahoma, sans-serif';
 
       let stallSpeed = 70.0; // m/s
       let overSpeed = 173.0; // m/s
@@ -4659,7 +4656,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       const [veloStr, unitStr] = printVerticalVelocity(trueVel.y);
 
-      ctx.font = '20px Orbitron, sans-serif';
+      ctx.font = '20px "Segoe UI", Tahoma, sans-serif';
       ctx.fillStyle = 'white';
       ctx.fillText(veloStr, width, mainHeight / 2 + topBarHeight + 6);
       ctx.fillText(unitStr, width + 10, mainHeight / 2 + topBarHeight + 22);
@@ -4669,7 +4666,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       ctx.fillRect(0, 0, this.#instrumentCanvas.width, topBarHeight);
 
       ctx.fillStyle = '#00FFFF';
-      ctx.font = '30px Orbitron, sans-serif';
+      ctx.font = '30px "Segoe UI", Tahoma, sans-serif';
       ctx.fillText('🌡 ' + printTemp(OAT_C), 0, 40);
 
       ctx.fillStyle = '#FFFF00';
@@ -6639,7 +6636,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
         var scrYpos = map_range(y, sim_res_y, 0, 0, graphBottem);
 
-        c.font = '15px Orbitron, sans-serif';
+        c.font = '15px "Segoe UI", Tahoma, sans-serif';
         c.fillStyle = 'white';
 
         if (wallTextureValues[4 * y + 1] != 0) { // if this is fluid cell
@@ -6725,7 +6722,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
           var velocity = rawVelocityTo_ms(Math.sqrt(Math.pow(baseTextureValues[4 * y], 2) + Math.pow(baseTextureValues[4 * y + 1], 2)));
 
-          c.font = '15px Orbitron, sans-serif';
+          c.font = '15px "Segoe UI", Tahoma, sans-serif';
           c.fillStyle = 'white';
 
           // c.fillText('Surface: ' + y, 10, scrYpos);
@@ -7693,8 +7690,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-07.1'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-07.1')
+    loadSourceFile('shaders/common.glsl?v=2026-12-08.1'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-08.1')
   ]);
 
   const [
@@ -7777,7 +7774,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-07.1').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-08.1').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -8828,7 +8825,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-07.1');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-08.1');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10230,7 +10227,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       ctx.fillStyle = '#FF0000';
       ctx.fillRect(0, 0, 2, 2);
 
-      ctx.font = '15px Orbitron, sans-serif';
+      ctx.font = '15px "Segoe UI", Tahoma, sans-serif';
       ctx.fillStyle = '#00AAFF';
       ctx.fillText('Water: ' + dropletInfo[2].toFixed(2), 0, 15);
       ctx.fillStyle = '#FFFFFF';
@@ -11566,7 +11563,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-07.1');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-08.1');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

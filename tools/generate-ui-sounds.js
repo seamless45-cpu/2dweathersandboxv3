@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 /*
- * Synthesizes the sci-fi interface sound set into resources/sounds/ui/.
+ * Synthesizes the interface sound set into resources/sounds/ui/.
  *
  * The cues are pure math (16-bit PCM, 44.1 kHz mono) rendered offline so the
- * app ships deterministic "recorded" media instead of oscillator graphs — the
- * interface theme check forbids Web Audio synthesis at runtime.
+ * app ships deterministic "recorded" media instead of oscillator graphs. They
+ * are deliberately written in the register of classic Windows desktop UI
+ * sounds (a glassy click, a doorbell chime, a toggle latch, a slider pip and a
+ * low "critical stop" thud) — they are original synthesizations, not recordings
+ * of any Microsoft assets, and the theme check forbids Web Audio at runtime.
  *
  * Usage:  node tools/generate-ui-sounds.js
  */
@@ -67,43 +70,42 @@ function writeWav(name, pcm) {
 }
 
 const SOUNDS = {
-  // Console command blip: bright two-harmonic chirp with a contact transient.
-  'activate.wav': render(0.19, (t, i) => {
-    const env = attack(t, 3) * expDecay(t, 0.055);
-    const body = Math.sin(TAU * 1175 * t) * 0.55 + Math.sin(TAU * 2350 * t) * 0.22 + Math.sin(TAU * 3525 * t) * 0.08;
-    const transient = t < 0.006 ? noise(i) * (1 - t / 0.006) * 0.3 : 0;
+  // Glassy button tap: a 4 ms contact transient plus a short 1050 Hz body.
+  'activate.wav': render(0.09, (t, i) => {
+    const env = attack(t, 2) * expDecay(t, 0.028);
+    const body = Math.sin(TAU * 1050 * t) * 0.55 + Math.sin(TAU * 2100 * t) * 0.18;
+    const transient = t < 0.005 ? noise(i) * (1 - t / 0.005) * 0.32 : 0;
     return body * env + transient;
   }),
-  // Servo relay: low clack, then a resolving confirmation chirp.
-  'toggle.wav': render(0.16, (t, i) => {
-    if (t < 0.012) return noise(i) * expDecay(t, 0.004) * 0.5; // armature hits
-    const a = t < 0.055 ? Math.tanh(Math.sin(TAU * 940 * t) * 3.5) * expDecay(t, 0.02) * 0.34 : 0;
-    const b = t > 0.048 ? Math.sin(TAU * 1420 * (t - 0.048) + TAU * 940 * 0.048) * attack(t - 0.048, 2) * expDecay(t - 0.048, 0.035) * 0.42 : 0;
-    const secondClack = t > 0.052 && t < 0.062 ? noise(i * 3.7) * 0.25 : 0;
-    return a + b + secondClack;
+  // Toggle latch: a low pluck, then a higher resolving ping.
+  'toggle.wav': render(0.15, (t, i) => {
+    if (t < 0.008) return noise(i) * expDecay(t, 0.003) * 0.4; // latch contact
+    const pluck = t < 0.05 ? Math.tanh(Math.sin(TAU * 620 * t) * 3) * expDecay(t, 0.016) * 0.34 : 0;
+    const ping = t > 0.035 ? Math.sin(TAU * 1180 * (t - 0.035)) * attack(t - 0.035, 2) * expDecay(t - 0.035, 0.038) * 0.4 : 0;
+    return pluck + ping;
   }),
-  // Nano second tick for sliders: a dry 2.5 kHz data pip.
-  'slider.wav': render(0.04, (t, i) => {
-    const env = attack(t, 2) * expDecay(t, 0.009);
-    return Math.sin(TAU * 2500 * t) * 0.5 * env + (t < 0.004 ? noise(i) * 0.12 : 0);
+  // Slider pip: a quiet 1.6 kHz marker, barely there.
+  'slider.wav': render(0.035, (t, i) => {
+    const env = attack(t, 2) * expDecay(t, 0.008);
+    return Math.sin(TAU * 1600 * t) * 0.45 * env + (t < 0.003 ? noise(i) * 0.1 : 0);
   }),
-  // Denial buzz: two falling bars, all midrange, impossible to miss.
-  'denial.wav': render(0.26, t => {
-    const bar = (start, end, freq) => (t >= start && t < end)
-      ? Math.tanh(Math.sin(TAU * freq * t - TAU * (t - start) * freq * 0.18) * 5.5) * attack(t - start, 3) * expDecay(t - start, (end - start) * 0.62) * 0.42
+  // Critical Stop thud: a low detuned pair, soft and final.
+  'denial.wav': render(0.3, t => {
+    const voice = (start, end, freq, detune) => (t >= start && t < end)
+      ? Math.tanh(Math.sin(TAU * freq * t) * 2.6 + Math.sin(TAU * detune * t) * 1.7) *
+        attack(t - start, 4) * expDecay(t - start, (end - start) * 0.66) * 0.4
       : 0;
-    return bar(0.0, 0.075, 208) + bar(0.095, 0.245, 155);
+    return voice(0.0, 0.105, 196, 155.5) + voice(0.115, 0.3, 155.6, 123.5);
   }),
-  // Confirmation sweep: an exponential glide with a fifth riding above it.
-  'confirm.wav': render(0.42, t => {
-    const g = Math.min(1, t / 0.34);
-    const sweep = 620 * Math.pow(2, g); // one octave up
-    const phase1 = TAU * 620 * (Math.pow(2, g) - 1) / Math.log(2);
-    const env = attack(t, 6) * (t < 0.34 ? 0.9 : expDecay(t - 0.34, 0.045));
-    const fundamental = Math.sin(phase1) * 0.5;
-    const fifth = Math.sin(TAU * (sweep * 1.5) * t) * 0.18 * g;
-    const sparkle = t > 0.3 ? Math.sin(TAU * 2480 * (t - 0.3)) * expDecay(t - 0.3, 0.03) * 0.3 : 0;
-    return fundamental * env + fifth * env + sparkle;
+  // Notification chime: one soft doorbell bell (fundamental + inharmonic partials).
+  'confirm.wav': render(0.85, t => {
+    const env = attack(t, 4) * expDecay(t, 0.32);
+    const bell = Math.sin(TAU * 880 * t) * 0.42
+      + Math.sin(TAU * 880 * 2.01 * t) * 0.19 * Math.exp(-t / 0.22)
+      + Math.sin(TAU * 880 * 2.76 * t) * 0.08 * Math.exp(-t / 0.12)
+      + Math.sin(TAU * 880 * 5.41 * t) * 0.03 * Math.exp(-t / 0.07);
+    const shimmer = t > 0.06 ? Math.sin(TAU * 1760 * (t - 0.06)) * expDecay(t - 0.06, 0.09) * 0.06 : 0;
+    return bell * env + shimmer;
   })
 };
 

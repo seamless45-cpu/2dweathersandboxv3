@@ -1,5 +1,7 @@
-/* Locally synthesized sci-fi interface cues and finite Web Animations.
- * All sounds start from user interaction and follow the simulation's Sound setting. */
+/* Windows 7 Aero layer: locally synthesized UI cues (Windows-7-style, no Microsoft
+ * recordings), the dat.gui folder accordion, true hide/show of the control panel, and
+ * finite Web Animations. All sounds start from user interaction and follow the
+ * simulation's Sound setting. */
 (() => {
   'use strict';
   const soundFiles = {
@@ -13,7 +15,7 @@
   const sounds = Object.create(null);
   let lastSliderCue = -Infinity;
   if (typeof Chart !== 'undefined' && Chart.defaults && Chart.defaults.font)
-    Chart.defaults.font.family = 'Orbitron, sans-serif';
+    Chart.defaults.font.family = 'Segoe UI, Tahoma, sans-serif';
 
   function soundEnabled() {
     return typeof guiControls === 'undefined' || !guiControls ?
@@ -40,31 +42,20 @@
     if (!element || !element.animate) return;
     try { element.animate(keyframes, options); } catch (_) { /* Optional visual enhancement. */ }
   }
-  /* Sentinel for ambient (non-essential) motion: the HTML shell pauses ambient
-   * animations with an !important rule for reduced-motion users; any ambient
-   * selector's computed animation-name therefore collapses to 'none', so JS can
-   * ask the cascade instead of parsing media queries itself. */
-  function ambientOK() {
-    try {
-      if (typeof getComputedStyle !== 'function' || typeof document === 'undefined' || !document.querySelector) return true;
-      const probe = document.querySelector('.interface-kicker, .simulation-clock, .interface-status-dot');
-      if (!probe) return true;
-      return getComputedStyle(probe).animationName !== 'none';
-    } catch (_) { return true; }
-  }
   function panelEntrance(element) {
-    animate(element, [{ opacity: .3, transform: 'translateY(12px) scale(.975)' },
-      { opacity: 1, transform: 'translateY(0) scale(1)' }], { duration: 340, easing: 'cubic-bezier(.2, 1.22, .3, 1)' });
+    animate(element, [{ opacity: 0, transform: 'translateY(10px) scale(.985)' },
+      { opacity: 1, transform: 'translateY(0) scale(1)' }], { duration: 280, easing: 'cubic-bezier(.2, .9, .3, 1)' });
   }
   function controlFeedback(element) {
-    animate(element, [{ filter: 'brightness(1)' }, { filter: 'brightness(1.5)', offset: 0.35 },
-      { filter: 'brightness(1)' }], { duration: 200, easing: 'ease-out' });
+    animate(element, [{ filter: 'brightness(1)' }, { filter: 'brightness(1.18)', offset: 0.4 },
+      { filter: 'brightness(1)' }], { duration: 180, easing: 'ease-out' });
   }
   function denyFeedback(element) {
-    animate(element, [{ transform: 'translateX(0)' }, { transform: 'translateX(-4px)', offset: 0.2 },
-      { transform: 'translateX(4px)', offset: 0.4 }, { transform: 'translateX(-3px)', offset: 0.6 },
-      { transform: 'translateX(3px)', offset: 0.8 }, { transform: 'translateX(0)' }],
-      { duration: 240, easing: 'ease-in-out' });
+    /* Win7-style "critical stop" flourish: a red focus glow that blooms then fades. */
+    animate(element, [{ boxShadow: '0 0 0 0 rgba(179, 38, 30, 0)' },
+      { boxShadow: '0 0 0 3px rgba(179, 38, 30, 0.8)', offset: 0.35 },
+      { boxShadow: '0 0 0 0 rgba(179, 38, 30, 0)' }],
+      { duration: 420, easing: 'ease-out' });
   }
   /* Accordion: opening a top-level category tab closes the others, so the
    * panel always shows exactly one focused group instead of stacking every
@@ -98,15 +89,15 @@
     return control.disabled || control.getAttribute('aria-disabled') === 'true' ||
       (control.disabled === undefined && control.classList && control.classList.contains('disabled'));
   }
-  /* Children of a menu panel rise in with a short stagger — the whole panel
-   * scans in rather than popping as one slab. */
+  /* Menu content settles in with a short stagger — a calm window appearing,
+   * not a aero scan. Decorative; skipped under reduced motion by CSS-priming. */
   function staggerChildren(panel) {
     if (!panel) return;
     const children = [...(panel.children || [])].slice(0, 12);
     children.forEach((child, i) => {
-      animate(child, [{ transform: 'perspective(1100px) rotateX(38deg) translateY(26px)' },
-        { transform: 'perspective(1100px) rotateX(0deg) translateY(0)' }],
-        { duration: 460, delay: 60 + i * 55, easing: 'cubic-bezier(.17, 1.35, .3, 1)' });
+      animate(child, [{ opacity: 0, transform: 'translateY(10px)' },
+        { opacity: 1, transform: 'translateY(0)' }],
+        { duration: 320, delay: 45 + i * 45, easing: 'cubic-bezier(.2, .9, .3, 1)' });
     });
   }
   function startMotion() {
@@ -123,7 +114,7 @@
           configuring = next;
           panelEntrance(document.getElementById(next ? 'mainMenuSetup' : 'mainMenuChoice'));
           if (next) {
-            // Configuring view: everything below the choice screen scans in.
+            // Configuring view: everything below the choice screen settles in.
             const items = Array.from(menu.children || []).filter(el => el.id !== 'mainMenuChoice');
             staggerChildren({ children: items });
           } else {
@@ -136,12 +127,11 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startMotion, { once: true });
   else startMotion();
 
-  /* ================= Control deck: true hide / show =================
-   * dat.gui's built-in close button only collapses the rows (ul.closed);
-   * the panel then sits on screen as an empty bar. The close path hides the
-   * whole control panel completely and a small reopen chip appears in its
-   * place. The dat.gui "H" shortcut is intercepted so both paths stay in sync.
-   * (Functionality kept intentionally: appearance is stock dat.gui.) */
+  /* ================= Control panel: true hide / show =================
+   * dat.gui's built-in close button only collapses the rows (ul.closed).
+   * The close path hides the whole control panel completely and a small
+   * Aero reopen button appears at the bottom-right corner.
+   * The dat.gui "H" shortcut is intercepted so both paths stay in sync. */
   function deckAc() {
     return document.querySelector('.dg.ac');
   }
@@ -159,9 +149,10 @@
     chip.hidden = true;
     chip.setAttribute('aria-label', 'Show simulation controls');
     chip.setAttribute('title', 'Show simulation controls (H)');
-    chip.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" ' +
-      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h16M4 15h16M8 9v0M12 15v0"/></svg>' +
-      '<span>CONTROLS</span>';
+    chip.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="2"/>' +
+      '<path d="M3 10h18M6.6 7.8h.01M9.4 7.8h.01"/></svg>' +
+      '<span>Show controls</span>';
     chip.addEventListener('click', () => { showDeck(); cue('confirm'); });
     document.body.appendChild(chip);
     return chip;
@@ -173,8 +164,8 @@
     const chip = ensureReopenChip();
     if (!chip) return;
     chip.hidden = false;
-    animate(chip, [{ transform: 'translateX(-50%) translateY(14px) scale(.96)' },
-      { transform: 'translateX(-50%) translateY(0) scale(1)' }], { duration: 260, easing: 'ease-out' });
+    animate(chip, [{ transform: 'translateY(14px)', opacity: .2 },
+      { transform: 'translateY(0)', opacity: 1 }], { duration: 240, easing: 'ease-out' });
   }
   function showDeck() {
     const ac = deckAc();
@@ -285,96 +276,4 @@
     animate(control, [{ filter: 'brightness(1)' }, { filter: 'brightness(1.25)' },
       { filter: 'brightness(1)' }], { duration: 230, easing: 'ease-out' });
   });
-  /* ------------------------------------------------------------------
-   * Advanced motion runtime: ripple shockwaves, magnetic buttons, and a
-   * one-shot decode for the kicker. Everything here is finite WAAPI and
-   * gated on the ambient sentinel.
-   * ------------------------------------------------------------------ */
-  const rippleSelector = '.main-menu-action, .main-menu-submit';
-  document.addEventListener('pointerdown', event => {
-    if (!ambientOK()) return;
-    const target = event.target instanceof Element ? event.target : null;
-    const host = target && target.closest(rippleSelector);
-    if (!host) return;
-    const rect = host.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return;
-    const size = Math.max(12, Math.min(rect.width, rect.height) * 0.6);
-    const ring = document.createElement('span');
-    ring.className = 'click-ripple';
-    ring.style.width = size + 'px';
-    ring.style.height = size + 'px';
-    ring.style.left = ((event.clientX - rect.left) - size / 2) + 'px';
-    ring.style.top = ((event.clientY - rect.top) - size / 2) + 'px';
-    host.appendChild(ring);
-    const reach = (Math.hypot(rect.width, rect.height) / size) + 0.4;
-    animate(ring, [{ transform: 'scale(.35)', opacity: .95 },
-      { transform: 'scale(' + reach.toFixed(2) + ')', opacity: 0 }],
-      { duration: 640, easing: 'cubic-bezier(.16, .8, .26, 1)' });
-    const cleanup = () => { if (ring.parentNode) ring.parentNode.removeChild(ring); };
-    ring.addEventListener('animationfinish', cleanup, { once: true });
-    setTimeout(cleanup, 900);
-  }, true);
-
-  const magnetSelector = '.main-menu-action, .main-menu-submit';
-  let magnetEl = null, magnetRaf = 0, magnetX = 0, magnetY = 0;
-  document.addEventListener('pointermove', event => {
-    if (event.pointerType === 'touch' || !ambientOK()) return;
-    const target = event.target instanceof Element ? event.target : null;
-    const host = target && target.closest(magnetSelector);
-    if (magnetEl && magnetEl !== host) magnetEl.style.transform = '';
-    magnetEl = host;
-    if (!host) return;
-    magnetX = event.clientX; magnetY = event.clientY;
-    if (magnetRaf) return;
-    magnetRaf = requestAnimationFrame(() => {
-      magnetRaf = 0;
-      const rect = host.getBoundingClientRect();
-      const nx = (magnetX - (rect.left + rect.width / 2)) / (rect.width / 2 || 1);
-      const ny = (magnetY - (rect.top + rect.height / 2)) / (rect.height / 2 || 1);
-      host.style.transform = 'translate(' + (nx * 5).toFixed(2) + 'px, ' + (ny * 4).toFixed(2) + 'px)';
-    });
-  }, { passive: true });
-  document.addEventListener('pointerout', event => {
-    const target = event.target instanceof Element ? event.target : null;
-    const host = target && target.closest(magnetSelector);
-    if (host && !(event.relatedTarget && host.contains(event.relatedTarget))) host.style.transform = '';
-  });
-
-  /* One-shot decode for the kicker: glyphs resolve into the final string. */
-  function scrambleIn(element) {
-    const glyphs = '!<>-_\\/[]{}=+*^?#ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    const textNodes = [];
-    element.childNodes.forEach(node => {
-      if (node.nodeType === 3 && node.textContent.trim()) {
-        textNodes.push({ node, final: node.textContent });
-      }
-    });
-    if (!textNodes.length) return;
-    const steps = 24, frameMs = 38;
-    let frame = 0;
-    const tick = () => {
-      frame += 1;
-      const reveal = Math.pow(frame / steps, 1.55);
-      textNodes.forEach(({ node, final }) => {
-        const keep = Math.floor(final.length * reveal);
-        let out = '';
-        for (let i = 0; i < final.length; i += 1) {
-          const ch = final[i];
-          out += (i < keep || ch === ' ' || frame >= steps) ? ch : glyphs[(Math.random() * glyphs.length) | 0];
-        }
-        node.textContent = out;
-      });
-      if (frame < steps) setTimeout(tick, frameMs);
-      else textNodes.forEach(({ node, final }) => { node.textContent = final; });
-    };
-    tick();
-  }
-
-  try {
-    if (ambientOK()) {
-      const kicker = document.querySelector('.interface-kicker');
-      if (kicker) scrambleIn(kicker);
-    }
-  } catch (_) { /* Motion is decorative; the UI is fully usable without it. */ }
-
 })();

@@ -454,19 +454,24 @@ The GitHub Pages site has a canonical URL, indexable descriptive content and a s
 
 ### Interface theme and sounds
 
-The interface uses the locally bundled Orbitron font (SIL Open Font License,
-`resources/fonts/Orbitron-OFL.txt`) and sharp, unblurred sci-fi panels. The simulation
-controls live in a full-width command deck pinned to the bottom of the screen: category
-tabs span the top of the bar and the open category's controls flow in a responsive grid
-below it. Short UI cues are synthesized at build time by `tools/generate-ui-sounds.js`
-(activate chirps, a confirm sweep, a toggle relay, slider data pips and a denial buzz;
-see `resources/sounds/ui/*.wav`). They play only after interaction and follow
-the existing **Sound** setting; disabling sound also silences the interface cues.
-Interface motion uses finite JavaScript effects (staggered control reveals, click
-feedback, deny shakes) plus CSS ambient animations on the boot screen and the deck
-scan line; `prefers-reduced-motion` disables the ambient loops. Removing UI backdrop
-filters avoids that compositor work, but does not establish that the simulation or
-lightning rendering meets a particular frame rate.
+The interface is styled as a Windows 7 Aero desktop: frosted translucent window
+frames (via `backdrop-filter`, with a light static gradient underneath for browsers
+that do not support it), caption bars, Aero blue command links, a green progress
+bar, pale-yellow information tooltips, dark "volume OSD" readouts for the clock and
+diagnostics, and Segoe UI / Tahoma system typefaces (nothing Microsoft is bundled;
+`aero-ui.css` falls back to the system stack). The simulation controls live in the
+stock dat.gui panel in the top-right corner, re-skinned as a frosted Aero window
+without changing its control set; its built-in close button hides the whole panel and
+a small Aero-styled reopen button appears at the **bottom-right** corner (it also toggles
+with the **H** key). UI cues are synthesized at build time by `tools/generate-ui-sounds.js`
+(a glassy button tap, a toggle latch, a slider pip, a low critical-stop thud and a
+doorbell chime — original synthesizations, not Microsoft assets; see
+`resources/sounds/ui/*.wav`) and play only after interaction, following the existing
+**Sound** setting; disabling sound also silences the interface cues. Interface motion
+uses finite JavaScript effects (staggered reveals, click glow, deny glow);
+`prefers-reduced-motion` disables ambient animation. Backdrop filters are still
+compositor work and do not establish that the simulation or lightning rendering meets a
+particular frame rate.
 
 ### What the realistic pass spends, and what was removed
 
