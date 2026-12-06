@@ -463,11 +463,15 @@ diagnostics, and Segoe UI / Tahoma system typefaces (nothing Microsoft is bundle
 stock dat.gui panel in the top-right corner, re-skinned as a frosted Aero window
 without changing its control set; its built-in close button hides the whole panel and
 a small Aero-styled reopen button appears at the **bottom-right** corner (it also toggles
-with the **H** key). UI cues are synthesized at build time by `tools/generate-ui-sounds.js`
-(a glassy button tap, a toggle latch, a slider pip, a low critical-stop thud and a
-doorbell chime — original synthesizations, not Microsoft assets; see
-`resources/sounds/ui/*.wav`) and play only after interaction, following the existing
-**Sound** setting; disabling sound also silences the interface cues. Interface motion
+with the **H** key). UI cues are real CC0 recordings (a button chime, a confirm chime,
+a switch latch, a small click and a cancel chime — see `resources/sounds/ATTRIBUTION.md`;
+no Microsoft assets) and play only after interaction, following the existing
+**Sound** setting; disabling sound also silences the interface cues. The airplane's
+engine is a real recorded rocket-engine loop (CC0), pitched and filtered by N1 and
+camera distance and cached by the service worker on first play — the previously
+synthesized oscillator/noise engine is gone. UI cues are precached as small
+mono 44.1 kHz WAV files, exactly as the previous cues were.
+Interface motion
 uses finite JavaScript effects (staggered reveals, click glow, deny glow);
 `prefers-reduced-motion` disables ambient animation. Backdrop filters are still
 compositor work and do not establish that the simulation or lightning rendering meets a
@@ -488,6 +492,41 @@ instead of a fifth tap. Neither change is visible; both scale with pixel count.
 Volumetric cloud lighting, the 100% HDR/bloom default and the simulation
 iteration count are all intentional, adjustable settings rather than waste:
 Quality and Balanced presets exist for weaker GPUs.
+
+### Frame-loop cleanup: layout, DOM writes and readbacks
+
+The frame loop was audited for costs that do not belong in it (all fixed; no
+rendering or physics behaviour changed):
+
+- **Fullscreen sync ran every frame.** `syncFullscreenControl()` rewrote the
+  dat.gui fullscreen checkbox every frame (`updateDisplay()`) and re-armed the
+  resize pass, whose `syncCanvasAspect()` called `invalidateCanvasDisplayRectCache()`
+  — throwing away the cached canvas display rectangle 60 times a second, so
+  every subsequent rect read in the frame forced a browser layout flush. The
+  check now returns immediately unless the fullscreen state actually flipped;
+  `fullscreenchange` events already drive the real transitions.
+- **Sounding graph (Show Sounding Graph) issued three synchronous `gl.readPixels`
+  per frame** and allocated three typed arrays per frame. It now repaints at
+  5 Hz and reuses its snapshot arrays (repaint is forced on toggle and resize).
+- **Droplet follow (X key) issued a blocking `gl.getBufferSubData` on the
+  transform-feedback buffer every frame** plus an `getElementById` and
+  `getContext('2d')` per frame. The tracking now runs at 10 Hz with the canvas
+  and context cached and a reused scratch buffer.
+- **Weather-station markers rewrote `style.left`/`top` and the marker label
+  colour every frame** even when nothing moved; they are written only when the
+  values change (the contrast colour itself was already fence-polled and
+  cached).
+- **The CAPE hover tooltip rebuilt its `innerHTML` on every 150 ms refresh**
+  regardless of whether the rounded values changed; it now rebuilds only on a
+  value change (same for its left/top).
+
+Unchanged on purpose: the clock HUD text is already cheap-key gated, the canvas
+display-rect cache invalidates only on resize/scroll/fullscreen, station
+readback and the ambient-audio wall readback are already fence-pooled, and
+`chart.update()` runs only for the visible station chart. Shader-side cost is
+unchanged — that is GPU work, not waste; use the profiling modes below to
+investigate it on real hardware (software-rasterizer timings such as headless
+SwiftShader are not representative).
 
 ### Investigating lag on a device
 

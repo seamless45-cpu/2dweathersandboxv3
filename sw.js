@@ -5,9 +5,10 @@
  *   - The app is nothing but static files: HTML, JS, shader sources, fonts and
  *     a handful of images. All of it is precached so an installed app can be
  *     launched with no network at all.
- *   - The 17 MB of mp3 ambience and the multi-megabyte ground texture must not
- *     sit in front of the install/offline-start path, so they are handled by a
- *     separate, version-independent media cache that fills up as you play.
+ *   - The 17 MB of mp3 ambience, the jet-engine loop and the multi-megabyte
+ *     ground texture must not sit in front of the install/offline-start path,
+ *     so they are handled by a separate, version-independent media cache that
+ *     fills up as you play.
  *
  * Two caches
  *   weather-sandbox-shell-<VERSION>  precached app shell (+ warmed large art).
@@ -23,7 +24,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-11.1';
+const VERSION = '2026-12-11.2';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';

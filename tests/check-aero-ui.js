@@ -88,4 +88,4 @@ sandbox.guiControls.sound=true; listeners.input({target:new Element('range')}); 
 time+=121; listeners.input({target:new Element('range')}); assert.equal(starts.length,7);
 assert.equal(sandbox.Chart.defaults.font.family,'Segoe UI, Tahoma, sans-serif');
 assert(!/AudioContext|createOscillator/.test(js), 'UI should use recorded media, not oscillators');
-console.log('Aero theme: synthesized cues, muted-aware audio, and deny animations.');
+console.log('Aero theme: real CC0 cues, muted-aware audio, and deny animations.');

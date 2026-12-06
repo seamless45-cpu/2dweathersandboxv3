@@ -795,6 +795,15 @@ var airplaneMode = false;
 const LIGHTNING_GENERATOR_REACH_M = 1200;
 
 var dropletFollowID = -1;
+let lastDropletFollowUpdateMs = -Infinity;
+let dropletInfoCanvasEl = null, dropletInfoCanvasCtx = null;
+
+// cached #dropletInfoCanvas element + 2d context (the element never remounts)
+function getDropletInfoCanvas() {
+  if (!dropletInfoCanvasEl)
+    dropletInfoCanvasEl = document.getElementById('dropletInfoCanvas');
+  return dropletInfoCanvasEl;
+}
 
 var minShadowLight = 0.02;
 
@@ -1962,6 +1971,8 @@ class Weatherstation
   #menuHint;
   #stationMarker;
   #stationMarkerLabel;
+  #lastMarkerStyleKey = null;
+  #lastMarkerColor = null;
   #x; // position in simulation
   #y;
 
@@ -2612,12 +2623,21 @@ class Weatherstation
     let screenX = simToScreenX(this.#x) - this.#width / 2;
     let screenY = simToScreenY(this.#y) - this.#height;
 
-    // if (screenX > 0 && screenX < canvas.width && screenY > 0 && screenY < canvas.height) {
-    this.#mainDiv.style.left = screenX + 'px';
-    this.#mainDiv.style.top = screenY + 'px';
+    // Writing the same left/top/color strings every frame invalidated style
+    // for every marker; skip the DOM writes entirely when the camera and the
+    // contrast colour are unchanged.
+    const markerKey = screenX + '|' + screenY;
+    if (markerKey !== this.#lastMarkerStyleKey) {
+      this.#mainDiv.style.left = screenX + 'px';
+      this.#mainDiv.style.top = screenY + 'px';
+      this.#lastMarkerStyleKey = markerKey;
+    }
     this.#textColor = getSceneContrastTextColor(screenX + this.#width / 2, screenY + this.#height * 0.4, this);
-    this.#stationMarkerLabel.style.color = this.#textColor;
-    this.#menuHint.dataset.contrast = this.#textColor == '#111820' ? 'dark' : 'light';
+    if (this.#textColor !== this.#lastMarkerColor) {
+      this.#stationMarkerLabel.style.color = this.#textColor;
+      this.#menuHint.dataset.contrast = this.#textColor == '#111820' ? 'dark' : 'light';
+      this.#lastMarkerColor = this.#textColor;
+    }
 
     // The marker position above has to track the camera every frame, but the
     // canvas repaint below (clearRect + text + layout of ~a dozen fillText
@@ -3175,6 +3195,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let diagnosticLegend;
   let lastCapeColumnUpdateFrame = -Infinity;
   let lastCapeHoverUpdateTime = 0;
+  let lastCapeHoverKey = null;
+  let lastCapeHoverLeft = null;
+  let lastCapeHoverTop = null;
   const capeHoverValues = new Float32Array(4);
   let measuredSimulationStepsPerSecond = 0;
   let lastPerformanceIterationNum = iterNum;
@@ -3413,14 +3436,29 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.readPixels(column, 0, 1, 1, gl.RGBA, gl.FLOAT, capeHoverValues);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
-    capeHoverTooltip.innerHTML =
-      '<strong>Surface-parcel CAPE estimate: ' + Math.round(capeHoverValues[0]) + ' J/kg</strong>' +
-      '<span>Surface temperature: ' + capeHoverValues[1].toFixed(1) + ' °C</span>' +
-      '<span>Surface dew point: ' + capeHoverValues[2].toFixed(1) + ' °C</span>' +
-      '<span>LCL: ' + (capeHoverValues[3] / 1000).toFixed(2) + ' km</span>' +
-      '<small>Approximate model-derived diagnostic</small>';
-    capeHoverTooltip.style.left = Math.max(0, Math.min(canvasBounds.left + mouseX + 16, window.innerWidth - 270)) + 'px';
-    capeHoverTooltip.style.top = Math.max(0, Math.min(canvasBounds.top + mouseY + 16, window.innerHeight - 130)) + 'px';
+    // The underlying CAPE column drifts slowly; rebuild the tooltip DOM only
+    // when the rounded values actually change, not on every 150 ms refresh.
+    const hoverKey = column + '|' + Math.round(capeHoverValues[0]) + '|' + Math.round(capeHoverValues[1] * 10) + '|' +
+                     Math.round(capeHoverValues[2] * 10) + '|' + Math.round(capeHoverValues[3] / 10);
+    if (hoverKey !== lastCapeHoverKey) {
+      lastCapeHoverKey = hoverKey;
+      capeHoverTooltip.innerHTML =
+        '<strong>Surface-parcel CAPE estimate: ' + Math.round(capeHoverValues[0]) + ' J/kg</strong>' +
+        '<span>Surface temperature: ' + capeHoverValues[1].toFixed(1) + ' °C</span>' +
+        '<span>Surface dew point: ' + capeHoverValues[2].toFixed(1) + ' °C</span>' +
+        '<span>LCL: ' + (capeHoverValues[3] / 1000).toFixed(2) + ' km</span>' +
+        '<small>Approximate model-derived diagnostic</small>';
+    }
+    const tooltipLeft = Math.max(0, Math.min(canvasBounds.left + mouseX + 16, window.innerWidth - 270)) + 'px';
+    const tooltipTop = Math.max(0, Math.min(canvasBounds.top + mouseY + 16, window.innerHeight - 130)) + 'px';
+    if (tooltipLeft !== lastCapeHoverLeft) {
+      lastCapeHoverLeft = tooltipLeft;
+      capeHoverTooltip.style.left = tooltipLeft;
+    }
+    if (tooltipTop !== lastCapeHoverTop) {
+      lastCapeHoverTop = tooltipTop;
+      capeHoverTooltip.style.top = tooltipTop;
+    }
     capeHoverTooltip.hidden = false;
   }
 
@@ -3567,102 +3605,94 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   cam = new Camera();
 
 
-  class JetEngineSoundGenerator
+  /* Jet engine — a real recorded rocket-engine loop (CC0; see
+   * resources/sounds/ATTRIBUTION.md), looped and shaped at playback time by
+   * gain, stereo pan, playback rate and a lowpass filter, all driven by the
+   * engine N1 and the camera distance. No synthesis anywhere: the previous
+   * oscillator/noise graph is gone. */
+  class JetEngineSound
   {
-    constructor(ctx) { this.audioCtx = ctx; }
-
-    createSource(bufferSize)
+    constructor(soundSystem)
     {
-      const bufferSource = this.audioCtx.createBufferSource();
-      bufferSource.buffer = this.audioCtx.createBuffer(1, bufferSize, this.audioCtx.sampleRate);
-      return bufferSource;
-    }
-
-    createLowNoiseSource()
-    {
-      const bufferSize = 20 * this.audioCtx.sampleRate;
-      const bufferSource = this.createSource(bufferSize);
-      const data = bufferSource.buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i += 2)
-        data[i] = Math.random() * 2 - 1;
-      for (let i = 1; i < bufferSize - 1; i += 2)   // Fill in the gaps
-        data[i] = (data[i - 1] + data[i + 1]) / 2.; // average of surrounding samples
-      return bufferSource;
+      this.soundSystem = soundSystem;
+      this.ctx = soundSystem.audioCtx;
+      this.source = null;
+      this.filter = null;
+      this.gain = null;
+      this.pan = null;
+      this.started = false;
+      this.starting = false;
     }
 
     start()
     {
-      // High-pitch turbine whine
-      this.lowWhine = this.audioCtx.createOscillator();
-      this.lowWhine.type = "sine";
-      this.lowWhineGain = this.audioCtx.createGain();
-
-      this.highWhine = this.audioCtx.createOscillator();
-      this.highWhine.type = "sine";
-      this.highWhineGain = this.audioCtx.createGain();
-
-      // low rumble noise
-      this.lowNoiseSource = this.createLowNoiseSource();
-      this.lowNoiseSource.loop = true;
-      this.lowNoiseFilter = this.audioCtx.createBiquadFilter();
-      this.lowNoiseFilter.type = "lowpass";
-      this.lowNoiseFilter.Q.value = 5.5;
-      this.lowNoiseGain = this.audioCtx.createGain();
-
-      // stereo pan
-      this.pan = this.audioCtx.createStereoPanner();
-
-      // Master mix
-      this.mix = this.audioCtx.createGain();
-      this.mix.gain.value = 0.;
-
-      // Connect graph
-      this.lowWhine.connect(this.lowWhineGain).connect(this.mix);
-      this.highWhine.connect(this.highWhineGain).connect(this.mix);
-      this.lowNoiseSource.connect(this.lowNoiseFilter).connect(this.lowNoiseGain).connect(this.mix);
-      this.mix.connect(this.pan).connect(this.audioCtx.destination);
-
-      // Start
-      this.lowWhine.start();
-      this.highWhine.start();
-      this.lowNoiseSource.start();
+      if (this.started || this.starting)
+        return;
+      this.starting = true;
+      this.soundSystem.loadSound('jet-engine-loop.wav').then(buffer => {
+        this.starting = false;
+        if (!buffer)
+          return;
+        this.stop();
+        const ctx = this.ctx;
+        this.source = ctx.createBufferSource();
+        this.source.buffer = buffer;
+        this.source.loop = true;
+        this.source.playbackRate.value = 0.9;
+        this.filter = ctx.createBiquadFilter();
+        this.filter.type = 'lowpass';
+        this.filter.frequency.value = 400;
+        this.filter.Q.value = 0.7;
+        this.gain = ctx.createGain();
+        this.gain.gain.value = 0;
+        this.pan = ctx.createStereoPanner();
+        this.pan.pan.value = 0;
+        this.source.connect(this.filter).connect(this.gain).connect(this.pan).connect(ctx.destination);
+        this.source.start();
+        this.started = true;
+      }).catch(error => {
+        this.starting = false;
+        console.error('Unable to start jet engine sound.', error);
+      });
     }
 
     update(N1, dist, horizontalAngle)
     {
-      const rpm = N1 * 7000;
-      const whineFreq = 100 + rpm * 1.0; // 300 + rpm * 0.8;
-      const noiseFreq = N1 * 600;        // 200 + N1 * 300;
-
-      this.lowWhine.frequency.value = whineFreq / 2.;
-      this.highWhine.frequency.value = whineFreq;
-      this.lowNoiseFilter.frequency.value = noiseFreq;
-
-      const airVol = Math.sqrt(N1) * 3.;
-      const whineVol = Math.sqrt(Math.min(N1, 0.3)) * 0.005;
-
-      this.lowNoiseGain.gain.value = airVol;
-      this.lowWhineGain.gain.value = whineVol;
-      this.highWhineGain.gain.value = whineVol;
-
-      dist += 1.0; // prevent devide by 0
-
-      this.pan.pan.value = -horizontalAngle / 90.;
-      this.mix.gain.value = 170.0 / dist;
+      if (!this.started || !this.gain)
+        return;
+      const soundOn = typeof guiControls === 'undefined' || !guiControls || guiControls.sound !== false;
+      const rpm = clamp(Number.isFinite(N1) ? N1 : 0, 0, 1.15);
+      const distance = Math.max(Number.isFinite(dist) ? dist : 0, 0);
+      const distanceGain = clamp(170.0 / (distance + 1.0), 0, 1);
+      // Throttle moves the tone: a low growl when spooled down, a brighter roar at full N1.
+      this.filter.frequency.value = 180 + rpm * 780;
+      this.source.playbackRate.value = 0.82 + rpm * 0.4;
+      this.gain.gain.value = soundOn ? Math.sqrt(rpm) * distanceGain * 0.9 : 0;
+      this.pan.pan.value = clamp(-(Number.isFinite(horizontalAngle) ? horizontalAngle : 0) / 90., -1., 1.);
     }
 
     mute()
     {
-      if (this.mix)
-        this.mix.gain.value = 0.;
+      if (this.gain)
+        this.gain.gain.value = 0;
     }
 
     stop()
     {
-      this.mix.gain.value = 0;
-      this.lowWhine.stop();
-      this.highWhine.stop();
-      this.lowNoiseSource.stop();
+      if (this.source) {
+        try { this.source.stop(); } catch (_) { /* Already stopped. */ }
+        try {
+          this.source.disconnect();
+          this.filter?.disconnect();
+          this.gain?.disconnect();
+          this.pan?.disconnect();
+        } catch (_) { /* Nodes already torn down. */ }
+      }
+      this.source = null;
+      this.filter = null;
+      this.gain = null;
+      this.pan = null;
+      this.started = false;
     }
   }
 
@@ -3694,7 +3724,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     constructor()
     {
       this.audioCtx = new window.AudioContext();
-      this.jetEngineSound = new JetEngineSoundGenerator(this.audioCtx);
+      this.jetEngineSound = new JetEngineSound(this);
     }
 
     loadSound(url)
@@ -6587,9 +6617,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
   }
 
+  // Sounding-graph throttling state. Reading a column of cells back from the
+  // GPU every frame (three synchronous gl.readPixels) stalled the pipeline —
+  // the graph repaints at 5 Hz instead, indistinguishable to the eye, and the
+  // snapshot arrays are allocated once instead of on every frame.
   var soundingGraph = {
     graphCanvas : null,
     ctx : null,
+    lastDrawMs : -Infinity,
+    baseTextureValues : null,
+    waterTextureValues : null,
+    wallTextureValues : null,
     init : function() {
       this.graphCanvas = document.getElementById('graphCanvas');
       this.graphCanvas.height = window.innerHeight;
@@ -6604,19 +6642,29 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     draw : function(simXpos, simYpos) {
       // draw graph
       // mouse positions in sim coordinates
+      const nowMs = performance.now();
+      if (nowMs - this.lastDrawMs < 200)
+        return; // throttled: the profile below this line repaints the graph at ~5 Hz
+      this.lastDrawMs = nowMs;
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
       gl.readBuffer(gl.COLOR_ATTACHMENT0);
-      var baseTextureValues = new Float32Array(4 * sim_res_y);
+      if (!this.baseTextureValues || this.baseTextureValues.length != 4 * sim_res_y)
+        this.baseTextureValues = new Float32Array(4 * sim_res_y);
+      var baseTextureValues = this.baseTextureValues;
       gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA, gl.FLOAT,
                     baseTextureValues); // read a vertical culumn of cells
 
       gl.readBuffer(gl.COLOR_ATTACHMENT1);
-      var waterTextureValues = new Float32Array(4 * sim_res_y);
+      if (!this.waterTextureValues || this.waterTextureValues.length != 4 * sim_res_y)
+        this.waterTextureValues = new Float32Array(4 * sim_res_y);
+      var waterTextureValues = this.waterTextureValues;
       gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA, gl.FLOAT, waterTextureValues); // read a vertical culumn of cells
 
       gl.readBuffer(gl.COLOR_ATTACHMENT2);
-      var wallTextureValues = new Int32Array(4 * sim_res_y);
+      if (!this.wallTextureValues || this.wallTextureValues.length != 4 * sim_res_y)
+        this.wallTextureValues = new Int32Array(4 * sim_res_y);
+      var wallTextureValues = this.wallTextureValues;
       gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA_INTEGER, gl.INT, wallTextureValues); // read a vertical column of cells
 
 
@@ -6869,6 +6917,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function hideOrShowGraph()
   {
     soundingGraph.graphCanvas.style.display = guiControls.showGraph ? 'block' : 'none';
+    if (guiControls.showGraph)
+      soundingGraph.lastDrawMs = -Infinity; // paint immediately instead of after the throttle window
   }
 
   await loadingBar.set(7, 'Setting up eventlisteners');
@@ -6917,6 +6967,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     soundingGraph.graphCanvas.height = Math.max(1, Math.floor(displayHeight));
     soundingGraph.graphCanvas.width = Math.max(1, Math.floor(displayHeight));
+    soundingGraph.lastDrawMs = -Infinity; // repaint the graph immediately after a resize
 
     if (gl.isContextLost())
       return;
@@ -6932,9 +6983,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
   }
 
+  // Called from the frame loop, so every bit of it has to be a no-op until the
+  // fullscreen state actually flips: the per-frame version rewrote the dat.gui
+  // checkbox every frame and re-armed a resize pass, whose syncCanvasAspect()
+  // invalidated the cached canvas display rect 60 times a second — forcing a
+  // layout flush wherever the rect was read afterwards in the frame.
+  // null forces the first call (once guiControls and the controller exist) to
+  // apply instead of being skipped, matching the previous unconditional write.
+  let lastFullscreenControlState = null;
+
   function syncFullscreenControl()
   {
     const active = isDocumentFullscreen();
+    if (active === lastFullscreenControlState)
+      return; // nothing changed — skip the DOM and rect-cache writes
+    lastFullscreenControlState = active;
     if (guiControls)
       guiControls.fullscreenMode = active;
     if (fullscreenModeController)
@@ -7696,8 +7759,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.1'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.1')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.2'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.2')
   ]);
 
   const [
@@ -7780,7 +7843,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.1').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.2').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -8147,8 +8210,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     if (dropletFollowID >= 0) { // disable follow droplet
       dropletFollowID = -1;
-      let dropletInfoCanvas = document.getElementById('dropletInfoCanvas');
-      dropletInfoCanvas.style.display = 'none';
+      const infoCanvas = getDropletInfoCanvas();
+      if (infoCanvas)
+        infoCanvas.style.display = 'none';
       return;
     }
 
@@ -8192,7 +8256,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
         if (numInBrush == 1) { // first droplet found
           dropletFollowID = n;
-          dropletInfoCanvas.style.display = 'block';
+          const infoCanvas = getDropletInfoCanvas();
+          if (infoCanvas)
+            infoCanvas.style.display = 'block';
         }
       }
       /*
@@ -8215,12 +8281,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   }
 
 
+  const dropletDataScratch = new Float32Array(valsPerDroplet);
+
   function readDropletData(n)
   {
     let i = n * valsPerDroplet;
     let byteOffset = i * 4; // Convert to byte offset
 
-    let dropletData = new Float32Array(valsPerDroplet);
+    let dropletData = dropletDataScratch; // reused scratch: no per-call allocation
     gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, precipitationEven ? precipVertexBuffer_0 : precipVertexBuffer_1);
     gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, byteOffset, dropletData, 0, valsPerDroplet);
 
@@ -8831,7 +8899,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.1');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.2');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10218,28 +10286,37 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       cursorType += 0.55;
     }
 
-    // Follow droplet
-    if (dropletFollowID >= 0) {
+    // Follow droplet — throttled to 10 Hz. readDropletData issues a blocking
+    // gl.getBufferSubData on the transform-feedback buffer the sim just wrote,
+    // so doing it every frame stalled the pipeline; the debug panel and the
+    // camera jump are indistinguishable at 10 Hz.
+    const dropletFollowNowMs = performance.now();
+    if (dropletFollowID >= 0 && dropletFollowNowMs - lastDropletFollowUpdateMs >= 100) {
+      lastDropletFollowUpdateMs = dropletFollowNowMs;
       let dropletInfo = readDropletData(dropletFollowID);
       cam.setPosition(-dropletInfo[0] * 2.0 + 1.0, -dropletInfo[1] * 2.0 * (sim_res_y / sim_res_x) + (sim_res_y / sim_res_x));
 
-      let dropletInfoCanvas = document.getElementById('dropletInfoCanvas');
-      let ctx = dropletInfoCanvas.getContext('2d');
+      const infoCanvas = getDropletInfoCanvas();
+      if (infoCanvas && !dropletInfoCanvasCtx)
+        dropletInfoCanvasCtx = infoCanvas.getContext('2d');
 
-      ctx.clearRect(0, 0, dropletInfoCanvas.width, dropletInfoCanvas.height);
-      ctx.fillStyle = '#00000055';
-      ctx.fillRect(0, 0, dropletInfoCanvas.width, dropletInfoCanvas.height);
+      var ctx = dropletInfoCanvasCtx;
+      if (ctx) {
+        ctx.clearRect(0, 0, infoCanvas.width, infoCanvas.height);
+        ctx.fillStyle = '#00000055';
+        ctx.fillRect(0, 0, infoCanvas.width, infoCanvas.height);
 
-      ctx.fillStyle = '#FF0000';
-      ctx.fillRect(0, 0, 2, 2);
+        ctx.fillStyle = '#FF0000';
+        ctx.fillRect(0, 0, 2, 2);
 
-      ctx.font = '15px "Segoe UI", Tahoma, sans-serif';
-      ctx.fillStyle = '#00AAFF';
-      ctx.fillText('Water: ' + dropletInfo[2].toFixed(2), 0, 15);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillText('Ice     : ' + dropletInfo[3].toFixed(2), 0, 30);
-      ctx.fillStyle = '#00FF00';
-      ctx.fillText('Dens : ' + dropletInfo[4].toFixed(2), 0, 45);
+        ctx.font = '15px "Segoe UI", Tahoma, sans-serif';
+        ctx.fillStyle = '#00AAFF';
+        ctx.fillText('Water: ' + dropletInfo[2].toFixed(2), 0, 15);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText('Ice     : ' + dropletInfo[3].toFixed(2), 0, 30);
+        ctx.fillStyle = '#00FF00';
+        ctx.fillText('Dens : ' + dropletInfo[4].toFixed(2), 0, 45);
+      }
     }
 
     if (airplaneMode) {
@@ -11579,7 +11656,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.1');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.2');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
