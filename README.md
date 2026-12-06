@@ -18,7 +18,7 @@ To reduce startup memory, the surface image is pre-sized to the resolution alrea
 
 Choose **Lightning Rod** or **Super Lightning Rod** from the Tool menu and click near the ground to place a mast (up to 12 total). The super rod is 1.8× taller, has 2.5 times the base attraction range and a larger guaranteed capture region; actual attraction also varies with height and current. Rod capture and its reach preview stop at the world seam, even when the simulation itself wraps. Shift-click or right-click either type to remove it, or use Clear Lightning Rods. Superbolts still obey their 9–37 km range even when rods attract them; other external positive CG strikes travel 5.5–34 km.
 
-The in-simulation Tool, Display, and other option controls use in-page option lists instead of native browser dropdowns. Click or use the keyboard to open them; arrow keys navigate, Enter selects, Escape closes, and the mouse wheel cycles options. Setup-screen selections are unchanged.
+The in-simulation Tool, Display, and other option controls use stock dat.GUI dropdowns in the control panel, which now renders with the stock look and feel (the folders and control set are unchanged). Setup-screen selections are unchanged. Note: native browser dropdowns do not open while the page is in browser fullscreen; exit fullscreen to use them.
 
 Interface controls change state immediately without UI animations or transitions. Interface shadows are sharp or removed; glass backdrop blur and simulation lighting remain independent.
 
@@ -401,7 +401,7 @@ node tests/check-precipitation-tool.js # Precipitation paint tool: rain/snow int
 node tests/check-super-sharp-detail.js # 2x pixel ratio toggle, warning confirmation, and CSS/backing coordinate alignment
 node tests/check-display-aspect.js # canvas_aspect / CSS box alignment, resize resync, and plant-system removal
 node tests/check-memory.js     # the graphics-memory bill, recounted from the source
-node tests/check-in-sim-options.js # in-page option list behaviour for dat.GUI dropdowns
+node tests/check-stock-controls.js # control panel revert: stock dat.gui, no fork redesign injection
 node tests/check-hyperbolt.js  # hyperbolt positive CG: 720,000 K, half-rarity nested roll, 0.3 s lifetime, intensity-90 shake
 node tests/check-super-lake.js # super lake tool, wall type, 10x evaporation/heat, deeper water colours
 node tests/check-realtime-cycle-motion-blur.js # Real Time Cycle sun pacing and the post-pass motion blur shutter integral

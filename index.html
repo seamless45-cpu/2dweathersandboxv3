@@ -29,21 +29,20 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Weather Sandbox" />
-    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-11-29.2" />
-    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-11-29.2" />
+    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-07.1" />
+    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-07.1" />
     <script type="text/javascript" src="libraries/dat.gui.min.js"></script>
     <script type="text/javascript" src="libraries/pako.min.js"></script>
     <script type="text/javascript" src="libraries/chart.js"></script>
     <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js"></script>
     <!-- Complex charge separation system (Physics folder). Defines window.ComplexChargeSeparation;
          inert until the Physics > Complex Charge Separation toggle is enabled (off by default). -->
-    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-11-29.2"></script>
-    <script type="text/javascript" src="app.js?v=2026-11-29.2"></script>
+    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-12-07.1"></script>
+    <script type="text/javascript" src="app.js?v=2026-12-07.1"></script>
     <script type="text/javascript" src="pwa.js"></script>
-    <script defer src="sci-fi-ui.js?v=2026-11-29.2"></script>
-    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-11-29.2">
+    <script defer src="sci-fi-ui.js?v=2026-12-07.1"></script>
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-07.1">
     <style>
-        #dg-new-constructor { box-shadow: none; }
 
         :root {
             --text-color: #ffffff;
@@ -81,45 +80,13 @@
             unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
         }
 
-        .dg.ac .dg.main,
-        .dg.ac .dg.main * {
-            font-family: "Plus Jakarta Sans", sans-serif !important;
-            font-size: 12px !important;
-        }
-
-        /* Ambient scan line sweeping across the control deck. */
-        .dg.ac .dg.main::after {
-            animation: deck-scan 5.5s linear infinite;
-            background: linear-gradient(90deg, transparent, rgba(139, 255, 247, 0.55), transparent);
-            content: "";
-            height: 2px;
-            left: 0;
-            opacity: 0.6;
-            pointer-events: none;
-            position: absolute;
-            right: 0;
-            top: 0;
-        }
-        @keyframes deck-scan {
-            from { transform: translateX(-100%); }
-            to { transform: translateX(100%); }
-        }
-
         /* -------------------------------------------------------------------
            Ambient motion layer — the sci-fi theme breathes here. One-shot
-           and looping animations for HUD chrome, the deck and the menus;
+           and looping animations for HUD chrome and the menus;
            interaction feedback stays in sci-fi-ui.js as finite JS motion.
            All from-states keep a visible opacity floor so nothing can be
            stranded invisibly if the animation clock stalls.
            ------------------------------------------------------------------- */
-        @keyframes watermark-bre {
-            0%, 100% { opacity: .38; letter-spacing: .3em; }
-            50% { opacity: .95; letter-spacing: .36em; }
-        }
-        @keyframes chip-pulse {
-            0%, 100% { opacity: .4; }
-            50% { opacity: .95; }
-        }
         @keyframes hud-in {
             from { opacity: .25; transform: translateY(-20px) scale(.96); }
             55% { opacity: 1; }
@@ -152,11 +119,6 @@
             from { opacity: .25; transform: translateX(-50%) translateY(14px) scale(.9); }
             to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
         }
-        @keyframes menu-iris {
-            from { opacity: .25; transform: translateY(-8px) scaleY(.76); }
-            60% { transform: translateY(0) scaleY(1.06); }
-            to { opacity: 1; transform: translateY(0) scaleY(1); }
-        }
         @keyframes status-blink {
             0%, 100% { opacity: 1; }
             50% { opacity: .3; }
@@ -182,15 +144,12 @@
             92.5% { border-color: #b8fffb; }
             96.5% { border-color: #69dde0; }
         }
-        .dg.ac .dg.main > ul:not(:has(> li.folder > .dg > ul:not(.closed)))::after { animation: watermark-bre 3.1s ease-in-out infinite; }
-        #deckReopenBtn::after { animation: chip-pulse 2.2s ease-in-out infinite; }
         .simulation-clock::before { animation: clock-sheen 4.8s ease-in-out infinite; }
         .weather-station { animation: station-in .42s ease-out; }
         .weather-station .scroller { animation: wheel-dot 1.5s ease-in-out infinite; }
         .weather-station-marker img { animation: marker-idle 2.8s ease-in-out infinite; }
         .display-mode-toast.is-visible { animation: toast-pop .36s cubic-bezier(.2, 1.25, .3, 1); }
         .diagnostic-legend:not([hidden]) { animation: legend-in .32s cubic-bezier(.2, 1.2, .3, 1); }
-        .sim-option-menu { animation: menu-iris .26s cubic-bezier(.2, 1.15, .3, 1); }
         .interface-status-dot { animation: status-blink 1.6s steps(2, jump-none) infinite; }
         .interface-kicker { animation: kicker-sheen 4.2s linear infinite; }
         .main-menu-prompt::before, .main-menu-prompt::after { animation: prompt-line 2.6s ease-in-out infinite alternate; }
@@ -199,39 +158,23 @@
         .simulation-clock { animation: hud-in .5s cubic-bezier(.2, 1.18, .3, 1), clock-flicker 7.3s steps(1, end) infinite; }
 
         @media (prefers-reduced-motion: reduce) {
-            .loading-screen, .loading-screen *, .dg.ac .dg.main::after,
+            .loading-screen, .loading-screen *,
             .simulation-clock, #IntroScreen {
                 animation: none !important;
             }
             .interface-status-dot, .interface-kicker, .main-menu-prompt::before, .main-menu-prompt::after,
             .tips h2::after, .controls h2::after, .support h1::after, .example-files h3::after,
             .simulation-clock::before, .weather-station, .weather-station .scroller, .weather-station-marker img,
-            .display-mode-toast.is-visible, .diagnostic-legend:not([hidden]), .sim-option-menu,
-            .dg.ac .dg.main > ul:not(:has(> li.folder > .dg > ul:not(.closed)))::after,
-            #deckReopenBtn, #deckReopenBtn::after {
+            .display-mode-toast.is-visible, .diagnostic-legend:not([hidden]) {
                 animation: none !important;
             }
             .main-menu-action, .main-menu-submit, .main-menu-setup input[type="range"]::-webkit-slider-thumb,
-            .main-menu-setup input[type="range"]::-moz-range-thumb, .sim-option-item, .dg.ac .dg.main li.title,
+            .main-menu-setup input[type="range"]::-moz-range-thumb,
             .tips, .controls, .support, .example-files, .weather-station-menu-hint, .display-mode-toast {
                 transition: none !important;
             }
         }
 
-
-        .dg.ac .dg.main .cr {
-            border-left: 0 !important;
-        }
-
-        .dg.ac .dg.main .c input[type="text"] {
-            font-family: "Roboto", sans-serif !important;
-            font-size: 12px !important;
-            font-weight: 400;
-        }
-
-        .dg .c .slider-fg {
-            background-repeat: no-repeat;
-        }
 
         .simulation-clock {
             color: var(--clock-text-color, #fff);
@@ -603,18 +546,6 @@
             color: #ff7b72;
         }
 
-        .dg.ac .dg.main .cr[data-level="good"] .c input {
-            color: #7ee787 !important;
-        }
-
-        .dg.ac .dg.main .cr[data-level="warn"] .c input {
-            color: #f2cc60 !important;
-        }
-
-        .dg.ac .dg.main .cr[data-level="poor"] .c input {
-            color: #ff7b72 !important;
-        }
-
         .simulation-clock-event-icon {
             flex: 0 0 auto;
             height: 16px;
@@ -650,360 +581,23 @@
             }
         }
 
-        /* ===== Simulation control deck: full-stretched bottom bar ===== */
-        .dg.ac {
-            top: auto !important;
-            bottom: 0 !important;
-            left: 0 !important;
-            right: 0 !important;
-            width: 100% !important;
-            height: auto !important;
-            z-index: 1000 !important;
-        }
-        .dg.ac .dg.main,
-        .dg.ac .dg.main.a {
-            float: none !important;
-            margin: 0 !important;
-            width: 100% !important;
-            max-width: none !important;
-            background: rgba(18, 25, 35, 0.94);
-            border: none;
-            border-top: 1px solid rgba(255, 255, 255, 0.22);
-            border-radius: 0;
-            box-sizing: border-box;
-            display: flex;
-            flex-direction: column;
-            max-height: 46vh;
-            min-height: 148px;
-            overflow: hidden;
-            box-shadow: none;
-        }
-
-        @supports (height: 100dvh) {
-            .dg.ac .dg.main,
-            .dg.ac .dg.main.a {
-                max-height: 46dvh;
-            }
-        }
-
-        /* The drag-to-resize handle makes no sense on a fixed full-width deck. */
-        .dg.ac .dg.main > div:not(.close-button) {
+        /* Wind Push rows: hidden unless the Wind Push tool is active (the fork's
+           visibility classes, kept purely functional; the panel shell itself is
+           stock dat.gui styling). */
+        .dg.ac .dg.main li.wind-push-strength-collapsed {
             display: none !important;
+            border: 0 !important;
+            height: 0 !important;
+            line-height: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
         }
-
-        .dg.ac .dg.main > ul {
-            align-content: flex-start;
-            box-sizing: border-box !important;
-            display: flex !important;
-            flex: 1 1 auto !important;
-            flex-wrap: wrap;
-            gap: 6px;
-            height: auto !important;
-            min-height: 0;
-            overflow-x: hidden;
-            overflow-y: auto;
-            padding: 8px 12px 10px;
-            scrollbar-color: #346b74 #0a1b25;
-            width: 100% !important;
-        }
-
-        /* Keep the category strip on its own row: a full-width zero-height break. */
-        .dg.ac .dg.main > ul::before {
-            content: '';
-            flex: 1 0 100% !important;
-            height: 0;
-            margin: 0;
-            order: 0;
-            padding: 0;
-            pointer-events: none;
-        }
-
-        /* Idle-state watermark when no category is expanded. */
-        .dg.ac .dg.main > ul:not(:has(> li.folder > .dg > ul:not(.closed)))::after {
-            color: #31535f;
-            content: "\25B8  ALL SYSTEMS NOMINAL — SELECT A CATEGORY";
-            flex: 1 0 100%;
-            font-size: 9px;
-            letter-spacing: 0.28em;
-            order: 2;
-            padding-top: 10px;
-            text-align: center;
-            text-transform: uppercase;
-        }
-
-        /* Dissolve folder wrappers so tabs and controls can share one flex grid. */
-        .dg.ac .dg.main li.folder,
-        .dg.ac .dg.main li.folder > .dg,
-        .dg.ac .dg.main li.folder > .dg > ul {
-            display: contents !important;
-        }
-
-        /* Category tabs across the top of the deck. */
-        .dg.ac .dg.main li.title {
-            align-items: center;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-bottom: 2px solid rgba(255, 255, 255, 0.08);
-            box-sizing: border-box;
-            display: flex !important;
-            flex: 1 1 0;
-            font-size: 8px;
-            height: 38px !important;
-            justify-content: center;
-            line-height: 1.2 !important;
-            margin: 0 !important;
-            min-width: 64px;
-            order: -1;
-            overflow: hidden;
-            overflow-wrap: anywhere;
-            padding: 4px 6px !important;
-            text-align: center;
-            text-transform: uppercase;
-            white-space: normal;
-        }
-
-        .dg.ac .dg.main li.title::before {
-            display: none !important;
-        }
-
-        .dg.ac .dg.main li.folder > .dg > ul:not(.closed) > li.title {
-            border-bottom-color: #67e4e8;
-            color: #aefcff;
-        }
-
-        /* Control rows flow in a responsive grid below the tab strip. */
-        .dg.ac .dg.main li.cr {
-            flex: 1 1 215px;
-            height: 34px;
-            line-height: 34px;
-            max-width: 340px;
-            min-width: 185px;
-            order: 1;
-            padding-left: 7px;
-            padding-right: 7px;
-            background: rgba(18, 25, 35, 0.28);
-            border-bottom-color: rgba(255, 255, 255, 0.1);
-        }
-
-        /* Collapsed categories contribute nothing to the layout. */
-        .dg.ac .dg ul.closed > li:not(.title) {
-            display: none !important;
-        }
-
-        /* Always-on quick controls (Paused, Save Simulation) dock under the tabs. */
-        .dg.ac .dg.main > ul > li.cr {
-            border: 1px solid rgba(103, 228, 232, 0.35);
-        }
-
-        .dg.ac .dg.main > .close-button.close-bottom {
-            flex: 0 0 auto;
-            position: relative !important;
-            width: 100% !important;
-            z-index: 1003;
-        }
-
-        .dg.ac .dg.main .close-button {
-            background-color: rgba(8, 12, 18, 0.45);
-        }
-
-        .dg.ac .dg.main .close-button:hover {
-            background-color: rgba(255, 255, 255, 0.12);
-        }
-
-        .dg.ac .dg.main .c input[type="text"] {
-            background: rgba(0, 0, 0, 0.25);
-        }
-
-        .dg.ac .dg.main .c .slider {
-            background: rgba(0, 0, 0, 0.28);
-        }
-
-        
-        .dg.ac .dg.main .cr {
-            height: 34px;
-        }
-
-        .dg.ac .dg.main .cr.boolean .c {
-            height: 34px;
-            position: absolute;
-            right: 0;
-            top: 0;
-            width: 42px;
-        }
-
-        .dg.ac .dg.main .cr.boolean {
-            position: relative;
-        }
-
-        .dg.ac .dg.main .cr.boolean .c input[type="checkbox"] {
-            appearance: none;
-            -webkit-appearance: none;
-            border: 0;
-            cursor: pointer;
-            height: 100%;
-            inset: 0;
-            margin: 0;
-            opacity: 0;
-            padding: 0;
-            position: absolute;
-            width: 100%;
-            z-index: 1;
-        }
-
-        .dg.ac .dg.main .cr.boolean .gui-lucide-check {
-            display: none;
-            height: 18px;
-            pointer-events: none;
-            position: absolute;
-            right: 9px;
-            top: 50%;
-            transform: translateY(-50%);
-            width: 18px;
-        }
-
-        .dg.ac .dg.main .cr.boolean .gui-lucide-check svg {
-            display: block;
-            height: 100%;
-            width: 100%;
-        }
-
-        .dg.ac .dg.main .cr.boolean .c input[type="checkbox"]:checked + .gui-lucide-check {
-            display: block;
-        }
-
+        .dg.ac .dg.main li.wind-push-extras-row { overflow: hidden; }
+        .dg.ac .dg.main li.wind-push-strength-row { overflow: hidden; }
         .dg.ac .dg.main .cr.boolean .c input[type="checkbox"]:focus-visible {
             outline: 2px solid rgba(255, 255, 255, 0.75);
             outline-offset: 3px;
         }
-
-        .dg.ac .dg ul.closed > li:not(.title),
-        .dg.ac .dg ul.closed > li:not(.title) > * {
-            height: 0;
-            overflow: hidden;
-        }
-
-        .dg.ac .dg li.wind-push-strength-row {
-            height: 34px;
-            overflow: hidden;
-        }
-
-        .dg.ac .dg.main li.wind-push-extras-row {
-            overflow: hidden;
-        }
-
-        .dg.ac .dg.main .c input[type="text"] {
-            margin-top: 6px;
-        }
-
-        .dg.ac .dg.main .c input[type="checkbox"] {
-            margin-top: 0;
-        }
-
-        .dg.ac .dg.main .c .slider {
-            height: 20px;
-            margin-left: -1px;
-            margin-top: 6px;
-        }
-
-        /* In-simulation option list: no native select popup, including in fullscreen. */
-        .dg.ac .dg.main .c .sim-option-trigger {
-            box-sizing: border-box;
-            width: 100%;
-            height: 25px;
-            margin-top: 3px;
-            padding: 0 24px 0 8px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            text-align: left;
-            color: #f4f8ff;
-            background: rgba(8, 12, 18, 0.92);
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            border-radius: 5px;
-            cursor: pointer;
-            font: inherit;
-            line-height: 23px;
-            position: relative;
-        }
-        .dg.ac .dg.main .c .sim-option-trigger::after {
-            content: "▾";
-            position: absolute;
-            right: 8px;
-            color: #9ed9ff;
-        }
-        .dg.ac .dg.main .c .sim-option-trigger:hover,
-        .dg.ac .dg.main .c .sim-option-trigger:focus-visible {
-            outline: 2px solid #8cc9ff;
-            outline-offset: 1px;
-        }
-        .sim-option-menu {
-            position: fixed;
-            z-index: 100000;
-            overflow-y: auto;
-            box-sizing: border-box;
-            padding: 5px;
-            background: #101b2a;
-            border: 1px solid #53738d;
-            border-radius: 7px;
-            box-shadow: none;
-            font: 13px/1.3 Arial, sans-serif;
-        }
-        .sim-option-item {
-            display: block;
-            width: 100%;
-            padding: 8px 10px;
-            color: #eef7ff;
-            background: transparent;
-            border: 0;
-            border-radius: 4px;
-            text-align: left;
-            font: inherit;
-            cursor: pointer;
-        }
-        .sim-option-item:hover, .sim-option-item:focus-visible {
-            background: #284760;
-            outline: 2px solid #8cc9ff;
-            outline-offset: -2px;
-        }
-        .sim-option-item[aria-selected="true"] {
-            background: #244b5e;
-            color: #aaf5e7;
-        }
-        .sim-option-item:disabled { opacity: 0.45; cursor: default; }
-
-        .dg.ac .dg.main .c select {
-            background: rgba(8, 12, 18, 0.92);
-            border: 1px solid rgba(255, 255, 255, 0.16);
-            border-radius: 5px;
-            color: #fff;
-            color-scheme: dark;
-            cursor: pointer;
-            margin-top: 7px;
-        }
-
-        .dg.ac .dg.main .c select:hover,
-        .dg.ac .dg.main .c select:focus {
-            background: rgba(22, 32, 45, 0.98);
-            border-color: rgba(255, 255, 255, 0.32);
-            box-shadow: 0 0 0 2px rgba(74, 144, 226, 0.16);
-            outline: none;
-        }
-
-        .dg.ac .dg.main .c select option {
-            background: #121923;
-            color: #fff;
-        }
-
-        .dg.ac .dg.main li.selection-wheel-change .c select {
-            border-color: rgba(126, 231, 135, 0.62);
-        }
-
-        .dg.ac .dg.main li.wind-push-strength-collapsed {
-            border-bottom-width: 0;
-            display: none !important;
-            height: 0 !important;
-            overflow: hidden;
-        }
-
 
         body {
             margin: 0;
@@ -1910,7 +1504,7 @@
         }
 
     </style>
-    <link rel="stylesheet" href="sci-fi-ui.css?v=2026-11-29.2" />
+    <link rel="stylesheet" href="sci-fi-ui.css?v=2026-12-07.1" />
 </head>
 
 <body id="body" onload="updateSetupSliders();">
