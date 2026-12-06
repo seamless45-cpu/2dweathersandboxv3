@@ -9,8 +9,8 @@ let failed = 0;
 function check(name, ok) { console.log((ok ? 'PASS ' : 'FAIL ') + name); if (!ok) failed++; }
 const shadows = [...css.matchAll(/box-shadow\s*:\s*([^;]+);/g)].map(m => m[1].trim());
 check('authored box shadows are absent or zero-blur focus rings', shadows.every(s => s === 'none' || /^0 0 0 2px /.test(s)));
-check('no blurred text or drop shadows; vendor inset is overridden',
-  !/text-shadow\s*:|drop-shadow\s*\(/.test(css) && /#dg-new-constructor\s*\{\s*box-shadow:\s*none/.test(css));
+check('no blurred text or drop shadows in inline styles',
+  !/text-shadow\s*:|drop-shadow\s*\(/.test(css));
 const themeShadows = [...theme.matchAll(/(?:box|text)-shadow\s*:\s*([^;]+);/g)].map(m => m[1]);
 check('theme depth uses only hard-edged shadows, not blurred shadows', themeShadows.every(value =>
   value.replace(/rgba?\([^)]*\)/g, '#color').split(',').every(shadow => shadow.trim() === 'none' || /^(?:inset\s+)?(?:-?\d+(?:\.\d+)?(?:px)?\s+){2}0(?:px)?(?:\s|$)/.test(shadow.trim()))));

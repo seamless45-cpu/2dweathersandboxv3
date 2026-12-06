@@ -66,21 +66,8 @@
       { transform: 'translateX(3px)', offset: 0.8 }, { transform: 'translateX(0)' }],
       { duration: 240, easing: 'ease-in-out' });
   }
-  /* Controller rows of a freshly opened deck category rise in with a short stagger.
-   * Transform-only: rows are never left invisible if the animation clock stalls. */
-  function cascadeReveal(folder) {
-    const inner = folder.querySelector(':scope > .dg > ul');
-    if (!inner || inner.classList.contains('closed')) return;
-    const rows = inner.querySelectorAll(':scope > li:not(.title)');
-    const limit = Math.min(rows.length, 14);
-    for (let i = 0; i < limit; i++) {
-      animate(rows[i], [{ transform: 'translateY(12px)' },
-        { transform: 'translateY(0)' }],
-        { duration: 320, delay: i * 28, easing: 'cubic-bezier(.2, 1.35, .32, 1)' });
-    }
-  }
   /* Accordion: opening a top-level category tab closes the others, so the
-   * deck always shows exactly one focused group instead of stacking every
+   * panel always shows exactly one focused group instead of stacking every
    * opened category. Nested tabs (Wind Push Extras, Current Performance)
    * stay independent of the top-level accordion. */
   let syncingCategory = false;
@@ -151,9 +138,10 @@
 
   /* ================= Control deck: true hide / show =================
    * dat.gui's built-in close button only collapses the rows (ul.closed);
-   * the empty deck slab stayed on screen. The simulation control deck now
-   * hides completely (display:none) and a reopen chip floats in its place.
-   * The dat.gui "H" shortcut is intercepted here so both paths stay in sync. */
+   * the panel then sits on screen as an empty bar. The close path hides the
+   * whole control panel completely and a small reopen chip appears in its
+   * place. The dat.gui "H" shortcut is intercepted so both paths stay in sync.
+   * (Functionality kept intentionally: appearance is stock dat.gui.) */
   function deckAc() {
     return document.querySelector('.dg.ac');
   }
@@ -250,23 +238,19 @@
     else ensureReopenChip();
   } catch (_) { /* No chip in exotic DOMs; the close button still hides the deck. */ }
 
-  const controlSelector = 'button, input[type="button"], a, .dg li.title, .dg .close-button, .sim-option-item';
+  const controlSelector = 'button, input[type="button"], a';
   document.addEventListener('click', event => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target || target.closest('#mainCanvas, #graphCanvas, #dropletInfoCanvas')) return;
     if (target.closest('input[type="checkbox"], input[type="range"], select, .dg .slider')) return;
-    // Folder tabs: flash the tab and cascade-reveal the newly opened controls.
+    // Folder tabs: nudge the panel accordion; the tab itself is stock dat.gui chrome.
     const title = target.closest('.dg li.title');
     if (title && !isDisabled(title)) {
       if (syncingCategory) return; // accordion sync click: dat.gui toggles, we stay quiet
       cue('activate');
-      controlFeedback(title);
       const folder = title.closest('li.folder');
-      if (folder) {
+      if (folder)
         expandExclusive(folder);
-        cascadeReveal(folder);
-      }
-      armTabSheen();
       return;
     }
     const control = target.closest(controlSelector);
@@ -278,10 +262,8 @@
   });
   document.addEventListener('change', event => {
     const target = event.target;
-    if (target instanceof Element && target.matches('input[type="checkbox"], select')) {
+    if (target instanceof Element && target.matches('input[type="checkbox"], select'))
       cue('toggle');
-      controlFeedback(target.closest('.cr') || target);
-    }
   });
   document.addEventListener('input', event => {
     const target = event.target;
@@ -298,18 +280,17 @@
   document.addEventListener('pointerover', event => {
     if (event.pointerType === 'touch') return;
     const target = event.target instanceof Element ? event.target : null;
-    const control = target && target.closest('.main-menu-action, .main-menu-submit, .dg li.title');
+    const control = target && target.closest('.main-menu-action, .main-menu-submit');
     if (!control || (event.relatedTarget && control.contains(event.relatedTarget))) return;
     animate(control, [{ filter: 'brightness(1)' }, { filter: 'brightness(1.25)' },
       { filter: 'brightness(1)' }], { duration: 230, easing: 'ease-out' });
   });
   /* ------------------------------------------------------------------
-   * Advanced motion runtime: ripple shockwaves, magnetic buttons, a
-   * travelling energy sweep on the open category tab, and a one-shot
-   * decode for the kicker. Everything here is finite WAAPI except the
-   * tab sheen (iterated), and everything is gated on the ambient sentinel.
+   * Advanced motion runtime: ripple shockwaves, magnetic buttons, and a
+   * one-shot decode for the kicker. Everything here is finite WAAPI and
+   * gated on the ambient sentinel.
    * ------------------------------------------------------------------ */
-  const rippleSelector = '.main-menu-action, .main-menu-submit, .dg li.title, .sim-option-item';
+  const rippleSelector = '.main-menu-action, .main-menu-submit';
   document.addEventListener('pointerdown', event => {
     if (!ambientOK()) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -359,20 +340,6 @@
     if (host && !(event.relatedTarget && host.contains(event.relatedTarget))) host.style.transform = '';
   });
 
-  let tabSheens = [];
-  function armTabSheen() {
-    tabSheens.forEach(sheen => { try { sheen.cancel(); } catch (_) { /* already gone */ } });
-    tabSheens = [];
-    if (!ambientOK() || typeof document.querySelectorAll !== 'function') return;
-    document.querySelectorAll('.dg.main > ul > li.folder > .dg > ul:not(.closed) > li.title').forEach(tab => {
-      try {
-        const sheen = tab.animate([{ backgroundPosition: '0% 0' }, { backgroundPosition: '200% 0' }],
-          { duration: 2300, iterations: Infinity, easing: 'linear' });
-        tabSheens.push(sheen);
-      } catch (_) { /* Sheen is decorative; tabs stay readable either way. */ }
-    });
-  }
-
   /* One-shot decode for the kicker: glyphs resolve into the final string. */
   function scrambleIn(element) {
     const glyphs = '!<>-_\\/[]{}=+*^?#ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -404,7 +371,6 @@
   }
 
   try {
-    armTabSheen();
     if (ambientOK()) {
       const kicker = document.querySelector('.interface-kicker');
       if (kicker) scrambleIn(kicker);

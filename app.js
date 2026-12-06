@@ -3139,7 +3139,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   updateLightningRodStatus();
   const artificialLightningStatus = { status : 'Ready' };
 
-  let cleanupOptionLists;
   let loadedShaderCount = 0;
   const totalShaderCount = 36;
 
@@ -5608,212 +5607,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(gl.getUniformLocation(postProcessingProgram, 'exposure'), guiControls.exposure);
   }
 
-  // Keep dat.GUI's select as the value/controller adapter, but present our own
-  // in-page listbox rather than opening an OS/browser-native option popup.
-  function setupInSimOptionLists(gui)
-  {
-    let active = null;
-    let idCounter = 0;
-    const controllerRestorers = [];
-    const elements = [];
-
-    function closeList(restoreFocus = false)
-    {
-      if (!active)
-        return;
-      const old = active;
-      active = null;
-      old.trigger.setAttribute('aria-expanded', 'false');
-      old.menu.remove();
-      if (restoreFocus && old.trigger.isConnected)
-        old.trigger.focus();
-    }
-
-    function onOutside(event)
-    {
-      if (active && !active.menu.contains(event.target) && !active.trigger.contains(event.target))
-        closeList();
-    }
-    function onScroll(event)
-    {
-      if (active && !(event.target instanceof Node && active.menu.contains(event.target)))
-        closeList();
-    }
-    const onResize = () => closeList();
-    const onGuiKey = event => { if (event.code === 'KeyH') closeList(); };
-    document.addEventListener('keydown', onGuiKey);
-    document.addEventListener('pointerdown', onOutside, true);
-    document.addEventListener('fullscreenchange', onResize);
-    window.addEventListener('resize', onResize);
-    window.addEventListener('scroll', onScroll, true);
-
-    function setupController(controller)
-    {
-      const select = controller.__select;
-      if (!select || !select.options)
-        return;
-      const trigger = document.createElement('button');
-      trigger.type = 'button';
-      trigger.className = 'sim-option-trigger';
-      trigger.setAttribute('aria-haspopup', 'listbox');
-      trigger.setAttribute('aria-expanded', 'false');
-      const row = select.closest('li');
-      const label = row && row.querySelector('.property-name');
-      select.style.display = 'none';
-      select.setAttribute('aria-hidden', 'true');
-      select.tabIndex = -1;
-      select.parentElement.appendChild(trigger);
-      elements.push(trigger);
-
-      const sync = () => {
-        const selected = select.options[select.selectedIndex];
-        trigger.textContent = selected ? selected.textContent : 'Select';
-        trigger.setAttribute('aria-label', (label ? label.textContent.trim() + ': ' : '') + trigger.textContent);
-        trigger.disabled = select.disabled;
-        if (active && active.trigger === trigger) {
-          Array.from(active.menu.children).forEach((item, i) =>
-            item.setAttribute('aria-selected', i === select.selectedIndex ? 'true' : 'false'));
-        }
-      };
-      const originalUpdate = controller.updateDisplay;
-      controller.updateDisplay = function(...args) {
-        const result = originalUpdate.apply(this, args);
-        sync();
-        return result;
-      };
-      controllerRestorers.push(() => { controller.updateDisplay = originalUpdate; });
-      select.addEventListener('change', sync);
-      sync();
-
-      function choose(index)
-      {
-        if (!select.options[index] || select.options[index].disabled)
-          return;
-        if (index !== select.selectedIndex) {
-          select.selectedIndex = index;
-          select.dispatchEvent(new Event('input', {bubbles: true}));
-          select.dispatchEvent(new Event('change', {bubbles: true}));
-        }
-        sync();
-        closeList(true);
-      }
-
-      function openList()
-      {
-        if (active && active.trigger === trigger) {
-          closeList();
-          return;
-        }
-        closeList();
-        const menu = document.createElement('div');
-        menu.className = 'sim-option-menu';
-        menu.id = 'sim-option-list-' + (++idCounter);
-        menu.setAttribute('role', 'listbox');
-        menu.setAttribute('aria-label', label ? label.textContent.trim() : 'Options');
-        trigger.setAttribute('aria-controls', menu.id);
-        for (let i = 0; i < select.options.length; i++) {
-          const option = select.options[i];
-          const item = document.createElement('button');
-          item.type = 'button';
-          item.className = 'sim-option-item';
-          item.textContent = option.textContent;
-          item.disabled = option.disabled;
-          item.setAttribute('role', 'option');
-          item.setAttribute('aria-selected', i === select.selectedIndex ? 'true' : 'false');
-          item.addEventListener('click', () => choose(i));
-          menu.appendChild(item);
-        }
-        document.body.appendChild(menu);
-        try {
-          menu.animate([{ opacity: .25, transform: 'translateY(-8px) scaleY(.76)' },
-            { opacity: 1, transform: 'translateY(0) scaleY(1)' }],
-            { duration: 260, easing: 'cubic-bezier(.2, 1.15, .3, 1)' });
-        } catch (_) { /* Entrance is decorative; the menu works either way. */ }
-        active = {trigger, menu};
-        const rect = trigger.getBoundingClientRect();
-        const width = Math.min(Math.max(rect.width, 180), Math.max(120, window.innerWidth - 16));
-        const availableBelow = window.innerHeight - rect.bottom - 8;
-        const availableAbove = rect.top - 8;
-        const openAbove = availableBelow < 180 && availableAbove > availableBelow;
-        const available = Math.max(60, openAbove ? availableAbove : availableBelow);
-        menu.style.width = width + 'px';
-        menu.style.maxHeight = Math.min(300, available) + 'px';
-        menu.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px';
-        if (openAbove)
-          menu.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
-        else
-          menu.style.top = (rect.bottom + 4) + 'px';
-        trigger.setAttribute('aria-expanded', 'true');
-        const selected = menu.children[select.selectedIndex];
-        if (selected && !selected.disabled)
-          selected.focus();
-        else {
-          const first = menu.querySelector('button:not(:disabled)');
-          if (first) first.focus();
-        }
-        menu.addEventListener('keydown', event => {
-          if (event.key === 'Escape') {
-            event.preventDefault(); event.stopPropagation(); closeList(true); return;
-          }
-          if (event.key === 'Tab') { closeList(); return; }
-          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key))
-            return;
-          event.preventDefault(); event.stopPropagation();
-          const items = Array.from(menu.children);
-          let i = items.indexOf(document.activeElement);
-          if (event.key === 'Home') i = -1;
-          else if (event.key === 'End') i = items.length;
-          const direction = event.key === 'ArrowUp' || event.key === 'End' ? -1 : 1;
-          for (let tries = 0; tries < items.length; tries++) {
-            i = (i + direction + items.length) % items.length;
-            if (!items[i].disabled) { items[i].focus(); break; }
-          }
-        });
-      }
-      trigger.addEventListener('click', openList);
-      trigger.addEventListener('keydown', event => {
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          event.preventDefault(); event.stopPropagation(); openList();
-        } else if (event.key === 'Escape' && active && active.trigger === trigger) {
-          event.preventDefault(); event.stopPropagation(); closeList(true);
-        }
-      });
-      trigger.addEventListener('wheel', event => {
-        if (!event.deltaY || !select.options.length)
-          return;
-        event.preventDefault(); event.stopPropagation();
-        const direction = event.deltaY > 0 ? 1 : -1;
-        let index = select.selectedIndex;
-        for (let tries = 0; tries < select.options.length; tries++) {
-          index = (index + direction + select.options.length) % select.options.length;
-          if (!select.options[index].disabled) { choose(index); break; }
-        }
-      }, {passive: false});
-    }
-
-    function visit(folder)
-    {
-      folder.__controllers.forEach(setupController);
-      Object.values(folder.__folders).forEach(visit);
-    }
-    visit(gui);
-    return function cleanupOptionLists() {
-      closeList();
-      document.removeEventListener('keydown', onGuiKey);
-      document.removeEventListener('pointerdown', onOutside, true);
-      document.removeEventListener('fullscreenchange', onResize);
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('scroll', onScroll, true);
-      controllerRestorers.forEach(restore => restore());
-      elements.forEach(element => element.remove());
-    };
-  }
-
   function setupDatGui(strGuiControls)
   {
-    if (cleanupOptionLists)
-      cleanupOptionLists();
-
     datGui = new dat.GUI();
     guiControls = { ...guiControls_default, ...JSON.parse(strGuiControls) }; // load settings object
     const renderQualityScales = RENDER_QUALITY_SCALES;
@@ -6704,30 +6499,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     pauseController = datGui.add(guiControls, 'paused').onChange(handlePause).name('Paused').listen();
     datGui.add(guiControls, 'download').name('Save Simulation to File');
-    datGui.domElement.querySelectorAll('.cr.boolean .c input[type="checkbox"]').forEach(function(checkbox) {
-      const icon = document.createElement('span');
-      icon.className = 'gui-lucide-check';
-      icon.setAttribute('aria-hidden', 'true');
 
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('fill', 'none');
-      svg.setAttribute('stroke', 'currentColor');
-      svg.setAttribute('stroke-width', '2.5');
-      svg.setAttribute('stroke-linecap', 'round');
-      svg.setAttribute('stroke-linejoin', 'round');
-      svg.setAttribute('aria-hidden', 'true');
-      const checkPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      checkPath.setAttribute('d', 'm20 6-11 11-5-5');
-      svg.appendChild(checkPath);
-      icon.appendChild(svg);
-      checkbox.insertAdjacentElement('afterend', icon);
-    });
     datGui.width = 400;
-
-    cleanupOptionLists = setupInSimOptionLists(datGui);
-
-    // Slider fills are styled by sci-fi-ui.css (segmented cyan); no inline override needed.
   }
 
   // guiControls.paused = true; // pause before first iteration for debugging
@@ -7920,8 +7693,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-11-29.2'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-11-29.2')
+    loadSourceFile('shaders/common.glsl?v=2026-12-07.1'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-07.1')
   ]);
 
   const [
@@ -8004,7 +7777,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-11-29.2').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-07.1').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9055,7 +8828,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-11-29.2');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-07.1');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11793,7 +11566,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-11-29.2');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-07.1');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

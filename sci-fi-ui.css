@@ -51,19 +51,16 @@
 /* Everything reads in Rajdhani unless a display/readout role opts out below. */
 html body, html body * { font-family: 'Rajdhani', 'Plus Jakarta Sans', system-ui, sans-serif !important; }
 
+/* The simulation control panel is stock dat.gui, so it keeps stock's font. */
+html body .dg, html body .dg * { font-family: 'Lucida Grande', sans-serif !important; }
+
 /* Display tier: hero caps and toasts stay in Orbitron. */
 html body .interface-title, html body .interface-kicker, html body .display-mode-toast,
 html body .loading-title { font-family: 'Orbitron', 'Rajdhani', sans-serif !important; }
 
 /* Instrument tier: digits and data readouts go monospace. */
 html body .simulation-clock, html body .simulation-clock-time,
-html body .dg.ac .dg.main .c input[type="text"],
 html body .diagnostic-legend, html body .performance-meter, html body .ls-readout { font-family: 'Share Tech Mono', 'Roboto Mono', monospace !important; }
-
-/* Deck: legibility pass — Rajdhani 700 caps for tabs, 600 for labels. */
-html body .dg.ac .dg.main li.title { font-family: 'Rajdhani', sans-serif !important; font-weight: 700 !important; font-size: 10px !important; letter-spacing: .11em !important; }
-html body .dg.ac .dg.main .property-name { font-family: 'Rajdhani', sans-serif !important; font-weight: 600 !important; font-size: 11.5px !important; letter-spacing: .05em !important; }
-html body .dg.ac .dg.main .c input[type="text"] { font-size: 12.5px !important; letter-spacing: .03em !important; }
 
 /* Menu buttons and panel headings: semi-bold Rajdhani, tighter tracking, bigger text. */
 html body .main-menu-action, html body .main-menu-submit { font-family: 'Rajdhani', sans-serif !important; font-weight: 700 !important; font-size: 13px !important; letter-spacing: .16em !important; }
@@ -152,65 +149,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .main-menu-setup .main-menu-submit:hover { background: #18525c; }
 .main-nav { background: #071720; border-color: #28525c; }
 .simulation-clock, .weather-station-menu, .weather-station-menu-hint,
-.display-mode-toast, .sim-option-menu, #help, .tips, .controls, .support, .example-files {
+.display-mode-toast, #help, .tips, .controls, .support, .example-files {
   background-color: #0a1b25; border-color: #2a5962; border-radius: 0;
 }
 .simulation-clock { padding: 7px 10px; border: 1px solid #27545d; color: #e0ffff; }
-/* Simulation control deck: full-stretched bottom bar, category tabs on top. */
-.dg.ac { z-index: 1000 !important; }
-.dg.ac .dg.main, .dg.ac .dg.main.a {
-  background: linear-gradient(180deg, #0d2633 0%, #060f18 82%) !important;
-  border-top: 2px solid #6defea !important;
-  box-shadow: inset 0 1px 0 #c9ffff, 0 -4px 0 #031019 !important;
-  position: relative;
-}
-.dg.ac .dg.main > ul { scrollbar-color: #346b74 #0a1b25; }
-.dg.ac .dg.main > ul::-webkit-scrollbar { width: 8px; height: 8px; }
-.dg.ac .dg.main > ul::-webkit-scrollbar-thumb { background: #2e5a68; }
-.dg.ac .dg.main > ul::-webkit-scrollbar-track { background: #0a1b25; }
-.dg.ac .dg.main li.cr { background: linear-gradient(90deg, #0e2430, #0a1a25) !important; border: 1px solid #1f3a46 !important; }
-.dg.ac .dg.main li.title {
-  background: linear-gradient(180deg, #16303f, #0d1f2b) !important;
-  border: 1px solid #274b58 !important; border-bottom: 2px solid #16292f !important;
-  color: #86b6c0 !important; letter-spacing: .06em !important; font-size: 8px !important;
-}
-.dg.ac .dg.main li.title:hover { color: #d9ffff !important; border-color: #3f7a89 !important; }
-.dg.ac .dg.main li.folder > .dg > ul:not(.closed) > li.title {
-  background: linear-gradient(180deg, #1d4a5c, #102a38) !important;
-  border-color: #6df2ec !important; border-bottom: 2px solid #6df2ec !important;
-  color: #a9fffb !important; text-shadow: 0 1px 0 #06282c;
-}
-.dg.ac .dg.main > ul > li.cr {
-  background: linear-gradient(90deg, #122c38, #0c1e29) !important;
-  border: 1px solid rgba(109, 240, 238, 0.4) !important;
-  flex: 0 0 auto; max-width: none; min-width: 170px;
-}
-.dg.ac .dg.main .close-button {
-  border-top: 1px solid #1e4049 !important; color: #7fdadd !important;
-  font-size: 9px !important; letter-spacing: .2em !important; text-transform: uppercase !important;
-}
-.dg.ac .dg.main .close-button { background: #102d37; color: #a8eaec; border-radius: 0 !important; }
-.dg.ac .dg.main .close-button:hover { background: #19505a; }
-.dg.ac .dg.main .c .slider { background: #163b44; border: 1px solid #295a63; box-sizing: border-box; }
-.dg.ac .dg.main .c .slider-fg { background: repeating-linear-gradient(90deg, #58dbe0 0 8px, #286a73 8px 10px) !important; }
-.dg.ac .dg.main .c input[type="text"], .dg.ac .dg.main .c .sim-option-trigger, .dg.ac .dg.main .c select {
-  background: #06151d; border: 1px solid #315e66; border-radius: 0; color: #bdf5f6;
-}
-.dg.ac .dg.main .cr.boolean .gui-lucide-check,
-.dg.ac .dg.main .cr.boolean .c input[type="checkbox"]:checked + .gui-lucide-check {
-  display: block; box-sizing: border-box; width: 30px; height: 14px; right: 6px;
-  border: 1px solid #3c7078; background: #071720;
-}
-.dg.ac .dg.main .cr.boolean .gui-lucide-check svg { display: none; }
-.dg.ac .dg.main .cr.boolean .gui-lucide-check::after {
-  content: ''; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; background: #64838a;
-}
-.dg.ac .dg.main .cr.boolean .c input[type="checkbox"]:checked + .gui-lucide-check { border-color: #6bf1eb; background: #12414a; }
-.dg.ac .dg.main .cr.boolean .c input[type="checkbox"]:checked + .gui-lucide-check::after { background: #8afff7; transform: translateX(16px); }
-.sim-option-menu { background: #0b202a; border-color: #43818a; color: #e4ffff; }
-.sim-option-item { border-radius: 0; }
-.sim-option-item:hover, .sim-option-item:focus-visible { background: #194b55; }
-.sim-option-item[aria-selected="true"] { background: #1d5960; color: #c4ffff; }
+/* Loading progress chrome. */
 .loading-bar-track, .loading-bar-fill { border-radius: 0; }
 .loading-bar-track { background: #153c45; border: 1px solid #346b74; }
 .loading-bar-fill { background: repeating-linear-gradient(90deg, #66e4e5 0 14px, #328e97 14px 16px); }
@@ -226,9 +169,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .main-menu-setup table td { padding: 4px 0; }
 }
 .main-menu-setup #startBtn > i { color: #91b8be; font-size: 10px; line-height: 1.6; font-style: normal; }
-html body .dg.ac .dg.main, html body .dg.ac .dg.main * { font-size: 10px !important; }
-
-/* Layered flight-deck surfaces: hard-edged light, depth and telemetry, without blur. */
+/* Layered intro-screen surfaces: hard-edged depth without blur. */
 #IntroScreen {
   background-color: #030b15;
   background-image:
@@ -314,22 +255,12 @@ html body .dg.ac .dg.main, html body .dg.ac .dg.main * { font-size: 10px !import
 .main-menu-setup .main-menu-submit:hover { background: linear-gradient(135deg, #338698, #195064); }
 .main-menu-setup input[type="range"]::-webkit-slider-thumb { background: linear-gradient(90deg, #a6ffff, #3dbecb); box-shadow: 0 0 0 2px #164f5d; }
 .main-menu-setup input[type="range"]::-moz-range-thumb { background: linear-gradient(90deg, #a6ffff, #3dbecb); box-shadow: 0 0 0 2px #164f5d; }
-.simulation-clock, .weather-station-menu, .weather-station-menu-hint, .sim-option-menu,
+.simulation-clock, .weather-station-menu, .weather-station-menu-hint,
 #help, .tips, .controls, .support, .example-files {
   border-color: #3f7786;
   box-shadow: inset 0 1px 0 #5e9da9, 0 3px 0 #041019;
 }
 .simulation-clock { border-left: 3px solid #78f0ed; background: #0a1b25; }
-.dg.ac .dg.main, .dg.ac .dg.main.a {
-  background: linear-gradient(180deg, #0d2633 0%, #060f18 82%) !important;
-  border-color: #427889; border-top: 2px solid #a1ffff !important;
-  box-shadow: inset 0 1px 0 #c9ffff, 0 -4px 0 #031019 !important;
-}
-.dg.ac .dg.main li.cr { background: linear-gradient(90deg, #102c3b, #0a1c29) !important; border-bottom-color: #254553; }
-.dg.ac .dg.main .c .slider { background: #071824; border-color: #3d7080; box-shadow: inset 0 1px 0 #06121b; }
-.dg.ac .dg.main .c .slider-fg { background: repeating-linear-gradient(90deg, #8bf4ef 0 6px, #338e9e 6px 8px) !important; }
-.dg.ac .dg.main .cr.boolean .gui-lucide-check { box-shadow: inset 0 1px 0 #284a57; }
-.dg.ac .dg.main .cr.boolean .c input[type="checkbox"]:checked + .gui-lucide-check { background: #1a6370; box-shadow: inset 0 1px 0 #80f6ec; }
 .loading-bar-fill { background: repeating-linear-gradient(110deg, #a5fff7 0 12px, #36aabb 12px 16px); }
 @media (max-width: 600px) {
   .main-menu-choice::before, .main-menu-setup::before { top: 10px; right: 12px; font-size: 7px; }
@@ -348,7 +279,7 @@ html body .dg.ac .dg.main, html body .dg.ac .dg.main * { font-size: 10px !import
 
 /* ---- Chamfered floating panels ---- */
 .main-menu-choice, .main-menu-setup, .ls-console, .simulation-clock,
-.sim-option-menu, .diagnostic-legend, .example-files,
+.diagnostic-legend, .example-files,
 .tips, .controls, .support, .weather-station-menu {
   border: 2px solid transparent !important;
   border-radius: 0 !important;
@@ -366,7 +297,7 @@ html body .dg.ac .dg.main, html body .dg.ac .dg.main * { font-size: 10px !import
 /* The chamfer rule keeps most panels static; the tick needs a positioned ancestor. */
 .ls-console, .example-files, .tips, .controls, .support, .weather-station-menu { position: relative; }
 /* Inner corner registration ticks — bright metrology marks inside the chamfer. */
-.simulation-clock::after, .sim-option-menu::after, .diagnostic-legend::after,
+.simulation-clock::after, .diagnostic-legend::after,
 .example-files::after, .tips::after, .controls::after, .support::after,
 .weather-station-menu::after, .ls-console::after {
   content: '';
@@ -395,93 +326,29 @@ html body .dg.ac .dg.main, html body .dg.ac .dg.main * { font-size: 10px !import
   box-shadow: inset 0 0 0 rgba(0,0,0,0) !important;
 }
 
-/* ---- Control deck: chamfered wing sweeping full width ---- */
-.dg.ac .dg.main, .dg.ac .dg.main.a {
-  clip-path: polygon(0 20px, 20px 0, calc(100% - 20px) 0, 100% 20px, 100% 100%, 0 100%);
-  border: 2px solid transparent !important;
-  border-top: 0 !important;
-  box-sizing: border-box;
-  background:
-    linear-gradient(180deg, rgba(96, 226, 235, .1), transparent 45%) padding-box,
-    repeating-linear-gradient(90deg, transparent 0 34px, rgba(139, 244, 239, .028) 34px 35px) padding-box,
-    linear-gradient(180deg, #0e2836 0%, #060f18 82%) padding-box,
-    linear-gradient(90deg, #9ff7ef 0%, #3c6a80 12%, #16242c 38%, #101c24 55%, #16242c 68%, #3c6a80 88%, #9ff7ef 100%) border-box !important;
-  box-shadow: inset 0 0 0 rgba(0,0,0,0) !important;
-}
-
-/* Idle watermark breathing lives in index.html's ambient motion layer. */
-
-/* Category tabs ease their state changes. */
-.dg.ac .dg.main li.title {
-  transition: color .18s ease, border-color .18s ease, background-color .18s ease, text-shadow .18s ease;
-}
-
-/* ---- Sliders: loud, draggable, unmistakable ---- */
-.dg.ac .dg.main .c .slider {
-  background-color: #0b2230 !important;
-  background-image: repeating-linear-gradient(90deg, transparent 0 9px, rgba(120, 211, 224, .14) 9px 10px) !important;
-  border: 1px solid #41798b !important;
-  border-radius: 0 !important;
-  box-shadow: inset 0 2px 0 #020e14 !important;
-  cursor: ew-resize !important;
-  height: 22px !important;
-  margin-left: -1px !important;
-  margin-top: 5px !important;
-  position: relative;
-}
-.dg.ac .dg.main .c .slider:hover { border-color: #6fd7dd !important; }
-.dg.ac .dg.main .c .slider-fg {
-  background: repeating-linear-gradient(90deg, #82f4ef 0 7px, #2b8894 7px 9px) !important;
-  position: relative;
-}
-.dg.ac .dg.main .c .slider-fg::after {
-  content: '';
-  position: absolute;
-  top: -4px;
-  bottom: -4px;
-  right: -2px;
-  width: 6px;
-  background: linear-gradient(180deg, #eafffd, #7fe8e6 55%, #3ba6ad);
-  border: 1px solid #062a31;
-}
-.dg.ac .dg.main .c input[type="text"] { height: 22px !important; }
-
-/* ---- Reopen chip (shown when the deck hides itself) ---- */
+/* ---- Reopen chip (shown when the control panel hides) ---- */
 #deckReopenBtn {
-  align-items: center;
-  background:
-    linear-gradient(160deg, #123343, #081c28) padding-box,
-    linear-gradient(150deg, #8ef2ec, #2c5466 40%, #101d24 60%, #8ef2ec) border-box !important;
-  border: 2px solid transparent !important;
-  clip-path: polygon(14px 0, calc(100% - 14px) 0, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0 calc(100% - 14px), 0 14px);
-  color: #9df3ef;
-  cursor: pointer;
-  display: flex;
-  gap: 8px;
-  height: 38px;
-  padding: 0 18px;
   position: fixed;
   bottom: 16px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 1001;
-  font-family: Orbitron, sans-serif;
-  font-size: 9px;
-  letter-spacing: .22em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid #4a4a4a;
+  border-radius: 2px;
+  background: #1a1a1a;
+  color: #cccccc;
+  font: 11px 'Lucida Grande', sans-serif;
+  letter-spacing: .05em;
+  cursor: pointer;
 }
 #deckReopenBtn[hidden] { display: none !important; }
-#deckReopenBtn svg { height: 15px; width: 15px; }
-#deckReopenBtn::after {
-  content: '';
-  position: absolute;
-  inset: 3px;
-  border: 1px solid rgba(139, 244, 239, .35);
-  clip-path: inherit;
-  pointer-events: none;
-}
-#deckReopenBtn:hover { color: #e6ffff; background:
-    linear-gradient(160deg, #1a4556, #0b2734) padding-box,
-    linear-gradient(150deg, #b6fffa, #3c6a80 40%, #182830 60%, #b6fffa) border-box !important; }
+#deckReopenBtn svg { height: 14px; width: 14px; }
+#deckReopenBtn:hover { background: #222222; color: #eeeeee; }
 
 /* ---- HUD clock: entrance + sheen live in index.html's ambient motion layer ---- */
 .simulation-clock {
@@ -505,10 +372,6 @@ html body .dg.ac .dg.main, html body .dg.ac .dg.main * { font-size: 10px !import
 .display-mode-toast { transition: opacity .25s ease, transform .25s ease; }
 
 /* ---- Diagnostic legend: scale-in whenever unhidden ---- */
-
-/* ---- Dropdown option menu: iris opens, items cascade ---- */
-.sim-option-item { transition: background-color .14s ease, transform .14s ease, color .14s ease; }
-.sim-option-item:hover { transform: translateX(5px); }
 
 /* ---- Main menu ambient motion ---- */
 .interface-kicker {
@@ -548,41 +411,6 @@ html body .dg.ac .dg.main, html body .dg.ac .dg.main * { font-size: 10px !import
   background: linear-gradient(90deg, #7df0ec, transparent);
 }
 
-/* ---- Number rows with sliders: flex layout. dat.gui's float placement drops
- *      the slider below the fold inside h-0 wrappers; floats are ignored here. ---- */
-.dg.ac .dg.main li.cr.has-slider .c {
-  align-items: center;
-  box-sizing: border-box !important;
-  display: flex !important;
-  float: left !important;
-  gap: 6px;
-  height: 34px !important;
-  padding: 0 2px;
-  position: relative;
-}
-.dg.ac .dg.main li.cr.has-slider .c > div:not(.slider) {
-  align-items: center;
-  display: flex;
-  flex: 0 0 46px;
-  height: 100% !important;
-  order: 2;
-}
-.dg.ac .dg.main li.cr.has-slider .c .slider {
-  flex: 1 1 auto;
-  float: none !important;
-  height: 18px !important;
-  margin: 0 !important;
-  min-width: 0;
-  order: 1;
-  width: auto !important;
-}
-.dg.ac .dg.main li.cr.has-slider .c input[type="text"] {
-  float: none !important;
-  height: 22px !important;
-  margin: 0 !important;
-  width: 100% !important;
-}
-
 /* ---- Click shockwave ring (spawned by sci-fi-ui.js on primary controls) ---- */
 .click-ripple {
   background: radial-gradient(circle, rgba(126, 240, 236, .5) 0%, rgba(126, 240, 236, .14) 55%, transparent 72%);
@@ -592,20 +420,11 @@ html body .dg.ac .dg.main, html body .dg.ac .dg.main * { font-size: 10px !import
   position: absolute;
   z-index: 5;
 }
-.main-menu-action, .main-menu-submit, .sim-option-item {
+.main-menu-action, .main-menu-submit {
   overflow: hidden;
   position: relative;
 }
-.dg.ac .dg.main li.title { position: relative; }
-
-/* Open category tab: the sheen sweep rides a diagonal light band (JS-armed backgroundPosition). */
-.dg.ac .dg.main li.folder > .dg > ul:not(.closed) > li.title {
-  background: linear-gradient(112deg, #1d4a5c 0%, #1d4a5c 34%, #3a7284 47%, #59e0e4 50%, #3a7284 53%, #1d4a5c 66%, #102a38 100%) !important;
-  background-position: 0% 0;
-  background-size: 230% 100% !important;
-}
-
-/* Deck values and readouts carry tabular figures. */
-.dg.ac .dg.main .c input[type="text"], .simulation-clock-time, .diagnostic-legend {
+/* Data readouts carry tabular figures. */
+.simulation-clock-time, .diagnostic-legend {
   font-variant-numeric: tabular-nums;
 }
