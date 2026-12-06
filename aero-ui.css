@@ -216,6 +216,13 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
 }
 .dg.ac .dg.main.taller-than-window { overflow-y: auto !important; }
 
+/* The stock "Close Controls" tab is position:absolute with no inset, so it
+ * lands below the panel's bottom edge. Stock lets it hang visibly outside
+ * the panel (no overflow clipping); Aero clips it with overflow:hidden +
+ * rounded corners, slicing the tab into an invisible 1px sliver. Put it back
+ * in flow — it reads as the panel's caption bar and can never be clipped. */
+.dg.ac .dg.main .close-button { position: relative !important; bottom: auto !important; border: 0 !important; border-radius: 0 !important; }
+
 /* The width-drag grip is meaningless on an auto-width glass panel. */
 .dg.ac .dg.main > div:first-child { display: none !important; }
 
