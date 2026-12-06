@@ -1,7 +1,7 @@
-/* Windows 7 Aero layer: locally synthesized UI cues (Windows-7-style, no Microsoft
- * recordings), the dat.gui folder accordion, true hide/show of the control panel, and
- * finite Web Animations. All sounds start from user interaction and follow the
- * simulation's Sound setting. */
+/* Windows 7 Aero layer: real CC0-recorded UI cues (no Microsoft recordings — see
+ * resources/sounds/ATTRIBUTION.md), the dat.gui folder accordion, true hide/show of
+ * the control panel, and finite Web Animations. All sounds start from user
+ * interaction and follow the simulation's Sound setting. */
 (() => {
   'use strict';
   const soundFiles = {

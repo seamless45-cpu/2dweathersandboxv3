@@ -95,9 +95,10 @@ check('#dropletInfoCanvas starts hidden and pointer-events:none (no invisible cl
   /<canvas id="dropletInfoCanvas"[^>]*display: none[^>]*pointer-events: none/.test(htmlSource));
 
 check('the app only shows #dropletInfoCanvas while following a droplet',
-  (appSource.match(/dropletInfoCanvas\.style\.display = 'block'/g) || []).length === 1 &&
-  /dropletInfoCanvas\.style\.display = 'block';\s*\n\s*\}/.test(appSource) &&
-  /dropletInfoCanvas\.style\.display = 'none';/.test(appSource));
+  (appSource.match(/document\.getElementById\('dropletInfoCanvas'\)/g) || []).length === 1 && // cached lookup, not per-frame
+  (appSource.match(/infoCanvas\.style\.display = 'block'/g) || []).length === 1 &&
+  /infoCanvas\.style\.display = 'block';\s*\n\s*\}/.test(appSource) &&
+  /display = 'none';/.test(appSource));
 
 console.log('\\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
