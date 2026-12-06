@@ -7751,8 +7751,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.4'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.4')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.5'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.5')
   ]);
 
   const [
@@ -7835,7 +7835,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.4').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.5').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -8891,7 +8891,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.4');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.5');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10415,6 +10415,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
       if (ambientLightDirty) { //  Ambient Light Calculation
+        // The emitted-light pyramid is two full down/up rounds of a sim-res
+        // RGBA16F chain (~34 halving draws). Everything it feeds — ambient sky
+        // and lightning/fire glow — lives on a hundreds-of-milliseconds
+        // timescale, so refreshing it every second frame is indistinguishable,
+        // while in quiet weather (the expensive-looking case for anyone zooming
+        // around a static sky) that is ~half the pyramid work saved. The flag is
+        // cleared either way, so the cost can never queue up.
+        if (frameNum % 2 !== 0) {
+          ambientLightDirty = false;
+        } else {
         gpuProfiler.begin('ambient blur');
         gl.bindVertexArray(postProcessingVao);
 
@@ -10472,6 +10482,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.bindVertexArray(fluidVao);
         gpuProfiler.end('ambient blur');
         ambientLightDirty = false;
+        }
       }
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, sceneHdrFBO.frameBuffer); // render to hdr framebuffer
@@ -11646,7 +11657,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.4');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.5');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

@@ -24,7 +24,7 @@ draw calls is separately bounded (see "CPU-side" below).
 | 1 | Simulation batch ×`IterPerFrame` (default 10) | `velocity → curl → vorticity → boundary → advection → pressure → lighting → precipitation → charge particles → charge separation → lightning location` (`draw()`, `for (var i = 0; i < numIterations; i++)`) | per sim iteration | grid cells × iterations; see below |
 | 2 | Lightning render state (`lightningRenderStateProgram`) | `lightningRenderStateFrameBuff`, viewport `numLightningSlots × 4` | per frame (DISP_REAL) | 24 fragments — trivial |
 | 3 | Lightning active flag (`lightningActiveProgram`) | 1×1 target | per frame (DISP_REAL) | 6 taps — trivial |
-| 4 | Ambient light pyramid (`bloomBlurProgram` reused) | `ambientLightFBOs`, sim-res RGBA16F, 2×(9 down + 8 up) draws | per frame, gated on `ambientLightDirty` (lighting marks it dirty every iteration — i.e. always) | sim-res FP16; ~34 increasingly smaller draws |
+| 4 | Ambient light pyramid (`bloomBlurProgram` reused) | `ambientLightFBOs`, sim-res RGBA16F, 2×(9 down + 8 up) draws | every **second** frame (halved 2026-12-06); gated on `ambientLightDirty` (set every sim iteration) but only refreshed on even `frameNum`s | sim-res FP16; ~34 increasingly smaller draws |
 | 5 | Sky background (`skyBackgroundDisplayProgram`) | scene HDR FBO | per frame (DISP_REAL) | screen pixels × a few taps |
 | 6 | Realistic scene (`realisticDisplayProgram`) | scene HDR FBO, MRT (HDR + coverage) | per frame (DISP_REAL) | the most expensive per-pixel pass; see below |
 | 7 | Lightning render-state 1×1 flag consumption | inside pass 6 | per frame | one texelFetch when quiet (slot scan skipped) |
@@ -103,9 +103,10 @@ polynomial. Extra features multiply that:
 ### Ambient light pyramid — `ambientLightFBOs` (sim-res RGBA16F)
 Two full down/up rounds (`blurTimes < 2`, each 9-down + 8-up draws) of a sim-res
 pyramid, run when `ambientLightDirty` — set by the lighting pass **every
-iteration**, so effectively every frame. The pyramid is needed so lightning/fire
-sky glow stays fresh; the two rounds double the naive cost (~34 draws at halving
-resolutions; the small mips are cheap, the top one is sim-res).
+iteration**, and refreshed **every second frame** (halved 2026-12-06); the
+flag is cleared either way so cost never queues up. The pyramid is needed so
+lightning/fire sky glow stays fresh; two rounds double the naive cost (~34
+draws at halving resolutions; the small mips are cheap, the top one is sim-res).
 
 ### CAPE column — `capeColumnShader.frag`
 Integrates a CAPE column per cell column of the grid; run as an FBO-wide pass at
@@ -129,10 +130,24 @@ Real view.
 | dat.gui change handlers | `guiControls` | user input | negligible |
 | Animate loop itself | `requestAnimationFrame` | per frame | `draw()` JS overhead ~0.5 ms measured — GPU-bound app |
 
+## Zoomed-in lag: where it actually comes from (2026-12-06)
+
+There is **no zoom-specific code path** in the render loop. Camera zoom changes
+only uniforms (`view`, shake offset) and cached-rect CPU math; every pass costs
+the same per pixel at 1x and at 2x, HDR or not. Zoomed-in "lag" is the
+always-on baseline (rows 1 and 5–9 above) exceeding what the GPU can hold —
+the same frames are simply always rendered. Zoom interaction makes it obvious
+because there is no resident headroom to absorb a dip; nothing caches. The
+honest fixes are the baseline levers below (Performance preset, Auto FPS
+Target 60, HDR Render Scale, bloom off); the half-rate ambient cadence (row 4)
+is one free win. If zooming *specifically* drops frames on a fast GPU, capture
+`?gpuProfile=1` stage timings at both zoom levels and compare `scene` — the
+report includes `zoom: cam.curZoom`.
+
 ## What is *not* wasteful (left alone deliberately)
 
 - `IterPerFrame` auto-adjustment toward the Auto FPS Target (the sim is the pacing lever).
-- The full-pyramid ambient blur (needed for lightning/fire sky glow freshness).
+- The ambient pyramid cadence: every second frame (halved 2026-12-06); the glow it feeds has hundreds-of-ms time constants, so this is invisible, but it was the honest place to cut in quiet weather.
 - Bilinear wall sampling shared with the old `wallTex` tap (reused bilerp taps).
 - The 1×1 lightning-active flag skipping per-pixel slot scans on clear sky.
 - Fenced, batched readbacks (stations, precipitation count, manual strikes).
