@@ -30,6 +30,8 @@ check('functionality kept: folder accordion still syncs sibling top-level folder
   /function expandExclusive\(folder\)/.test(js));
 check('functionality kept: panel can be fully hidden and reopened',
   /function hideDeck\(/.test(js) && /#deckReopenBtn/.test(js + html + css));
+check('panel restores stock scroll behavior when taller than the window',
+  /\.dg\.main\.taller-than-window\s*\{[^}]*overflow-y:\s*auto/.test(css));
 check('reopen chip lives in the bottom-right corner',
   /#deckReopenBtn\s*\{[^}]*right:\s*16px/.test(css) && /#deckReopenBtn\s*\{[^}]*left:\s*auto/.test(css) &&
   !/#deckReopenBtn\s*\{[^}]*left:\s*50%/.test(css));

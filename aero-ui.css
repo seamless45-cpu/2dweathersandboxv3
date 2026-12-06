@@ -1,6 +1,8 @@
 /* Windows 7 Aero theme. System fonts only (Segoe UI / Tahoma) — nothing Microsoft is bundled,
- * and all artwork is generated CSS gradients drawn in-repo. True glass is done with
- * backdrop-filter; the look follows the classic Windows 7 shell: light frosted window frames
+ * and all artwork is generated CSS gradients drawn in-repo. The look follows the classic Windows 7 shell:
+ * frosted light window frames pre-simulation
+ * (menu + loading, over static art), and opaque frosted gradients during simulation
+ * (over the live WebGL canvas, where per-frame backdrop blur is far too expensive)
  * with dark navy text, blue selection glow, pale-yellow tooltips, green progress bars, and
  * dark "volume OSD" glass for heads-up readouts. Ambient motion is finite JS (aero-ui.js). */
 
@@ -105,9 +107,7 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
  * ============================================================ */
 #deckReopenBtn {
   align-items: center;
-  background: linear-gradient(180deg, rgba(46, 66, 88, .78), rgba(24, 38, 54, .86) 45%, rgba(14, 24, 36, .88) 50%, rgba(30, 46, 64, .85)) !important;
-  backdrop-filter: blur(12px) saturate(1.15);
-  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  background: linear-gradient(180deg, #2e4258, #182636 45%, #0e1824 50%, #1e2e40) !important;
   border: 1px solid rgba(170, 212, 240, .4) !important;
   border-radius: 6px !important;
   bottom: 16px;
@@ -136,9 +136,7 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
  * HUD clock — dark volume-OSD glass, top-left
  * ============================================================ */
 .simulation-clock {
-  background: linear-gradient(165deg, rgba(26, 40, 56, .82), rgba(10, 19, 30, .86)) !important;
-  backdrop-filter: blur(14px) saturate(1.1);
-  -webkit-backdrop-filter: blur(14px) saturate(1.1);
+  background: linear-gradient(165deg, #1a2838, #0a131e) !important;
   border: 1px solid rgba(170, 212, 240, .32) !important;
   border-radius: 8px !important;
   box-shadow: inset 0 1px 0 rgba(190, 225, 250, .35), 0 10px 32px rgba(0, 0, 0, .5) !important;
@@ -165,9 +163,7 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
  * Diagnostic legend — dark OSD glass, bottom center
  * ============================================================ */
 .diagnostic-legend {
-  background: linear-gradient(165deg, rgba(26, 40, 56, .85), rgba(10, 19, 30, .88)) !important;
-  backdrop-filter: blur(12px) saturate(1.1);
-  -webkit-backdrop-filter: blur(12px) saturate(1.1);
+  background: linear-gradient(165deg, #1a2838, #0a131e) !important;
   border: 1px solid rgba(170, 212, 240, .3) !important;
   border-radius: 8px !important;
   box-shadow: 0 10px 32px rgba(0, 0, 0, .5) !important;
@@ -182,7 +178,7 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
 .main-menu-tooltip,
 .weather-station-menu-hint,
 .weather-station-menu-hint[data-contrast="dark"] {
-  background: linear-gradient(180deg, #ffffe1, #fdfbd0) !important;
+  background: #ffffe1 !important;
   border: 1px solid #6f6c51 !important;
   border-radius: 3px !important;
   box-shadow: 0 2px 8px rgba(0, 0, 0, .4) !important;
@@ -197,25 +193,28 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
 
 /* ============================================================
  * Dat.gui control panel — frosted light Aero window, top right.
- * fak? No: real backdrop-filter glass, Segoe UI, blue selection glow.
+ * Opaque during simulation (the WebGL canvas animates behind it, so a
+ * live backdrop blur there costs a re-blur of the full panel every frame).
+ * The menu keeps real glass; this surface does not.
+ * Stock scroll mechanism preserved: .taller-than-window flips overflow-y
+ * back to auto, exactly as stock dat.gui does.
  * ============================================================ */
 .dg.ac { z-index: 1000 !important; }
 .dg.ac .dg.main, .dg.ac .dg.main.a {
-  background: linear-gradient(170deg, rgba(238, 246, 252, .88) 0%, rgba(205, 220, 236, .8) 42%, rgba(176, 196, 218, .82) 58%, rgba(200, 217, 235, .84) 100%) !important;
-  backdrop-filter: blur(18px) saturate(1.25);
-  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  background: linear-gradient(170deg, rgba(240, 247, 253, .97) 0%, rgba(214, 226, 239, .97) 42%, rgba(187, 203, 222, .97) 58%, rgba(208, 222, 238, .97) 100%) !important;
   border: 1px solid rgba(255, 255, 255, .72) !important;
   border-radius: 8px !important;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, .95),
     inset 0 0 0 1px rgba(74, 96, 120, .45),
-    inset 0 -12px 26px rgba(90, 120, 150, .16),
+    inset 0 -12px 26px rgba(90, 120, 150, .14),
     0 18px 50px rgba(2, 10, 20, .55),
     0 3px 10px rgba(2, 10, 20, .4) !important;
   color: #16283a !important;
   margin: 8px !important;
   overflow: hidden;
 }
+.dg.ac .dg.main.taller-than-window { overflow-y: auto !important; }
 
 /* The width-drag grip is meaningless on an auto-width glass panel. */
 .dg.ac .dg.main > div:first-child { display: none !important; }
@@ -294,10 +293,10 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
   text-shadow: 0 1px 1px rgba(60, 10, 0, .8) !important;
 }
 
-/* Aero scrollbars for the panel body. */
-.dg.ac .dg.main > ul::-webkit-scrollbar { width: 10px; }
-.dg.ac .dg.main > ul::-webkit-scrollbar-track { background: rgba(255,255,255,.35); border-radius: 5px; }
-.dg.ac .dg.main > ul::-webkit-scrollbar-thumb { background: linear-gradient(180deg, #dcebf5, #8fb4cd); border: 1px solid rgba(30, 52, 72, .4); border-radius: 5px; }
+/* Aero scrollbars for the scrolling panel root. */
+.dg.ac .dg.main::-webkit-scrollbar { width: 11px; }
+.dg.ac .dg.main::-webkit-scrollbar-track { background: rgba(255,255,255,.4); border-radius: 6px; }
+.dg.ac .dg.main::-webkit-scrollbar-thumb { background: linear-gradient(180deg, #dcebf5, #8fb4cd); border: 1px solid rgba(30, 52, 72, .45); border-radius: 6px; }
 
 /* ============================================================
  * Main menu — Aero windows on a desktop-aurora backdrop
@@ -501,9 +500,7 @@ input[type="button"]:hover {
  * Help / tips / controls / support / example files — light glass panes.
  * ============================================================ */
 #help, .tips, .controls, .support, .example-files {
-  background: linear-gradient(170deg, rgba(238,246,252,.9), rgba(205,220,236,.82) 55%, rgba(200,217,235,.84)) !important;
-  backdrop-filter: blur(16px) saturate(1.2);
-  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  background: linear-gradient(170deg, #eef6fc, #d6e2ef 55%, #cfdaea) !important;
   border: 1px solid rgba(255, 255, 255, .7) !important;
   border-radius: 8px !important;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 1px rgba(74,96,120,.4), 0 12px 34px rgba(2,10,20,.4) !important;
@@ -530,9 +527,7 @@ input[type="button"]:hover {
  * Top nav (in-sim) — dark OSD strip with white icons
  * ============================================================ */
 .main-nav {
-  background: linear-gradient(180deg, rgba(26, 40, 56, .78), rgba(10, 19, 30, .82)) !important;
-  backdrop-filter: blur(12px) saturate(1.1);
-  -webkit-backdrop-filter: blur(12px) saturate(1.1);
+  background: linear-gradient(180deg, #1a2838, #0a131e) !important;
   border-bottom: 1px solid rgba(170, 212, 240, .25) !important;
   box-shadow: inset 0 1px 0 rgba(190, 225, 250, .25) !important;
 }

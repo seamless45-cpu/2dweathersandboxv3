@@ -7,6 +7,21 @@ const sw = fs.readFileSync('sw.js', 'utf8');
 assert(html.indexOf('href="aero-ui.css') > html.indexOf('</style>'), 'theme must load after the inline style block');
 assert(/backdrop-filter: blur\(/.test(css) && /-webkit-backdrop-filter: blur\(/.test(css), 'true Aero glass uses backdrop-filter');
 assert(/linear-gradient/.test(css), 'static gradient base remains for browsers without backdrop-filter');
+// During simulation the WebGL canvas animates behind the chrome; anything
+// over it must NOT run a live backdrop blur (that is the perf complaint).
+const ruleBody = (selector) => {
+  const m = css.match(new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*(?:,[^{]+)?\\{([^}]*)\\}'));
+  return m ? m[1] : '';
+};
+for (const simTimeSelector of ['.simulation-clock', '.diagnostic-legend', '#deckReopenBtn', '.main-nav']) {
+  assert(!/backdrop-filter/.test(ruleBody(simTimeSelector)) && !/-webkit-backdrop-filter/.test(ruleBody(simTimeSelector)), simTimeSelector + ' must be opaque during simulation (no per-frame blur)');
+}
+{
+  const panel = css.match(/\.dg\.ac \.dg\.main, \.dg\.ac \.dg\.main\.a \{([^}]*)\}/);
+  assert(panel && !/backdrop-filter/.test(panel[1]) && !/-webkit-backdrop-filter/.test(panel[1]), 'control panel must be opaque during simulation');
+}
+// The pre-simulation menu keeps true glass.
+assert(/backdrop-filter/.test(ruleBody('.aero-window')), 'menu windows keep Aero glass');
 for (const asset of ['aero-ui.css','aero-ui.js','resources/sounds/ui/activate.wav','resources/sounds/ui/confirm.wav','resources/sounds/ui/denial.wav','resources/sounds/ui/slider.wav','resources/sounds/ui/toggle.wav']) assert(sw.includes(`'./${asset}'`));
 assert(/prefers-reduced-motion/.test(css), 'aero-ui.css honors reduced motion');
 const app = fs.readFileSync('app.js', 'utf8');
