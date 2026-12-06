@@ -31,7 +31,12 @@ check('functionality kept: folder accordion still syncs sibling top-level folder
 check('functionality kept: panel can be fully hidden and reopened',
   /function hideDeck\(/.test(js) && /#deckReopenBtn/.test(js + html + css));
 check('Close Controls tab is put back in flow so overflow clipping cannot hide it',
-  /\.dg\.ac \.dg\.main \.close-button\s*\{[^}]*position:\s*relative/.test(css));
+  /\.dg\.ac \.dg\.main \.close-button\s*\{[^}]*position:\s*sticky/.test(css) &&
+  /\.dg\.ac \.dg\.main \.close-button\s*\{[^}]*bottom:\s*0/.test(css));
+check('panel and its float wrapper never exceed the viewport in either axis',
+  /\.dg\.ac \.dg\.main, \.dg\.ac \.dg\.main\.a\s*\{[^}]*max-width:\s*calc\(100vw - 16px\)/.test(css) &&
+  /\.dg\.ac \.dg\.main, \.dg\.ac \.dg\.main\.a\s*\{[^}]*max-height:\s*calc\(100vh - 16px\)/.test(css) &&
+  /\.dg\.ac \.dg\.a\s*\{[^}]*max-width:\s*calc\(100vw - 16px\)/.test(css));
 check('panel restores stock scroll behavior when taller than the window',
   /\.dg\.main\.taller-than-window\s*\{[^}]*overflow-y:\s*auto/.test(css));
 check('reopen chip lives in the bottom-right corner',

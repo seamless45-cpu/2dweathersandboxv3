@@ -196,8 +196,10 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
  * Opaque during simulation (the WebGL canvas animates behind it, so a
  * live backdrop blur there costs a re-blur of the full panel every frame).
  * The menu keeps real glass; this surface does not.
- * Stock scroll mechanism preserved: .taller-than-window flips overflow-y
- * back to auto, exactly as stock dat.gui does.
+ * The panel never exceeds the viewport in either axis: max-height/max-width
+ * constrain it, and overflow-y:auto is applied directly so the scrollbar
+ * can't be missed at init (stock's taller-than-window class does the same
+ * on resize, but only after a transitionend/resize happens to run).
  * ============================================================ */
 .dg.ac { z-index: 1000 !important; }
 .dg.ac .dg.main, .dg.ac .dg.main.a {
@@ -212,16 +214,31 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
     0 3px 10px rgba(2, 10, 20, .4) !important;
   color: #16283a !important;
   margin: 8px !important;
+  max-height: calc(100vh - 16px) !important; /* never taller than the screen: stock only proved this on resize */
+  max-width: calc(100vw - 16px) !important;  /* never wider than the screen (391px+ phones) */
   overflow: hidden;
+  overflow-y: auto !important; /* same semantics as stock taller-than-window, so the panel can't miss it at init */
 }
+.dg.ac .dg.a { max-width: calc(100vw - 16px) !important; } /* the float wrapper carries the same inline width */
 .dg.ac .dg.main.taller-than-window { overflow-y: auto !important; }
 
 /* The stock "Close Controls" tab is position:absolute with no inset, so it
  * lands below the panel's bottom edge. Stock lets it hang visibly outside
  * the panel (no overflow clipping); Aero clips it with overflow:hidden +
  * rounded corners, slicing the tab into an invisible 1px sliver. Put it back
- * in flow — it reads as the panel's caption bar and can never be clipped. */
-.dg.ac .dg.main .close-button { position: relative !important; bottom: auto !important; border: 0 !important; border-radius: 0 !important; }
+ * in flow — it reads as the panel's caption bar — and pin it to the panel's
+ * visible bottom edge while scrolling, so the bar can never end up below
+ * the fold (window shorter than the panel, folders expanded at load). */
+.dg.ac .dg.main .close-button {
+  position: sticky !important;
+  bottom: 0 !important;
+  z-index: 6;
+  width: 100% !important;
+  left: auto !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+}
 
 /* The width-drag grip is meaningless on an auto-width glass panel. */
 .dg.ac .dg.main > div:first-child { display: none !important; }
