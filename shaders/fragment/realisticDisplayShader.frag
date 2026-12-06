@@ -54,7 +54,6 @@ uniform vec4 cursor; // Xpos   Ypos  Size   type
 uniform float displayVectorField;
 
 uniform float iterNum;
-uniform bool volumetricCloudLighting;
 uniform bool lightningBloomEnabled;
 
 layout(location = 0) out vec4 fragmentColor;
@@ -817,40 +816,6 @@ vec4 computeAirColor(vec2 bndFragCoord)
 
   // float cloudOpacity = clamp(cloudwater * 4.0, 0.0, 1.0);
   float cloudOpacity = clamp(1.0 - (1.0 / (1. + totalDensity)), 0.0, 1.0);
-
-  if (volumetricCloudLighting && cloudOpacity > 0.01) {
-    vec2 sunDirection = vec2(cos(sunAngle), sin(sunAngle));
-    float opticalDepth = 0.0;
-    for (int rayStep = 1; rayStep <= 6; rayStep++) {
-      vec2 sampleCoord = clamp(
-        bndFragCoord + sunDirection * float(rayStep) * 4.0,
-        vec2(0.5),
-        resolution - vec2(0.5)
-      );
-      float sampleCloud = max(texture(waterTex, sampleCoord * texelSize)[CLOUD], 0.0);
-      opticalDepth += sampleCloud * 0.12;
-    }
-
-    float lightTransmission = exp(-opticalDepth);
-    vec2 neighborOpacity = vec2(
-      clamp(1.0 - 1.0 / (1.0 + max(texture(waterTex, texCoordXmY0)[CLOUD], 0.0) * 13.6), 0.0, 1.0),
-      clamp(1.0 - 1.0 / (1.0 + max(texture(waterTex, texCoordXpY0)[CLOUD], 0.0) * 13.6), 0.0, 1.0)
-    );
-    vec2 verticalOpacity = vec2(
-      clamp(1.0 - 1.0 / (1.0 + max(texture(waterTex, texCoordX0Ym)[CLOUD], 0.0) * 13.6), 0.0, 1.0),
-      clamp(1.0 - 1.0 / (1.0 + max(texture(waterTex, texCoordX0Yp)[CLOUD], 0.0) * 13.6), 0.0, 1.0)
-    );
-    float cloudEdge = length(vec2(neighborOpacity.x - neighborOpacity.y,
-                                  verticalOpacity.x - verticalOpacity.y));
-    float rimLight = smoothstep(0.015, 0.18, cloudEdge) * lightTransmission *
-                     clamp(lightIntensity, 0.0, 1.0);
-    float twilight = 1.0 - smoothstep(0.05, 0.65, cos(sunAngle));
-    vec3 sunlightTint = mix(vec3(1.0, 0.94, 0.82), vec3(1.0, 0.57, 0.34), twilight);
-    vec3 shadedCloud = cloudCol * mix(vec3(0.48, 0.59, 0.76), sunlightTint,
-                                      0.28 + 0.72 * lightTransmission);
-    shadedCloud += sunlightTint * rimLight * 0.65;
-    cloudCol = mix(cloudCol, shadedCloud, 0.9);
-  }
 
   const vec3 smokeThinCol = vec3(0.8, 0.51, 0.26);
   const vec3 smokeThickCol = vec3(0., 0., 0.);

@@ -41,7 +41,7 @@ check('guiControls defaults: realTimeCycle and motion blur off by default, stren
   /motionBlurIntensity : 100, \/\/ 0-350 \(%\);/.test(appSource));
 
 check('old saves load cleanly: booleans normalized, saved motion-blur choice respected, strength clamped to 0..350',
-  /\['filmicToneMapping', 'fxaaEnabled', 'volumetricCloudLighting', 'temporalAAEnabled', 'superSharpDetail', 'realTimeCycle', 'motionBlurEnabled'\]/.test(appSource) &&
+  /\['filmicToneMapping', 'fxaaEnabled', 'temporalAAEnabled', 'superSharpDetail', 'realTimeCycle', 'motionBlurEnabled'\]/.test(appSource) &&
   !/guiControls\.motionBlurEnabled = true;/.test(appSource) &&
   /guiControls\.motionBlurIntensity = clamp\(Number\(guiControls\.motionBlurIntensity\) \|\| 0, 0, 350\);/.test(appSource));
 

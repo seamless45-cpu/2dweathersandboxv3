@@ -707,7 +707,6 @@ const guiControls_default = {
   bloomEnabled : true,
   filmicToneMapping : false,
   fxaaEnabled : false,
-  volumetricCloudLighting : true,
   temporalAAEnabled : false,
   motionBlurEnabled : false, // opt in; saved user settings are preserved
   motionBlurIntensity : 100, // 0-350 (%); 0 disables the taps at shader level, 100 = subtle trails, 350 = long-exposure smear
@@ -3370,8 +3369,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       (guiControls.superSharpDetail ? ' / 2x Pixel Ratio' : '') +
       (guiControls.filmicToneMapping ? ' / ACES' : '') +
       (guiControls.fxaaEnabled ? ' / FXAA' : '') +
-      (guiControls.temporalAAEnabled ? ' / TAA' : '') +
-      (guiControls.volumetricCloudLighting ? ' / Volumetric' : '');
+      (guiControls.temporalAAEnabled ? ' / TAA' : '');
 
     const performanceLevel = fps >= 50 ? 'good' : fps >= 30 ? 'warn' : 'poor';
     const performanceLabel = performanceLevel == 'good' ? 'Good' : performanceLevel == 'warn' ? 'Fair' : 'Low';
@@ -5479,7 +5477,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       zoomSupersample: previousZoomSupersampleActive, spatialUpscaling: guiControls.spatialUpscalingEnabled,
       superSharpDetail: guiControls.superSharpDetail, motionBlur: guiControls.motionBlurEnabled,
       motionBlurStrength: guiControls.motionBlurIntensity, fxaa: guiControls.fxaaEnabled, taa: guiControls.temporalAAEnabled,
-      bloom: guiControls.bloomEnabled, bloomQuality: guiControls.bloomQuality, volumetric: guiControls.volumetricCloudLighting,
+      bloom: guiControls.bloomEnabled, bloomQuality: guiControls.bloomQuality,
       precipitation: guiControls.enablePrecipitation, sound: guiControls.sound,
       stationCount: weatherStations.length, rodCount: lightningRods.length, paused: guiControls.paused});
     // A text report works on phones too, where browser developer tools are
@@ -5663,7 +5661,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     bloomRenderScale = renderQualityScales[guiControls.bloomQuality];
     if (!['Extreme', 'Quality', 'Balanced', 'Performance', 'Custom'].includes(guiControls.performancePreset))
       guiControls.performancePreset = 'Balanced';
-    for (const setting of ['filmicToneMapping', 'fxaaEnabled', 'volumetricCloudLighting', 'temporalAAEnabled', 'superSharpDetail', 'realTimeCycle', 'motionBlurEnabled'])
+    for (const setting of ['filmicToneMapping', 'fxaaEnabled', 'temporalAAEnabled', 'superSharpDetail', 'realTimeCycle', 'motionBlurEnabled'])
       guiControls[setting] = guiControls[setting] === true;
     guiControls.spatialUpscalingEnabled = guiControls.spatialUpscalingEnabled === true;
     guiControls.zoomSupersampleEnabled = guiControls.zoomSupersampleEnabled === true;
@@ -6238,7 +6236,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         bloomEnabled: true,
         filmicToneMapping: false,
         fxaaEnabled: false,
-        volumetricCloudLighting: true,
         temporalAAEnabled: false
       },
       Quality: {
@@ -6247,7 +6244,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         bloomEnabled: true,
         filmicToneMapping: false,
         fxaaEnabled: false,
-        volumetricCloudLighting: false,
         temporalAAEnabled: false
       },
       Balanced: {
@@ -6256,7 +6252,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         bloomEnabled: true,
         filmicToneMapping: false,
         fxaaEnabled: false,
-        volumetricCloudLighting: false,
         temporalAAEnabled: false
       },
       Performance: {
@@ -6265,7 +6260,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         bloomEnabled: false,
         filmicToneMapping: false,
         fxaaEnabled: false,
-        volumetricCloudLighting: false,
         temporalAAEnabled: false
       },
     };
@@ -6278,7 +6272,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         guiControls.hdrQuality = settings.hdrQuality;
         guiControls.bloomQuality = settings.bloomQuality;
         guiControls.bloomEnabled = settings.bloomEnabled;
-        for (const setting of ['filmicToneMapping', 'fxaaEnabled', 'volumetricCloudLighting', 'temporalAAEnabled'])
+        for (const setting of ['filmicToneMapping', 'fxaaEnabled', 'temporalAAEnabled'])
           guiControls[setting] = settings[setting];
         hdrQualityController.updateDisplay();
         bloomQualityController.updateDisplay();
@@ -6336,7 +6330,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const renderTechnologySettings = [
       ['filmicToneMapping', 'Filmic ACES Tone Mapping'],
       ['fxaaEnabled', 'FXAA Anti-Aliasing'],
-      ['volumetricCloudLighting', 'Volumetric Cloud Lighting'],
       ['temporalAAEnabled', 'Temporal Anti-Aliasing']
     ];
     performanceFolder.add(guiControls, 'motionBlurEnabled')
@@ -6420,7 +6413,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       'Bloom Effects': ['Turns the bloom post-processing passes on or off. Disabling bloom reduces GPU post-processing work and removes the soft glow around bright areas.', 'Medium', 'medium'],
       'Filmic ACES Tone Mapping': ['Applies ACES filmic tone mapping to compress bright HDR colors into the display range while preserving more highlight detail. This adds a small post-processing cost.', 'Low', 'low'],
       'FXAA Anti-Aliasing': ['Smooths jagged edges in the final image with a screen-space filter. It adds a small post-processing cost and can slightly soften fine details.', 'Low', 'low'],
-      'Volumetric Cloud Lighting': ['Adds cloud self-shadowing, cool shaded interiors, sun-warmed edges, and a richer altitude- and time-of-day sky gradient. The extra lighting samples are most costly in scenes with widespread clouds.', 'High', 'high'],
       'Temporal Anti-Aliasing': ['Blends a small amount of the previous frame into the current frame to reduce flicker and jagged edges. History is neighborhood-clamped and reset on camera or display-mode changes; this is screen-space smoothing, not motion-reprojected TAA.', 'Low to medium', 'medium'],
       'Super Sharp Detail Mode': ['Increases the rendering pixel ratio by 2x (4x total rendered pixels across HDR, bloom, and post-processing) for razor-sharp details. Shows a warning before turning on.', 'Very high (4x pixel load & VRAM)', 'high'],
       'Render Precipitation Particles': ['Shows or hides individual falling-particle markers. Hiding them skips their display draw; precipitation simulation and deposition continue.', 'Low to medium', 'medium'],
@@ -7759,8 +7751,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.3'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.3')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.4'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.4')
   ]);
 
   const [
@@ -7843,7 +7835,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.3').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.4').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -8899,7 +8891,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.3');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.4');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10534,7 +10526,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.uniform1f(getUniformLoc(skyBackgroundDisplayProgram, 'Xmult'), horizontalDisplayMult);
       gl.uniform1f(getUniformLoc(skyBackgroundDisplayProgram, 'iterNum'), iterNum);
       gl.uniform1f(getUniformLoc(skyBackgroundDisplayProgram, 'sunAngle'), (guiControls.sunAngle - 90.0) * degToRad);
-      gl.uniform1i(getUniformLoc(skyBackgroundDisplayProgram, 'extremeAtmosphere'), guiControls.volumetricCloudLighting);
 
       gl.drawBuffers(hasLightningCoverage ? [gl.COLOR_ATTACHMENT0, gl.NONE, gl.COLOR_ATTACHMENT2] : [gl.COLOR_ATTACHMENT0]);
 
@@ -10563,7 +10554,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       } else {
         gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'displayVectorField'), 0.0);
       }
-      gl.uniform1i(getUniformLoc(realisticDisplayProgram, 'volumetricCloudLighting'), guiControls.volumetricCloudLighting);
       gl.uniform1i(getUniformLoc(realisticDisplayProgram, 'lightningBloomEnabled'), hasLightningBloom);
 
 
@@ -11656,7 +11646,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.3');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.4');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

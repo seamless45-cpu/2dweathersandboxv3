@@ -25,6 +25,9 @@
 /* Everything reads in Segoe UI (with Tahoma fallback) unless a role says otherwise. */
 html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !important; }
 
+/* Aero selection: soft blue wash, readable ink. */
+::selection { background: rgba(51, 153, 255, .38); color: #0a1c2e; }
+
 /* ============================================================
  * Reusable glass frames
  * ============================================================ */
@@ -39,8 +42,10 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
     inset 0 1px 0 rgba(255, 255, 255, .95),
     inset 0 0 0 1px rgba(74, 96, 120, .45),
     inset 0 -14px 30px rgba(90, 120, 150, .18),
+    0 0 0 1px rgba(2, 10, 18, .55),
     0 18px 50px rgba(2, 10, 20, .55),
-    0 3px 10px rgba(2, 10, 20, .4) !important;
+    0 3px 10px rgba(2, 10, 20, .4),
+    0 0 44px rgba(96, 172, 224, .16) !important;
   color: var(--aero-ink);
   overflow: hidden;
 }
@@ -51,50 +56,58 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
   max-height: calc(100vh - 32px);
   scrollbar-width: thin;
 }
+.main-menu-choice.aero-window::-webkit-scrollbar,
+.main-menu-setup.aero-window::-webkit-scrollbar { width: 11px; }
+.main-menu-choice.aero-window::-webkit-scrollbar-track,
+.main-menu-setup.aero-window::-webkit-scrollbar-track { background: rgba(255,255,255,.35); border-radius: 6px; }
+.main-menu-choice.aero-window::-webkit-scrollbar-thumb,
+.main-menu-setup.aero-window::-webkit-scrollbar-thumb { background: linear-gradient(180deg, #dcebf5, #8fb4cd); border: 1px solid rgba(30, 52, 72, .45); border-radius: 6px; }
 
 .aero-caption {
   align-items: center;
   position: sticky;
   top: 0;
   z-index: 3;
-  background: linear-gradient(180deg, rgba(255, 255, 255, .9) 0%, rgba(220, 233, 244, .78) 42%, rgba(196, 213, 231, .72) 48%, rgba(215, 229, 243, .8) 52%, rgba(234, 243, 251, .85) 100%);
-  border-bottom: 1px solid rgba(40, 62, 85, .4);
+  background: linear-gradient(180deg, rgba(74, 94, 116, .92) 0%, rgba(38, 54, 73, .9) 40%, rgba(18, 29, 43, .92) 46%, rgba(46, 64, 84, .9) 52%, rgba(88, 108, 130, .9) 100%);
+  border-bottom: 1px solid rgba(8, 16, 26, .8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .38), inset 0 -1px 0 rgba(255, 255, 255, .14);
   display: flex;
   gap: 8px;
   padding: 5px 8px 5px 10px;
   user-select: none;
 }
 .aero-caption::before { /* gloss band across the caption */
-  background: linear-gradient(180deg, rgba(255,255,255,.9), rgba(255,255,255,0));
+  background: linear-gradient(180deg, rgba(255,255,255,.55), rgba(255,255,255,0));
   content: '';
-  height: 45%;
+  height: 46%;
   left: 0; right: 0; top: 0;
   pointer-events: none;
   position: absolute;
 }
 .aero-caption-icon { align-items: center; display: inline-flex; height: 16px; width: 16px; }
-.aero-caption-icon svg { height: 16px; width: 16px; }
+.aero-caption-icon svg { height: 16px; width: 16px; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .6)); }
 .aero-caption-text {
-  color: #1c3247;
+  color: #f2f8ff;
   flex: 1 1 auto;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: .01em;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, .95);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .9), 0 0 12px rgba(156, 214, 255, .35);
 }
 .aero-caption-buttons { align-items: center; display: inline-flex; gap: 4px; }
 .aero-caption-btn {
   align-items: center;
-  background: linear-gradient(180deg, rgba(255,255,255,.85), rgba(190,210,226,.75) 45%, rgba(158,184,206,.75) 50%, rgba(186,208,226,.8));
-  border: 1px solid rgba(30, 52, 72, .65);
+  background: linear-gradient(180deg, rgba(255,255,255,.92), rgba(206, 224, 238, .85) 45%, rgba(164, 190, 212, .85) 50%, rgba(196, 215, 232, .88));
+  border: 1px solid rgba(6, 14, 22, .85);
   border-radius: 3px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 1px 1px rgba(2,10,20,.25);
-  color: #1c3247;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.95), 0 1px 1px rgba(0,0,0,.45);
+  color: #16283a;
   display: inline-flex;
-  height: 18px;
+  height: 19px;
   justify-content: center;
-  width: 29px;
+  width: 28px;
 }
+.aero-caption-btn:active { filter: brightness(.88); transform: translateY(1px); }
 .aero-caption-btn svg { height: 10px; width: 10px; stroke: currentColor; }
 .aero-caption-btn:hover { background: linear-gradient(180deg, #eef7ff, #bfe3fb 45%, #8fcdf4 50%, #b6e0fa); box-shadow: inset 0 1px 0 #fff, 0 0 8px rgba(120, 210, 255, .8); }
 .aero-caption-btn.is-close:hover { background: linear-gradient(180deg, #f0a08e, #d84a28 45%, #b21f07 50%, #e05a32); border-color: #5f1703; color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 10px rgba(255, 90, 40, .8); }

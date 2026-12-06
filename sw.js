@@ -19,12 +19,27 @@
  *                                    releases because those bytes never change.
  *
  * Bump VERSION whenever any precached file changes, and keep it in sync with
- * the ?v= cache busters in index.html / app.js (tests/check-pwa.js asserts it).
+ * the ?v= cache busters in index.html / app.js and the <meta name="app-version">
+ * marker (tests/check-pwa.js asserts the busters).
+ *
+ * Update flow (all four pieces are required; removing any one strands the
+ * install on an old build):
+ *   1. pwa.js calls registration.update() on load, when the tab becomes
+ *      visible again and on an interval, so a new deploy is detected in
+ *      minutes — not whenever the browser's navigation heuristics fire.
+ *   2. The new worker precaches the new shell at install time and skips
+ *      waiting, then purges the old shell cache and claims open clients.
+ *   3. pwa.js listens for controllerchange and reloads the page once (unless
+ *      a simulation is running, in which case the fresh shell is picked up on
+ *      the next launch — app.js's build check still guards the start path).
+ *   4. Navigations are served from this cache only when the cached document's
+ *      app-version marker matches VERSION, so a stale copy of the shell never
+ *      pairs with new code (or vice versa) once this worker is in charge.
  */
 
 'use strict';
 
-const VERSION = '2026-12-11.3';
+const VERSION = '2026-12-11.4';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -299,16 +314,22 @@ async function handleNavigation(event, request) {
  * a CDN serves a stale index.html into that precache (deploy still in flight,
  * or an edge that ignores cache directives), this worker would otherwise paint
  * a perfectly good old page forever and pair it with this worker's code.
- * The page's own ?v= buster is the whole version, so check it: a document
- * whose buster is not this worker's VERSION does not get served — the network
- * is asked for the current one instead (falling back to the cached document
- * when there is no network).
+ * index.html carries an explicit <meta name="app-version"> marker stamped with
+ * the same VERSION, so check it: a document whose marker is not this worker's
+ * VERSION does not get served — the network is asked for the current one
+ * instead (falling back to the cached document when there is no network).
+ * The first ?v= buster in the document is only a fallback for documents
+ * cached before the marker existed.
  */
 async function cachedShellMatches(cached) {
   try {
     const text = await cached.clone().text();
-    const match = text.match(/[?&]v=([A-Za-z0-9._-]+)/);
-    return !match || match[1] === VERSION;
+    const marker =
+      text.match(/<meta[^>]*name=["']app-version["'][^>]*content=["']([^"']+)["']/i) ||
+      text.match(/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']app-version["']/i);
+    const buster = text.match(/[?&]v=([A-Za-z0-9._-]+)/);
+    const recorded = marker ? marker[1] : buster ? buster[1] : null;
+    return !recorded || recorded === VERSION;
   } catch (error) {
     return true; // unreadable entry: keep the cache-first behaviour
   }
