@@ -368,9 +368,16 @@ The sandbox is installable: open it from `http://` or `https://` (not `file://`)
 
 * `manifest.webmanifest` declares the name, standalone display, theme colours and the 192/512 icons (`any` and `maskable`). Icon sources live in `resources/icons/app`.
 * `sw.js` precaches the app shell on install — HTML, JS, shader sources, fonts, weather icons and the small sprites — about 1.5 MB. The background image, ground texture and noise texture are fetched right after the worker activates, and the 17 MB of mp3 ambience plus thunder fills a separate media cache as it is played, so neither blocks the install or the first offline start.
-* `pwa.js` registers the worker and drives the install button. Everything is guarded, so browsers without service workers, and `file://` copies, behave exactly as before.
+* `pwa.js` registers the worker, checks for updates on load/tab focus/every 20 minutes and reloads once when a fresh shell takes control, and drives the install button. Everything is guarded, so browsers without service workers, and `file://` copies, behave exactly as before.
 
-Cache keys are stored without their query strings, and freshness comes from a single value: `VERSION` in `sw.js`. **Bump `VERSION` together with the `?v=` cache busters in `index.html` and `app.js` whenever a precached file changes** — `tests/check-pwa.js` fails if they drift apart, and a stale worker would otherwise keep serving the old shell.
+Cache keys are stored without their query strings, so freshness comes from `VERSION` in `sw.js`, not from the HTTP layer. **Bump `VERSION` together with the `?v=` cache busters in `index.html` and `app.js` and the `<meta name="app-version">` marker in `index.html` whenever a precached file changes** — `tests/check-pwa.js` fails if the busters drift, and a stale worker would otherwise keep serving the old shell.
+
+The update flow is four pieces, all required — together they mean a redeployed build shows up within minutes instead of whenever the browser's navigation heuristics fire:
+
+1. `pwa.js` calls `registration.update()` on load, whenever the tab becomes visible again, and every 20 minutes, so a new shell is detected promptly.
+2. `sw.js` precaches the new shell at install time, skips waiting, purges the previous shell cache and claims open clients.
+3. `pwa.js` reloads the page once a new worker takes control (`controllerchange`) — unless a simulation is running, in which case the fresh shell is picked up on the next launch and app.js's build check still guards the start path.
+4. Navigations are served from the cache only when the cached document's `<meta name="app-version">` matches the worker's `VERSION`, so a stale document never pairs with a new worker (the first `?v=` buster is only a fallback for documents cached before the marker existed).
 
 Checks (all plain Node, no browser needed):
 
@@ -455,11 +462,13 @@ The GitHub Pages site has a canonical URL, indexable descriptive content and a s
 ### Interface theme and sounds
 
 The interface is styled as a Windows 7 Aero desktop: frosted translucent window
-frames (via `backdrop-filter`, with a light static gradient underneath for browsers
-that do not support it), caption bars, Aero blue command links, a green progress
+frames (via `backdrop-filter`, with a static gradient underneath for browsers
+that do not support it), dark glass caption bars with a glowing white title (the
+single most recognizable Aero element), glass minimize/maximize/close caption
+buttons, Aero blue command links, a blue-wash `::selection`, a green progress
 bar, pale-yellow information tooltips, dark "volume OSD" readouts for the clock and
-diagnostics, and Segoe UI / Tahoma system typefaces (nothing Microsoft is bundled;
-`aero-ui.css` falls back to the system stack). The simulation controls live in the
+diagnostics, glass scrollbars, dotted Aero focus rings and Segoe UI / Tahoma system
+typefaces (nothing Microsoft is bundled; `aero-ui.css` falls back to the system stack). The simulation controls live in the
 stock dat.gui panel in the top-right corner, re-skinned as a frosted Aero window
 without changing its control set; its built-in close button hides the whole panel and
 a small Aero-styled reopen button appears at the **bottom-right** corner (it also toggles
@@ -493,9 +502,17 @@ animating (a 1x1 flag written by the tiny render-state pass gates both the
 per-pixel slot scan and the lightning-rod glow loop), and the wall lookup for
 the scene uses the same four taps the wall-aware bilinear already fetches
 instead of a fifth tap. Neither change is visible; both scale with pixel count.
-Volumetric cloud lighting, the 100% HDR/bloom default and the simulation
-iteration count are all intentional, adjustable settings rather than waste:
+The 100% HDR/bloom default and the simulation
+iteration count are intentional, adjustable settings rather than waste:
 Quality and Balanced presets exist for weaker GPUs.
+
+### Expensive effects and heavy calculations — full inventory
+
+`docs/expensive-effects.md` catalogs every render pass and heavy calculation in
+the app (per-iteration simulation cost and its `IterPerFrame` multiplier, the
+HDR scene pass, the bloom pyramid, FXAA/TAA/motion-blur's true tap counts, the
+ambient-light pyramid, readbacks, the 2500×5000 bolt-artwork worker, CPU-side
+canvases), with which knob reduces each and in what order of value.
 
 ### Frame-loop cleanup: layout, DOM writes and readbacks
 

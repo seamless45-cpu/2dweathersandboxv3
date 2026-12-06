@@ -1,0 +1,172 @@
+# Expensive effects & heavy calculations — audit (2026-12-06)
+
+Inventory of every render pass and heavy calculation in 2D Weather Sandbox, what it
+costs, when it runs, and which knob turns it down. Measured against a canvas of
+~1280×800 at a default new-simulation grid of 2000×300 cells (600,000 droplets,
+10,000 charge particles) on this branch's `DISP_REAL` path. Line numbers drift;
+symbols are the anchor.
+
+## How to measure on real hardware
+
+Append `?gpuProfile=1` to the URL: EXT_disjoint_timer_query_webgl2 stage queries
+are rotated across frames for `velocity / curl / vorticity / boundary / advection /
+pressure / lighting / precipitation / charge separation / lightning slots /
+lightning render state / ambient blur / sky / scene / bloom / post`
+(`?gpuProfile=scene` or `?gpuProfile=simulation` focuses). Then run
+`window.weatherPerformanceReport()` in the console. The Performance folder shows
+FPS, frame time and the Current Performance score. CPU cost of the JS around the
+draw calls is separately bounded (see "CPU-side" below).
+
+## Frame order and cost drivers (DISP_REAL, every rendered frame)
+
+| # | Pass (program) | Where | Rate | Cost driver |
+|---|----------------|-------|------|-------------|
+| 1 | Simulation batch ×`IterPerFrame` (default 10) | `velocity → curl → vorticity → boundary → advection → pressure → lighting → precipitation → charge particles → charge separation → lightning location` (`draw()`, `for (var i = 0; i < numIterations; i++)`) | per sim iteration | grid cells × iterations; see below |
+| 2 | Lightning render state (`lightningRenderStateProgram`) | `lightningRenderStateFrameBuff`, viewport `numLightningSlots × 4` | per frame (DISP_REAL) | 24 fragments — trivial |
+| 3 | Lightning active flag (`lightningActiveProgram`) | 1×1 target | per frame (DISP_REAL) | 6 taps — trivial |
+| 4 | Ambient light pyramid (`bloomBlurProgram` reused) | `ambientLightFBOs`, sim-res RGBA16F, 2×(9 down + 8 up) draws | per frame, gated on `ambientLightDirty` (lighting marks it dirty every iteration — i.e. always) | sim-res FP16; ~34 increasingly smaller draws |
+| 5 | Sky background (`skyBackgroundDisplayProgram`) | scene HDR FBO | per frame (DISP_REAL) | screen pixels × a few taps |
+| 6 | Realistic scene (`realisticDisplayProgram`) | scene HDR FBO, MRT (HDR + coverage) | per frame (DISP_REAL) | the most expensive per-pixel pass; see below |
+| 7 | Lightning render-state 1×1 flag consumption | inside pass 6 | per frame | one texelFetch when quiet (slot scan skipped) |
+| 8 | Bloom: bright pass + mip pyramid (`isolateBrightPartsProgram`, `bloomBlurProgram`) | `bloomFBOs`, `bloomRenderScale` (default 100% → ~10 levels, ~17 passes) | per frame when `bloomEnabled` (default on) | canvas pixels × pyramid depth × blend cost |
+| 9 | Post-process (`postProcessingProgram`) | fullscreen to canvas | per frame | canvas pixels × tapped features (see below) |
+| 10 | Precipitation particles (`precipDisplayProgram`), 600k `gl.POINTS` | over scene | per frame when `showDrops` (default **off**) | droplet count |
+| 11 | Charge particles (`chargeParticleDisplayProgram`), 10k points | over scene | per frame when `showChargeParticles` (default **off**) | particle count |
+| 12 | CAPE column (`capeColumnProgram`) | `capeColumnFBO` | every 30 frames when `DISP_CAPE` | sim grid column integration |
+| 13 | Display-mode alternates (reflectivity / IR / universal / …) | canvas | only in their mode | cheaper than 6 in most cases |
+
+The simulation — not the display — dominates frame time at the default grid.
+
+## The simulation core (per iteration, so ×10 by default)
+
+| Pass | Reads | Writes | Notes |
+|------|-------|--------|-------|
+| velocity | base, wall | velocity FBO (RGBA32F cell state) | full grid |
+| curl | base | curl FBO | full grid |
+| vorticity | curl | vorticity force FBO | full grid |
+| boundary | base, water, vortforce, wall, light, precip feedback+deposition | frameBuff_0 MRT ×3 | full grid; applies brush input, open boundaries |
+| advection | base, water, wall (ping-pong from base_0 + unconditionally stable semi-Lagrangian advection) | frameBuff_1 MRT ×3 | full grid |
+| pressure | base, wall | frameBuff_0 (one channel) | full grid |
+| lighting | base, water, wall, (prev) light ×2 | light FBO MRT ×2 | full grid; the sun/light propagation step |
+| precipitation | base, water, lightningData | transform feedback, NUM_DROPLETS points | 600,000 particles at 2000×300 (`NUM_DROPLETS = cells / 25`); **transform-feedback is the single heaviest per-iteration pass** — the code comment in `draw()` calls it out as such |
+| charge particles | base, water | transform feedback, NUM_CHARGE_PARTICLES | `cells / 60` → 10,000 |
+| charge separation | full grid | internal FBOs | skipped entirely unless the Physics toggle is on (default off) |
+| lightning slots | tiny | `lightningDataFrameBuffs`, viewport `6 × 2` | trivial in itself |
+
+**Multiplier:** `IterPerFrame` (default 10, range 1–50) with `auto_IterPerFrame = true`
+steering it toward `autoFpsTarget` (default **120** FPS; lower targets cut iterations).
+Sim speed therefore trades directly against frame rate; the Performance Report shows
+both. **Every** per-iteration cost above is multiplied by it. At the default 2000×300
+grid each iteration is 600,000 cells × ~7 full-grid passes ≈ 4.2M cell-reads per pass
+class — the GPU does this 10× per frame.
+
+## Display-side heavyweights
+
+### HDR scene pass — `realisticDisplayShader.frag` (1,589 lines)
+Per scene-HDR pixel (canvas × `hdrRenderScale`): bilerp walls (4 taps), terrain
+blend tree (grass/sand/rock/snow/ice/water + WDL vegetation masks), cloud shading
+(density profile, optical depth, silver-lining, precipitation darkening), rainbow
+(spectral zucconi integration), lightning artwork sampling (bounded, behind the
+1×1 flag), A380 sprites, brush cursor. **This is the most expensive per-pixel
+pass in the frame after the simulation core.** Its old 6-step ray-marched
+"Volumetric Cloud Lighting" (6 `waterTex` taps + `exp()` + 4 neighbour taps +
+rim light) was deleted in this branch; cloud shading now costs one `cloudwater`
+read path only.
+
+### Bloom — `isolateBrightPartsShader` + `bloomBlurShader`
+`bloomRenderScale` = RENDER_QUALITY_SCALES[quality] (default **100%**). Mip chain
+down-sampled by halving until <2 px (~10 levels on 1280×800), then up-sampled and
+**additive-blended** back over the same pyramid — ~17 draws per frame plus the
+bright-pass threshold. Cost is roughly 2× the bloom-resolution framebuffer pixels.
+At 100% that is ≈ 1280×800 × 1.33 (down+up) ≈ 1.4 Mpixel-pairs of FP16 traffic;
+at 25% (Performance preset) it is ≈ 1/16th of that. Disabling bloom drops all of it.
+
+### Post-processing — `postProcessingShader.frag` (canvas pixels)
+One `mappedColor()` = 1 HDR sample (+1 bloom sample when bloom on) + gamma/ACES
+polynomial. Extra features multiply that:
+- **Zoom supersample** (opt-in): 4 `mappedColor()` calls per pixel.
+- **Spatial Upscaling 67%** (opt-in): +4 `mappedColor()` calls (5 total).
+- **TAA** (opt-in): +5 `mappedColor()` calls (neighborhood clamp) +history read/blend.
+- **FXAA** (opt-in): edge detect (4 corner `mappedColor()` calls + more) — ≈ 6–10
+  extra `mappedColor()` evaluations per pixel in the worst case; each is a full
+  HDR+bloom+gamma evaluation, **not** a cheap tap. The most expensive anti-aliasing
+  option this app ships.
+- **Motion blur** (opt-in): 16 taps of `mappedColor()` along the shutter (bounded to
+  48 px) *plus a full extra unblurred capture pass* (an entire extra fullscreen
+  draw) per frame.
+- **Zoom supersample HDR 2×**: renders scene at 4× pixels + 2× lightning coverage
+  re-render — the zoomed-out lag fix shipped 2026-11; opt-in, off by default.
+- **Super Sharp Detail** (opt-in): every display-side target (HDR, bloom, post)
+  renders at 2× pixel ratio → **4× the pixels** through passes 5–9.
+- **Filmic tone map** (opt-in): a rational polynomial per pixel — effectively free.
+
+### Ambient light pyramid — `ambientLightFBOs` (sim-res RGBA16F)
+Two full down/up rounds (`blurTimes < 2`, each 9-down + 8-up draws) of a sim-res
+pyramid, run when `ambientLightDirty` — set by the lighting pass **every
+iteration**, so effectively every frame. The pyramid is needed so lightning/fire
+sky glow stays fresh; the two rounds double the naive cost (~34 draws at halving
+resolutions; the small mips are cheap, the top one is sim-res).
+
+### CAPE column — `capeColumnShader.frag`
+Integrates a CAPE column per cell column of the grid; run as an FBO-wide pass at
+most every 30 frames, only in `DISP_CAPE` display mode. Negligible in the default
+Real view.
+
+## CPU-side / JS heavy calculations
+
+| Item | Where | Cadence | Cost |
+|------|-------|---------|------|
+| Lightning bolt artwork generation | `lightningGenerator.js` worker → `upstreamLightningGenerator.js`, OffscreenCanvas **2500×5000**, `getImageData`, branch walk | a new tile at most every ~400 sim iterations, off-thread | heavy but asynchronous; will not block frames, but does saturate one core while a tile is drawn |
+| Lightning charge pattern artwork | same worker (`generateChargePattern`) | mirrors strikes | similar, off-thread |
+| Precipitation count readback | `precipitationCountReadback`, fenced pack-buffer readback | every 600 iterations | tiny request; fenced, asynchronous |
+| Weather-station readbacks | `weatherStationReadback` (pack buffers + fence, sync fallback) | roughly once per simulated minute | batchd, fenced; the frame loop only polls fences |
+| Ambient audio surface readback | fenced | ~1 Hz | small; fenced |
+| Manual-strike acceptance readback | `createLightningReadback` | on manual strike | single 6×2 snapshot; fenced |
+| Droplet follow / info canvas | `dropletInfoCanvas`, `readDropletData` | 10 Hz while following | one 600k-point scan per read — the most expensive CPU polling path while active |
+| Sounding graph / CAPE panel | `graphCanvas` 2D canvas | user-triggered / throttled | full redraw; moderate |
+| Weather-station cards | DOM + history canvases | 10 Hz | string/DOM writes, bounded; layout not per-frame |
+| Clock / FPS text | cached text, writes only on change | 4 Hz-ish | negligible (was per-frame before 2026-11) |
+| dat.gui change handlers | `guiControls` | user input | negligible |
+| Animate loop itself | `requestAnimationFrame` | per frame | `draw()` JS overhead ~0.5 ms measured — GPU-bound app |
+
+## What is *not* wasteful (left alone deliberately)
+
+- `IterPerFrame` auto-adjustment toward the Auto FPS Target (the sim is the pacing lever).
+- The full-pyramid ambient blur (needed for lightning/fire sky glow freshness).
+- Bilinear wall sampling shared with the old `wallTex` tap (reused bilerp taps).
+- The 1×1 lightning-active flag skipping per-pixel slot scans on clear sky.
+- Fenced, batched readbacks (stations, precipitation count, manual strikes).
+- The 100% HDR + 100% bloom default — a deliberate quality decision; the Balanced
+  preset (75%/50%) is the sanctioned weaker-GPU path.
+- Volumetric cloud lighting is **no longer present** (removed this branch); the
+  default quality preset no longer carries it.
+
+## Turning the cost down, in order of value
+
+1. **Performance preset** (50% HDR / 25% bloom / bloom off) or Balanced (75/50).
+2. **Lower Auto FPS Target** (e.g. 60) — cuts `IterPerFrame`, the dominant lever.
+3. **Bloom Effects off** — removes the whole pyramid (~17 draws + bright pass).
+4. **HDR Render Scale 50%** — display-side pixels quarter.
+5. **Precipitation toggle off** — removes the 600k-point transform feedback per iteration.
+6. **FXAA / TAA / Motion blur off** (default off) — they are the expensive AAs/blur.
+7. **Super Sharp Detail off** (default off) — never combine with anything.
+8. **Spatial Upscaling 67%** — cheap way to halve display-side pixels with mild softness.
+9. **Zoomed-Out 2× HDR off** (default off) — only matters zoomed out with lightning.
+10. **Iterations / Frame 1–5** manually, if you do not need sim speed.
+
+## Recently removed as waste
+
+- **Volumetric Cloud Lighting** (this branch): a 6-step ray-march per shaded cloud
+  pixel (6 extra `waterTex` reads, `exp()`, 4 neighbour opacity taps, rim-light
+  blend) plus an extra twilight atmosphere gradient in the sky pass — gone
+  entirely from shader, uniform, preset and settings paths.
+
+## Audit notes for future changes
+
+- Any new full-grid per-iteration pass multiplies by `IterPerFrame`; justify it there first.
+- Any new fullscreen pass after pass 8 multiplies by canvas pixels × `hdrRenderScale`²
+  when it reads HDR (mappedColor is not free).
+- Any new AA/motion history texture must handle setup-mode camera changes
+  (`temporalHistoryValid` / `motionBlurHistoryValid` guards) or it will smear.
+- Keep the query-stripped cache-key design of the service worker in mind: freshness
+  comes from the `VERSION` lifecycle, never from the HTTP layer.

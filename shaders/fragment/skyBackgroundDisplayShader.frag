@@ -22,7 +22,6 @@ uniform float iterNum;
 
 uniform float simHeight;
 uniform float sunAngle;
-uniform bool extremeAtmosphere;
 
 uniform vec2 planeDirectionAndGearPos;
 
@@ -146,18 +145,6 @@ void main()
   float val = pow(map_rangeC(texCoord.y, 0., 3.2, 1.0, 0.05), 5.0); // pow 5 map 1.0 to 0.1
 
   vec3 mixedCol = hsv2rgb(vec3(hue, sat, val));                     // blue air
-  if (extremeAtmosphere) {
-    float solarElevation = cos(sunAngle);
-    float nightFactor = 1.0 - smoothstep(-0.12, 0.18, solarElevation);
-    float twilight = (1.0 - nightFactor) * (1.0 - smoothstep(0.18, 0.72, solarElevation));
-    float skyHeight = smoothstep(0.0, 1.5, max(texCoord.y, 0.0));
-    vec3 horizonColor = mix(vec3(0.64, 0.79, 0.96), vec3(1.0, 0.49, 0.30), twilight);
-    vec3 zenithColor = mix(vec3(0.035, 0.15, 0.40), vec3(0.035, 0.045, 0.11), nightFactor);
-    vec3 atmosphereColor = mix(horizonColor, zenithColor, skyHeight);
-    float haze = exp(-max(texCoord.y, 0.0) * 1.25);
-    atmosphereColor += vec3(1.0, 0.57, 0.31) * haze * twilight * 0.16;
-    mixedCol = mix(mixedCol, atmosphereColor, 0.88);
-  }
 
   vec3 airplaneLights = vec3(0.0);
 
