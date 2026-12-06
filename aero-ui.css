@@ -43,14 +43,23 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
   overflow: hidden;
 }
 
+.main-menu-choice.aero-window, .main-menu-setup.aero-window {
+  overflow-y: auto;
+  overflow-x: hidden;
+  max-height: calc(100vh - 32px);
+  scrollbar-width: thin;
+}
+
 .aero-caption {
   align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 3;
   background: linear-gradient(180deg, rgba(255, 255, 255, .9) 0%, rgba(220, 233, 244, .78) 42%, rgba(196, 213, 231, .72) 48%, rgba(215, 229, 243, .8) 52%, rgba(234, 243, 251, .85) 100%);
   border-bottom: 1px solid rgba(40, 62, 85, .4);
   display: flex;
   gap: 8px;
   padding: 5px 8px 5px 10px;
-  position: relative;
   user-select: none;
 }
 .aero-caption::before { /* gloss band across the caption */

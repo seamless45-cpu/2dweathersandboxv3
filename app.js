@@ -2816,25 +2816,26 @@ async function startSimulationFromUserAction()
 {
   // If the service worker swapped shells in the background (a new deploy went
   // live while this tab was open), starting now mixes this page's code with
-  // the new shaders and textures. Better to notice here than to crash on load.
+  // the new shaders and textures. The reliable fix is a reload, and the user
+  // asked to start — so reload once automatically. If we already reloaded for
+  // this build and the versions still disagree (a stuck or failing worker),
+  // start anyway rather than leave a dead button behind a modal the user
+  // might never see; a slightly mixed boot beats a silent no-op.
   const shellVersion = await checkShellVersion();
   if (shellVersion && APP_BUILD && shellVersion !== APP_BUILD) {
-    let prompted = null;
+    let reloaded = null;
     try {
-      prompted = sessionStorage.getItem('shellReloadPrompted');
-    } catch (error) { /* storage disabled: prompt anyway */ }
-    if (prompted === shellVersion)
-      console.warn('The page is running build ' + APP_BUILD + ' but the service worker serves ' + shellVersion + '; starting anyway (already prompted).');
-    else {
+      reloaded = sessionStorage.getItem('shellReloadOnce');
+    } catch (error) { /* storage disabled: start anyway rather than block */ }
+    if (reloaded !== shellVersion) {
       try {
-        sessionStorage.setItem('shellReloadPrompted', shellVersion);
-      } catch (error) { /* storage disabled: prompt anyway */ }
-      if (window.confirm('A newer version of 2D Weather Sandbox installed in the background.\nReload to start it cleanly?')) {
-        location.reload();
-        return;
-      }
-      return; // do not half-start on mismatched code
+        sessionStorage.setItem('shellReloadOnce', shellVersion);
+      } catch (error) { /* storage disabled: the reload still happens below */ }
+      console.warn('2D Weather Sandbox was updated in the background; reloading to start cleanly.');
+      location.reload();
+      return;
     }
+    console.warn('The page is running build ' + APP_BUILD + ' but the service worker serves ' + shellVersion + '; starting anyway.');
   }
 
   const fileInput = document.getElementById('fileInput');
@@ -2961,8 +2962,13 @@ function loadImageOnce(url)
 {
   return new Promise((resolve, reject) => {
     let img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Image failed to load: ' + url));
+    const timer = setTimeout(() => {
+      img.onload = null;
+      img.onerror = null;
+      reject(new Error('Timed out loading image: ' + url));
+    }, 12000);
+    img.onload = () => { clearTimeout(timer); resolve(img); };
+    img.onerror = () => { clearTimeout(timer); reject(new Error('Image failed to load: ' + url)); };
     img.src = url;
   });
 }
@@ -7690,8 +7696,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-08.1'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-08.1')
+    loadSourceFile('shaders/common.glsl?v=2026-12-09.1'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-09.1')
   ]);
 
   const [
@@ -7774,7 +7780,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-08.1').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-09.1').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -8825,7 +8831,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-08.1');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-09.1');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11524,17 +11530,27 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lastError = null;
     for (let attempt = 0; attempt <= LOAD_RETRY_DELAYS_MS.length; attempt++) {
+      // A black-holed connection never resolves nor rejects; bound every attempt
+      // so a hang surfaces as the same visible, named error a 404 does.
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
       try {
-        const response = await fetch(fileName);
+        const response = await fetch(fileName, controller ? { signal: controller.signal } : undefined);
         if (response.status === 404)
           throw new Error('File not found: ' + fileName);
         if (!response.ok)
           throw new Error('File loading error ' + response.status + ': ' + fileName);
         return await response.text();
       } catch (error) {
-        lastError = error;
+        if (error && error.name === 'AbortError')
+          lastError = new Error('Timed out loading: ' + fileName);
+        else
+          lastError = error;
         if (attempt < LOAD_RETRY_DELAYS_MS.length)
           await new Promise(resolve => setTimeout(resolve, LOAD_RETRY_DELAYS_MS[attempt]));
+      } finally {
+        if (timer)
+          clearTimeout(timer);
       }
     }
     throw lastError;
@@ -11563,7 +11579,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-08.1');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-09.1');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
