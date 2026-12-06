@@ -463,7 +463,11 @@ diagnostics, and Segoe UI / Tahoma system typefaces (nothing Microsoft is bundle
 stock dat.gui panel in the top-right corner, re-skinned as a frosted Aero window
 without changing its control set; its built-in close button hides the whole panel and
 a small Aero-styled reopen button appears at the **bottom-right** corner (it also toggles
-with the **H** key). UI cues are real CC0 recordings (a button chime, a confirm chime,
+with the **H** key). The panel never grows past the viewport in either axis (its float
+wrapper carries the same inline width as the panel, so narrow phones cap it too), the
+surface is itself scrollable when its content does not fit, and the Close Controls bar
+is pinned to the panel's visible bottom edge with `position: sticky`, so it can never
+sit below the fold on a short window or after folders expand at load. UI cues are real CC0 recordings (a button chime, a confirm chime,
 a switch latch, a small click and a cancel chime — see `resources/sounds/ATTRIBUTION.md`;
 no Microsoft assets) and play only after interaction, following the existing
 **Sound** setting; disabling sound also silences the interface cues. The airplane's
