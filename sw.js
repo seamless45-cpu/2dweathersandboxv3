@@ -23,7 +23,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-10.1';
+const VERSION = '2026-12-11.1';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';

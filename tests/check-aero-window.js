@@ -30,6 +30,8 @@ check('functionality kept: folder accordion still syncs sibling top-level folder
   /function expandExclusive\(folder\)/.test(js));
 check('functionality kept: panel can be fully hidden and reopened',
   /function hideDeck\(/.test(js) && /#deckReopenBtn/.test(js + html + css));
+check('Close Controls tab is put back in flow so overflow clipping cannot hide it',
+  /\.dg\.ac \.dg\.main \.close-button\s*\{[^}]*position:\s*relative/.test(css));
 check('panel restores stock scroll behavior when taller than the window',
   /\.dg\.main\.taller-than-window\s*\{[^}]*overflow-y:\s*auto/.test(css));
 check('reopen chip lives in the bottom-right corner',
