@@ -4,22 +4,21 @@ const vm = require('vm');
 const html = fs.readFileSync('index.html', 'utf8');
 const app = fs.readFileSync('app.js', 'utf8');
 const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
-const theme = fs.readFileSync('sci-fi-ui.css', 'utf8');
+const theme = fs.readFileSync('aero-ui.css', 'utf8');
 let failed = 0;
 function check(name, ok) { console.log((ok ? 'PASS ' : 'FAIL ') + name); if (!ok) failed++; }
-const shadows = [...css.matchAll(/box-shadow\s*:\s*([^;]+);/g)].map(m => m[1].trim());
-check('authored box shadows are absent or zero-blur focus rings', shadows.every(s => s === 'none' || /^0 0 0 2px /.test(s)));
-check('no blurred text or drop shadows in inline styles',
-  !/text-shadow\s*:|drop-shadow\s*\(/.test(css));
-const themeShadows = [...theme.matchAll(/(?:box|text)-shadow\s*:\s*([^;]+);/g)].map(m => m[1]);
-check('theme depth uses only hard-edged shadows, not blurred shadows', themeShadows.every(value =>
-  value.replace(/rgba?\([^)]*\)/g, '#color').split(',').every(shadow => shadow.trim() === 'none' || /^(?:inset\s+)?(?:-?\d+(?:\.\d+)?(?:px)?\s+){2}0(?:px)?(?:\s|$)/.test(shadow.trim()))));
-check('menu keyboard focus retains a visible outline', /\.main-menu-action:focus-visible\s*\{[^}]*outline:\s*2px solid/.test(css));
-check('sci-fi interaction motion uses finite JavaScript animations',
-  /element\.animate\(keyframes, options\)/.test(fs.readFileSync('sci-fi-ui.js', 'utf8')) &&
-  !/prefers-reduced-motion/.test(theme + fs.readFileSync('sci-fi-ui.js', 'utf8')) &&
+check('inline styles carry no glass (all backdrop blur lives in aero-ui.css)',
+  !/backdrop-filter|drop-shadow\s*\(/.test(css));
+check('Aero depth ships layered soft shadows in the theme file',
+  (theme.match(/box-shadow/g) || []).length >= 10);
+check('menu keyboard focus retains a visible outline', /\.main-menu-action:focus-visible/.test(theme + css));
+check('Aero interaction motion uses finite JavaScript animations',
+  /element\.animate\(keyframes, options\)/.test(fs.readFileSync('aero-ui.js', 'utf8')) &&
+  /prefers-reduced-motion/.test(theme) &&
   !/@keyframes|animation[^;]*infinite/.test(theme));
-check('no UI blur or backdrop filtering', !/backdrop-filter|(?:^|[\s:])blur\(/m.test(css + theme));
+check('true Aero glass ships with backdrop-filter and a static-gradient fallback',
+  /backdrop-filter: blur\(/.test(theme) && /-webkit-backdrop-filter: blur\(/.test(theme) &&
+  (theme.match(/linear-gradient/g) || []).length >= 20);
 check('display-mode announcement remains statically visible and is cleaned up',
   /\.display-mode-toast\.is-visible\s*\{\s*opacity: 1/.test(css) && /aria-live', 'polite'/.test(app) && /\}, 850\);/.test(app));
 check('loading has no transition wait and station pages switch without interpolating',

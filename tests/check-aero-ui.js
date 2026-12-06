@@ -1,24 +1,24 @@
 'use strict';
 const assert = require('assert'), fs = require('fs'), vm = require('vm');
 const html = fs.readFileSync('index.html', 'utf8');
-const css = fs.readFileSync('sci-fi-ui.css', 'utf8');
-const js = fs.readFileSync('sci-fi-ui.js', 'utf8');
+const css = fs.readFileSync('aero-ui.css', 'utf8');
+const js = fs.readFileSync('aero-ui.js', 'utf8');
 const sw = fs.readFileSync('sw.js', 'utf8');
-assert(html.indexOf('sci-fi-ui.css') > html.indexOf('</style>'), 'theme must override the original rules');
-assert(!/backdrop-filter|(?:^|[\s:])blur\(/m.test(html + css));
-assert(css.includes('orbitron-variable.ttf') && fs.statSync('resources/fonts/orbitron-variable.ttf').size > 1000);
-for (const asset of ['sci-fi-ui.css','sci-fi-ui.js','resources/fonts/orbitron-variable.ttf','resources/sounds/ui/activate.wav','resources/sounds/ui/confirm.wav','resources/sounds/ui/denial.wav','resources/sounds/ui/slider.wav','resources/sounds/ui/toggle.wav']) assert(sw.includes(`'./${asset}'`));
-assert(!/prefers-reduced-motion/.test(css + js));
+assert(html.indexOf('href="aero-ui.css') > html.indexOf('</style>'), 'theme must load after the inline style block');
+assert(/backdrop-filter: blur\(/.test(css) && /-webkit-backdrop-filter: blur\(/.test(css), 'true Aero glass uses backdrop-filter');
+assert(/linear-gradient/.test(css), 'static gradient base remains for browsers without backdrop-filter');
+for (const asset of ['aero-ui.css','aero-ui.js','resources/sounds/ui/activate.wav','resources/sounds/ui/confirm.wav','resources/sounds/ui/denial.wav','resources/sounds/ui/slider.wav','resources/sounds/ui/toggle.wav']) assert(sw.includes(`'./${asset}'`));
+assert(/prefers-reduced-motion/.test(css), 'aero-ui.css honors reduced motion');
 const app = fs.readFileSync('app.js', 'utf8');
 assert(!/function updateClockTextContrast\(/.test(app));
 assert(/clockEl\.dataset\.contrast = 'light'/.test(app), 'opaque clock must keep readable fixed contrast without GPU sampling');
 assert(!/gui-lucide-check/.test(css + fs.readFileSync('app.js', 'utf8')), 'fork lucide-check control theme is gone');
 assert(/::-webkit-slider-thumb/.test(css) && /::-moz-range-thumb/.test(css));
-// Synthesized sci-fi cues ship in the repo, not Kenney's CC0 set.
+// Synthesized Windows-7-style cues ship in the repo; no Microsoft or third-party audio assets.
 for (const rel of ['activate.wav','confirm.wav','denial.wav','slider.wav','toggle.wav']) {
   assert(fs.statSync('resources/sounds/ui/' + rel).size > 1000, rel + ' must be a real audio file');
 }
-assert(!/kenney|click1|rollover2|switch6/i.test(js + sw));
+assert(!/kenney|click1|rollover2|switch6|navigstart|chimes/i.test(js + sw));
 
 const listeners = {}, starts = [], animations = [], instances = [];
 let time = 1000, observer;
@@ -66,11 +66,11 @@ const blocked = new Element('button'); blocked.disabled = true; listeners.click(
 const title = new Element('title');
 title.folder = { querySelector: () => ({ classList: { contains: () => false } }) };
 listeners.click({target:title}); assert(starts[3].endsWith('activate.wav'));
-assert.equal(animations.filter(a => a.kind === 'cr').length, 0, 'stock panel has no cascade animation');
+assert.equal(animations.filter(a => a.kind === 'cr').length, 0, 'Aero panel has no cascade animation');
 listeners.change({target:new Element('checkbox')}); assert(starts[4].endsWith('toggle.wav'));
 sandbox.guiControls.sound=false; listeners.click({target:new Element('button')}); listeners.change({target:new Element('checkbox')}); assert.equal(starts.length,5,'mute must silence UI'); assert(instances.every(x=>x.paused));
 sandbox.guiControls.sound=true; listeners.input({target:new Element('range')}); listeners.input({target:new Element('range')}); assert.equal(starts.length,6,'slider cues are throttled'); assert(starts[5].endsWith('slider.wav'));
 time+=121; listeners.input({target:new Element('range')}); assert.equal(starts.length,7);
-assert.equal(sandbox.Chart.defaults.font.family,'Orbitron, sans-serif');
+assert.equal(sandbox.Chart.defaults.font.family,'Segoe UI, Tahoma, sans-serif');
 assert(!/AudioContext|createOscillator/.test(js), 'UI should use recorded media, not oscillators');
-console.log('Sci-fi theme: synthesized cues, muted-aware audio, and deny animations.');
+console.log('Aero theme: synthesized cues, muted-aware audio, and deny animations.');

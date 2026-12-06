@@ -23,7 +23,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-07.1';
+const VERSION = '2026-12-08.1';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -44,20 +44,13 @@ const PRECACHE = [
   './favicon.ico',
   './app.js',
   './pwa.js',
-  './sci-fi-ui.css',
-  './sci-fi-ui.js',
+  './aero-ui.css',
+  './aero-ui.js',
   './resources/sounds/ui/activate.wav',
   './resources/sounds/ui/confirm.wav',
   './resources/sounds/ui/denial.wav',
   './resources/sounds/ui/slider.wav',
   './resources/sounds/ui/toggle.wav',
-  './resources/fonts/orbitron-variable.ttf',
-  './resources/fonts/rajdhani-latin-500-normal.woff2',
-  './resources/fonts/rajdhani-latin-600-normal.woff2',
-  './resources/fonts/rajdhani-latin-700-normal.woff2',
-  './resources/fonts/share-tech-mono-latin-400-normal.woff2',
-  './resources/fonts/rajdhani-OFL.txt',
-  './resources/fonts/share-tech-mono-OFL.txt',
   './lightningGenerator.js',
   './upstreamLightningGenerator.js',
   './physics/chargeSeparation.js',
@@ -105,9 +98,6 @@ const PRECACHE = [
   './shaders/vertex/precipitationShader.vert',
   './shaders/vertex/realDispShader.vert',
   './shaders/vertex/simShader.vert',
-  './resources/fonts/plus-jakarta-sans-latin.woff2',
-  './resources/fonts/plus-jakarta-sans-latin-ext.woff2',
-  './resources/fonts/roboto-latin.woff2',
   './resources/icons/weather/cloud.svg',
   './resources/icons/weather/cloud-rain.svg',
   './resources/icons/weather/cloud-snow.svg',

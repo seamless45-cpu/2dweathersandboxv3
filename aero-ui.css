@@ -1,0 +1,544 @@
+/* Windows 7 Aero theme. System fonts only (Segoe UI / Tahoma) — nothing Microsoft is bundled,
+ * and all artwork is generated CSS gradients drawn in-repo. True glass is done with
+ * backdrop-filter; the look follows the classic Windows 7 shell: light frosted window frames
+ * with dark navy text, blue selection glow, pale-yellow tooltips, green progress bars, and
+ * dark "volume OSD" glass for heads-up readouts. Ambient motion is finite JS (aero-ui.js). */
+
+:root {
+  --aero-ink: #16283a;          /* primary dark text on light glass */
+  --aero-ink-soft: #2c445c;     /* body text on light glass */
+  --aero-ink-faint: #4a5f74;    /* secondary text */
+  --aero-accent: #1a6fb4;       /* aero blue for headings/links */
+  --aero-accent-deep: #135a9d;  /* command-link text */
+  --aero-link: #135a9d;
+  --aero-blue: #3a8ed4;         /* progress/slider fill */
+  --aero-green: #17a34a;        /* progress bar */
+  --aero-error: #b3261e;
+  --aero-warn: #8a6d00;
+  --aero-ok: #1a7f37;
+  --aero-glass-hi: 238, 246, 252;   /* light glass base tint */
+  --aero-tile: 255, 255, 255;
+}
+
+/* Everything reads in Segoe UI (with Tahoma fallback) unless a role says otherwise. */
+html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !important; }
+
+/* ============================================================
+ * Reusable glass frames
+ * ============================================================ */
+.aero-window {
+  background:
+    linear-gradient(168deg, rgba(var(--aero-glass-hi), .88) 0%, rgba(205, 220, 236, .78) 42%, rgba(176, 196, 218, .8) 58%, rgba(196, 213, 232, .82) 100%) !important;
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  border: 1px solid rgba(255, 255, 255, .72) !important;
+  border-radius: 8px !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .95),
+    inset 0 0 0 1px rgba(74, 96, 120, .45),
+    inset 0 -14px 30px rgba(90, 120, 150, .18),
+    0 18px 50px rgba(2, 10, 20, .55),
+    0 3px 10px rgba(2, 10, 20, .4) !important;
+  color: var(--aero-ink);
+  overflow: hidden;
+}
+
+.aero-caption {
+  align-items: center;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .9) 0%, rgba(220, 233, 244, .78) 42%, rgba(196, 213, 231, .72) 48%, rgba(215, 229, 243, .8) 52%, rgba(234, 243, 251, .85) 100%);
+  border-bottom: 1px solid rgba(40, 62, 85, .4);
+  display: flex;
+  gap: 8px;
+  padding: 5px 8px 5px 10px;
+  position: relative;
+  user-select: none;
+}
+.aero-caption::before { /* gloss band across the caption */
+  background: linear-gradient(180deg, rgba(255,255,255,.9), rgba(255,255,255,0));
+  content: '';
+  height: 45%;
+  left: 0; right: 0; top: 0;
+  pointer-events: none;
+  position: absolute;
+}
+.aero-caption-icon { align-items: center; display: inline-flex; height: 16px; width: 16px; }
+.aero-caption-icon svg { height: 16px; width: 16px; }
+.aero-caption-text {
+  color: #1c3247;
+  flex: 1 1 auto;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .95);
+}
+.aero-caption-buttons { align-items: center; display: inline-flex; gap: 4px; }
+.aero-caption-btn {
+  align-items: center;
+  background: linear-gradient(180deg, rgba(255,255,255,.85), rgba(190,210,226,.75) 45%, rgba(158,184,206,.75) 50%, rgba(186,208,226,.8));
+  border: 1px solid rgba(30, 52, 72, .65);
+  border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 1px 1px rgba(2,10,20,.25);
+  color: #1c3247;
+  display: inline-flex;
+  height: 18px;
+  justify-content: center;
+  width: 29px;
+}
+.aero-caption-btn svg { height: 10px; width: 10px; stroke: currentColor; }
+.aero-caption-btn:hover { background: linear-gradient(180deg, #eef7ff, #bfe3fb 45%, #8fcdf4 50%, #b6e0fa); box-shadow: inset 0 1px 0 #fff, 0 0 8px rgba(120, 210, 255, .8); }
+.aero-caption-btn.is-close:hover { background: linear-gradient(180deg, #f0a08e, #d84a28 45%, #b21f07 50%, #e05a32); border-color: #5f1703; color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 10px rgba(255, 90, 40, .8); }
+.aero-body { padding: 18px clamp(18px, 4vw, 30px) 20px; }
+
+
+
+/* ============================================================
+ * Reopen chip — Aero taskbar button, bottom-right corner.
+ * ============================================================ */
+#deckReopenBtn {
+  align-items: center;
+  background: linear-gradient(180deg, rgba(46, 66, 88, .78), rgba(24, 38, 54, .86) 45%, rgba(14, 24, 36, .88) 50%, rgba(30, 46, 64, .85)) !important;
+  backdrop-filter: blur(12px) saturate(1.15);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  border: 1px solid rgba(170, 212, 240, .4) !important;
+  border-radius: 6px !important;
+  bottom: 16px;
+  box-shadow: inset 0 1px 0 rgba(190, 225, 250, .4), 0 6px 22px rgba(0, 0, 0, .5) !important;
+  color: #dceefb;
+  cursor: pointer;
+  display: flex;
+  gap: 9px;
+  height: 34px;
+  left: auto;
+  letter-spacing: .1em;
+  padding: 0 16px;
+  position: fixed;
+  right: 16px;
+  transform: none;
+  z-index: 1001;
+}
+#deckReopenBtn[hidden] { display: none !important; }
+#deckReopenBtn svg { height: 15px; width: 15px; }
+#deckReopenBtn span { font-size: 11px; font-weight: 600; }
+#deckReopenBtn:hover { background: linear-gradient(180deg, rgba(64, 110, 150, .85), rgba(34, 62, 92, .9) 45%, rgba(18, 34, 52, .9) 50%, rgba(40, 72, 104, .9)) !important; box-shadow: inset 0 1px 0 rgba(210, 235, 255, .5), 0 0 14px rgba(110, 200, 255, .45) !important; }
+#deckReopenBtn:active { transform: translateY(1px); }
+#deckReopenBtn:focus-visible { outline: 1px dotted #1c3247; outline-offset: 3px; box-shadow: inset 0 1px 0 rgba(190,225,250,.4), 0 0 0 2px rgba(110, 200, 255, .7) !important; }
+
+/* ============================================================
+ * HUD clock — dark volume-OSD glass, top-left
+ * ============================================================ */
+.simulation-clock {
+  background: linear-gradient(165deg, rgba(26, 40, 56, .82), rgba(10, 19, 30, .86)) !important;
+  backdrop-filter: blur(14px) saturate(1.1);
+  -webkit-backdrop-filter: blur(14px) saturate(1.1);
+  border: 1px solid rgba(170, 212, 240, .32) !important;
+  border-radius: 8px !important;
+  box-shadow: inset 0 1px 0 rgba(190, 225, 250, .35), 0 10px 32px rgba(0, 0, 0, .5) !important;
+  color: #e8f4fb !important;
+  padding: 8px 12px !important;
+}
+.simulation-clock-fps-good { color: #4ade80 !important; }
+.simulation-clock-fps-warn { color: #facc15 !important; }
+.simulation-clock-fps-poor { color: #f87171 !important; }
+.simulation-clock-time, .simulation-clock-date { color: #f2f9ff; }
+.simulation-clock-detail { color: rgba(214, 236, 250, .82); }
+
+/* ============================================================
+ * Display-mode toast — big center OSD, white with soft glow
+ * ============================================================ */
+.display-mode-toast {
+  color: #ffffff !important;
+  font: 200 clamp(26px, 5vw, 54px)/1.12 'Segoe UI', Tahoma, sans-serif !important;
+  letter-spacing: .06em !important;
+  text-shadow: 0 2px 22px rgba(0, 0, 0, .9), 0 1px 3px rgba(0, 0, 0, .95) !important;
+}
+
+/* ============================================================
+ * Diagnostic legend — dark OSD glass, bottom center
+ * ============================================================ */
+.diagnostic-legend {
+  background: linear-gradient(165deg, rgba(26, 40, 56, .85), rgba(10, 19, 30, .88)) !important;
+  backdrop-filter: blur(12px) saturate(1.1);
+  -webkit-backdrop-filter: blur(12px) saturate(1.1);
+  border: 1px solid rgba(170, 212, 240, .3) !important;
+  border-radius: 8px !important;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, .5) !important;
+  color: #e8f4fb !important;
+}
+
+/* ============================================================
+ * Hover tooltips — pale yellow Aero balloons
+ * ============================================================ */
+.cape-hover-tooltip,
+.performance-tooltip,
+.main-menu-tooltip,
+.weather-station-menu-hint,
+.weather-station-menu-hint[data-contrast="dark"] {
+  background: linear-gradient(180deg, #ffffe1, #fdfbd0) !important;
+  border: 1px solid #6f6c51 !important;
+  border-radius: 3px !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .4) !important;
+  color: #1c1c10 !important;
+}
+.cape-hover-tooltip small { color: #4a4a32 !important; }
+.performance-tooltip-impact[data-level="low"] { color: #1a7f37 !important; }
+.performance-tooltip-impact[data-level="medium"] { color: #8a6d00 !important; }
+.performance-tooltip-impact[data-level="high"] { color: #b3261e !important; }
+.performance-score-face[data-level="good"] { color: #1a7f37 !important; }
+.performance-score-face[data-level="poor"] { color: #b3261e !important; }
+
+/* ============================================================
+ * Dat.gui control panel — frosted light Aero window, top right.
+ * fak? No: real backdrop-filter glass, Segoe UI, blue selection glow.
+ * ============================================================ */
+.dg.ac { z-index: 1000 !important; }
+.dg.ac .dg.main, .dg.ac .dg.main.a {
+  background: linear-gradient(170deg, rgba(238, 246, 252, .88) 0%, rgba(205, 220, 236, .8) 42%, rgba(176, 196, 218, .82) 58%, rgba(200, 217, 235, .84) 100%) !important;
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  border: 1px solid rgba(255, 255, 255, .72) !important;
+  border-radius: 8px !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .95),
+    inset 0 0 0 1px rgba(74, 96, 120, .45),
+    inset 0 -12px 26px rgba(90, 120, 150, .16),
+    0 18px 50px rgba(2, 10, 20, .55),
+    0 3px 10px rgba(2, 10, 20, .4) !important;
+  color: #16283a !important;
+  margin: 8px !important;
+  overflow: hidden;
+}
+
+/* The width-drag grip is meaningless on an auto-width glass panel. */
+.dg.ac .dg.main > div:first-child { display: none !important; }
+
+/* Panel body rows */
+.dg.ac .dg.main li { border-bottom: 1px solid rgba(40, 62, 85, .16) !important; }
+.dg.ac .dg.main li.cr { background: rgba(255, 255, 255, .3) !important; }
+.dg.ac .dg.main li.cr:hover { background: rgba(147, 205, 245, .32) !important; box-shadow: inset 0 0 0 1px rgba(255,255,255,.5), inset 0 0 12px rgba(110, 190, 240, .35); }
+.dg.ac .dg.main .property-name { color: #16283a !important; font-size: 11px !important; }
+.dg.ac .dg.main .c input[type="text"],
+.dg.ac .dg.main .c select {
+  background: rgba(255, 255, 255, .92) !important;
+  border: 1px solid #6a7f93 !important;
+  border-radius: 3px !important;
+  box-shadow: inset 0 1px 2px rgba(10, 25, 40, .25) !important;
+  color: #16283a !important;
+  outline: none !important;
+}
+.dg.ac .dg.main .c input[type="text"]:focus,
+.dg.ac .dg.main .c select:focus { border-color: #2f7cc4 !important; box-shadow: inset 0 1px 2px rgba(10,25,40,.25), 0 0 6px rgba(80, 170, 255, .75) !important; }
+.dg.ac .dg.main .c select option { background: #f4f8fc !important; color: #16283a !important; }
+
+/* Folder titles — caption strips with gloss + blue glow when open. */
+.dg.ac .dg.main li.title {
+  background: linear-gradient(180deg, rgba(255,255,255,.92) 0%, rgba(221,233,244,.85) 42%, rgba(198,214,232,.8) 49%, rgba(218,232,246,.85) 54%, rgba(238,246,253,.9) 100%) !important;
+  border: 1px solid rgba(30, 52, 72, .45) !important;
+  border-radius: 4px !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.9) !important;
+  color: #1c3247 !important;
+  font-weight: 600 !important;
+  letter-spacing: .03em !important;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .95) !important;
+}
+.dg.ac .dg.main li.title:hover { color: #0b2036 !important; box-shadow: inset 0 1px 0 #fff, 0 0 10px rgba(120, 200, 250, .6) !important; }
+.dg.ac .dg.main li.folder > .dg > ul:not(.closed) > li.title {
+  background: linear-gradient(180deg, rgba(214, 238, 255, .95) 0%, rgba(160, 210, 245, .9) 45%, rgba(94, 168, 222, .9) 50%, rgba(140, 198, 240, .9) 55%, rgba(190, 226, 252, .95) 100%) !important;
+  border-color: rgba(25, 90, 140, .6) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 12px rgba(70, 150, 215, .6), 0 0 12px rgba(110, 200, 255, .5) !important;
+  color: #0b2a42 !important;
+}
+
+/* Sliders — inset groove with greenish-blue fill and glass thumb. */
+.dg.ac .dg.main .c .slider {
+  background: linear-gradient(180deg, #5a6d80, #93a7b8 45%, #c3d0db) !important;
+  border: 1px solid rgba(15, 30, 45, .65) !important;
+  border-radius: 7px !important;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .45) !important;
+  height: 6px !important;
+  margin-top: 7px !important;
+}
+.dg.ac .dg.main .c .slider-fg {
+  background: linear-gradient(180deg, #b9e4ff 0%, #4d9cd6 45%, #2b6ea8 55%, #6db3e4 100%) !important;
+  border-radius: 7px 0 0 7px !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.85) !important;
+  height: 100% !important;
+}
+
+/* Checkboxes / radios take the Aero blue check natively. */
+.dg.ac .dg.main input[type="checkbox"], .dg.ac .dg.main input[type="radio"] { accent-color: #2f7cc4; }
+
+/* Close button — Aero caption close, glowing red on hover. */
+.dg.ac .dg.main .close-button {
+  background: linear-gradient(180deg, rgba(255,255,255,.92) 0%, rgba(224, 200, 190, .9) 42%, rgba(190, 130, 120, .9) 49%, rgba(216, 160, 150, .9) 54%, rgba(240, 214, 205, .92) 100%) !important;
+  border: 1px solid rgba(80, 30, 20, .55) !important;
+  border-radius: 4px !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.9) !important;
+  color: #4a160c !important;
+  font-size: 10px !important;
+  text-shadow: 0 1px 0 rgba(255,255,255,.6) !important;
+}
+.dg.ac .dg.main .close-button:hover {
+  background: linear-gradient(180deg, #f2a58c, #dd5a33 45%, #b92d07 50%, #e8713f) !important;
+  border-color: #5f1703 !important;
+  color: #fff !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 0 14px rgba(255, 96, 40, .75) !important;
+  text-shadow: 0 1px 1px rgba(60, 10, 0, .8) !important;
+}
+
+/* Aero scrollbars for the panel body. */
+.dg.ac .dg.main > ul::-webkit-scrollbar { width: 10px; }
+.dg.ac .dg.main > ul::-webkit-scrollbar-track { background: rgba(255,255,255,.35); border-radius: 5px; }
+.dg.ac .dg.main > ul::-webkit-scrollbar-thumb { background: linear-gradient(180deg, #dcebf5, #8fb4cd); border: 1px solid rgba(30, 52, 72, .4); border-radius: 5px; }
+
+/* ============================================================
+ * Main menu — Aero windows on a desktop-aurora backdrop
+ * ============================================================ */
+#IntroScreen {
+  background:
+    radial-gradient(1200px 700px at 22% -18%, rgba(112, 196, 255, .4), transparent 60%),
+    radial-gradient(1000px 620px at 82% -8%, rgba(64, 150, 220, .32), transparent 55%),
+    radial-gradient(1400px 800px at 50% 122%, rgba(8, 28, 52, .9), transparent 62%),
+    radial-gradient(700px 500px at 68% 12%, rgba(140, 230, 200, .18), transparent 55%),
+    linear-gradient(168deg, #0e2a44 0%, #081d33 45%, #051222 100%) !important;
+}
+
+.main-menu-choice, .main-menu-setup { color: var(--aero-ink); }
+.interface-kicker {
+  color: #3a5a74 !important;
+  font-size: 9px !important;
+  font-weight: 600 !important;
+  letter-spacing: .22em !important;
+  text-transform: uppercase;
+}
+.interface-status-dot {
+  background: radial-gradient(circle at 36% 32%, #c2f5cf, #2fbf5f 58%, #127a33) !important;
+  border: 1px solid rgba(10, 60, 25, .55) !important;
+  border-radius: 50% !important;
+  box-shadow: 0 0 6px rgba(60, 220, 120, .8), inset 0 0 2px rgba(0, 40, 15, .5) !important;
+  height: 10px !important;
+  width: 10px !important;
+}
+.interface-title { color: #10243a !important; font-weight: 300 !important; text-shadow: 0 1px 0 rgba(255,255,255,.9) !important; }
+.interface-title span { color: var(--aero-accent) !important; font-weight: 600 !important; }
+.interface-subtitle { color: #3c5a74 !important; }
+.main-menu-prompt { color: #16283a !important; }
+.main-menu-credit { color: var(--aero-ink-soft) !important; }
+.main-menu-credit a { color: var(--aero-link) !important; }
+
+/* Aero command links: blue bold Segoe, glass glow on hover. */
+.main-menu-action {
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  border-radius: 5px !important;
+  color: var(--aero-accent-deep) !important;
+  transition: background-color .18s ease, border-color .18s ease, box-shadow .18s ease;
+}
+.main-menu-action:hover, .main-menu-action:focus-visible {
+  background: linear-gradient(180deg, rgba(255,255,255,.9), rgba(224, 238, 250, .85) 45%, rgba(203, 226, 244, .85) 50%, rgba(222, 238, 252, .88)) !important;
+  border-color: rgba(70, 120, 160, .6) !important;
+  box-shadow: inset 0 1px 0 #fff, 0 0 14px rgba(120, 195, 245, .55) !important;
+  outline: none !important;
+}
+.main-menu-action:focus-visible { box-shadow: inset 0 1px 0 #fff, 0 0 0 1px #135a9d, 0 0 14px rgba(120,195,245,.55) !important; }
+.main-menu-action:active { transform: translateY(1px); }
+.main-menu-action svg { stroke: var(--aero-accent-deep) !important; }
+.main-menu-action .action-label, .main-menu-action .action-label small { color: inherit !important; }
+.main-menu-action .action-label { font-weight: 600 !important; text-align: left; }
+.main-menu-action .action-label small { color: #3c5a74 !important; font-weight: 400 !important; }
+
+/* Aero push buttons (INITIALIZE and friends). */
+.main-menu-submit,
+input[type="button"] {
+  background: linear-gradient(180deg, rgba(255,255,255,.95) 0%, rgba(223, 237, 249, .9) 42%, rgba(202, 224, 241, .9) 49%, rgba(219, 236, 250, .92) 54%, rgba(240, 248, 254, .95) 100%) !important;
+  border: 1px solid #2f5a7f !important;
+  border-radius: 4px !important;
+  box-shadow: inset 0 1px 0 #fff, 0 1px 2px rgba(2,10,20,.35) !important;
+  color: #12324a !important;
+  font-weight: 600 !important;
+  text-shadow: 0 1px 0 #fff !important;
+  transition: box-shadow .18s ease, filter .18s ease;
+}
+.main-menu-submit:hover, .main-menu-submit:focus-visible,
+input[type="button"]:hover {
+  filter: brightness(1.05);
+  box-shadow: inset 0 1px 0 #fff, 0 0 16px rgba(110, 200, 255, .6) !important;
+}
+.main-menu-submit:focus-visible, input[type="button"]:focus-visible { outline: 1px dotted #16283a !important; outline-offset: 3px !important; }
+.main-menu-submit:active, input[type="button"]:active { transform: translateY(1px); box-shadow: inset 0 2px 4px rgba(10,30,50,.35) !important; }
+.main-menu-submit svg { stroke: #12324a !important; }
+
+/* The INITIALIZE button reads as the window's default push button. */
+.main-menu-setup .main-menu-submit {
+  border-color: #173c5a !important;
+  box-shadow: inset 0 1px 0 #fff, 0 0 0 2px rgba(110, 190, 245, .65), 0 1px 3px rgba(2,10,20,.4) !important;
+}
+
+/* Setup form rows and tables on light glass. */
+.main-menu-setup table td { border-bottom: 1px solid rgba(40, 62, 85, .18) !important; color: var(--aero-ink) !important; }
+.main-menu-setup select,
+#IntroScreen select,
+#IntroScreen input[type="date"] {
+  background: rgba(255, 255, 255, .92) !important;
+  border: 1px solid #6a7f93 !important;
+  border-radius: 3px !important;
+  box-shadow: inset 0 1px 2px rgba(10, 25, 40, .25) !important;
+  color: #16283a !important;
+  color-scheme: light !important;
+}
+#IntroScreen option { background: #f4f8fc !important; color: #16283a !important; }
+.main-menu-setup output { color: #16283a !important; }
+.main-menu-setup #simWorldProperties { color: #2c445c !important; }
+.main-menu-setup table tr { border-color: rgba(40,62,85,.18) !important; }
+
+/* Aero sliders: grooved track + green-blue fill + glass thumb. */
+.main-menu-setup input[type="range"] { background: transparent !important; }
+.main-menu-setup input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(180deg, #5a6d80, #93a7b8 45%, #c3d0db) !important;
+  border: 1px solid rgba(15,30,45,.5) !important;
+  border-radius: 6px !important;
+  height: 6px !important;
+  box-shadow: inset 0 1px 2px rgba(0,0,0,.4) !important;
+}
+.main-menu-setup input[type="range"]::-moz-range-track {
+  background: linear-gradient(180deg, #5a6d80, #93a7b8 45%, #c3d0db) !important;
+  border: 1px solid rgba(15,30,45,.5) !important;
+  border-radius: 6px !important;
+  height: 6px !important;
+}
+.main-menu-setup input[type="range"]::-moz-range-progress { background: linear-gradient(180deg, #b9e4ff, #4d9cd6 45%, #2b6ea8 55%, #6db3e4) !important; border-radius: 6px !important; height: 6px !important; }
+.main-menu-setup input[type="range"]::-webkit-slider-thumb {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  background: radial-gradient(circle at 38% 34%, #ffffff, #e2ecf3 40%, #b3c6d4 62%, #7d93a4 85%, #556c7d) !important;
+  border: 1px solid #33485c !important;
+  border-radius: 50% !important;
+  box-shadow: 0 1px 3px rgba(0,0,0,.45), inset 0 1px 1px #fff !important;
+  height: 17px !important;
+  margin-top: -6px !important;
+  width: 17px !important;
+}
+.main-menu-setup input[type="range"]::-moz-range-thumb {
+  background: radial-gradient(circle at 38% 34%, #ffffff, #e2ecf3 40%, #b3c6d4 62%, #7d93a4 85%, #556c7d) !important;
+  border: 1px solid #33485c !important;
+  border-radius: 50% !important;
+  box-shadow: 0 1px 3px rgba(0,0,0,.45), inset 0 1px 1px #fff !important;
+  height: 16px !important;
+  width: 16px !important;
+}
+.main-menu-setup input[type="range"]:focus-visible { outline: 1px dotted #16283a !important; outline-offset: 4px !important; }
+
+/* The resolution warning is a Win7 info bar. */
+.resolution-warning { background: linear-gradient(180deg, #fff8d6, #f5ebc0) !important; border: 1px solid #cdb96a !important; border-radius: 3px !important; box-shadow: inset 0 1px 0 #fffdf0 !important; }
+.resolution-warning p { color: #4a3c08 !important; }
+#lowGraphicsMemoryNote { color: #7a2d00 !important; }
+#simResYWarning, #simHeightWarning { color: #b3261e !important; }
+
+/* Performance estimate — inset readout pane on light glass. */
+.performance-estimate {
+  background: linear-gradient(180deg, rgba(214, 226, 238, .75), rgba(232, 240, 248, .75)) !important;
+  border: 1px solid rgba(40, 62, 85, .35) !important;
+  border-radius: 4px !important;
+  box-shadow: inset 0 1px 4px rgba(10, 25, 40, .22), inset 0 -1px 0 rgba(255,255,255,.7) !important;
+  color: #16283a !important;
+}
+.performance-estimate-label { color: #16283a !important; }
+.performance-estimate[data-level="good"] .performance-estimate-label { color: #1a7f37 !important; }
+.performance-estimate[data-level="moderate"] .performance-estimate-label { color: #8a6d00 !important; }
+.performance-estimate[data-level="challenging"] .performance-estimate-label { color: #a3500f !important; }
+.performance-estimate[data-level="demanding"] .performance-estimate-label { color: #b3261e !important; }
+.performance-estimate-details { color: #2c445c !important; }
+.performance-estimate-note { color: #4a5f74 !important; }
+
+/* Loading screen: aurora stage, opaque. */
+.loading-screen {
+  background:
+    radial-gradient(1100px 640px at 22% -18%, rgba(112, 196, 255, .45), transparent 60%),
+    radial-gradient(900px 560px at 82% -8%, rgba(64, 150, 220, .38), transparent 55%),
+    radial-gradient(1300px 800px at 50% 122%, rgba(6, 22, 42, .92), transparent 62%),
+    radial-gradient(650px 480px at 68% 14%, rgba(140, 230, 200, .2), transparent 55%),
+    linear-gradient(168deg, #0e2a44 0%, #081d33 45%, #051222 100%) !important;
+}
+.ls-window { width: min(520px, 94vw); }
+.ls-body { display: flex; flex-direction: column; gap: 12px; }
+.loading-brand { align-items: center; display: flex; flex-direction: column; gap: 6px; text-align: center; }
+.loading-title { font-size: 26px !important; font-weight: 300 !important; letter-spacing: .06em; color: #10243a !important; text-shadow: none !important; }
+.loading-title span { color: var(--aero-accent) !important; font-weight: 600 !important; }
+.loading-tagline { color: #3c5a74 !important; font-size: 11.5px !important; letter-spacing: .02em; }
+.loading-bolt { height: auto; width: 46px; }
+.loading-bolt path { filter: drop-shadow(0 0 6px rgba(255, 200, 60, .55)) !important; }
+.loading-progress { align-items: baseline; display: flex; gap: 14px; justify-content: center; }
+.loading-percentage { font-size: 22px !important; font-weight: 600 !important; }
+
+/* Loading progress — Win7 green bar. */
+.loading-bar-track {
+  background: linear-gradient(180deg, #46545f, #6d7d8a 40%, #8d9aa6 55%, #b9c6d2) !important;
+  border: 1px solid #33424f !important;
+  border-radius: 3px !important;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .5) !important;
+}
+.loading-bar-fill {
+  background: linear-gradient(180deg, #a2f2b5 0%, #35d369 30%, #0ea84d 48%, #088a3c 55%, #4ede85 100%) !important;
+  border-radius: 3px !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.75), inset 0 -1px 0 rgba(0,60,25,.4) !important;
+}
+.loading-screen.has-error .loading-bar-fill { background: linear-gradient(180deg, #ffb3a6, #e0533a 45%, #b3261e 55%, #f0856c) !important; }
+.loading-screen.has-error .loading-percentage, .loading-screen.has-error .loading-task { color: #b3261e !important; }
+.loading-percentage { color: #12324a !important; }
+.loading-complete { color: #3c5a74 !important; }
+.loading-task { color: #2c445c !important; }
+
+
+/* ============================================================
+ * Help / tips / controls / support / example files — light glass panes.
+ * ============================================================ */
+#help, .tips, .controls, .support, .example-files {
+  background: linear-gradient(170deg, rgba(238,246,252,.9), rgba(205,220,236,.82) 55%, rgba(200,217,235,.84)) !important;
+  backdrop-filter: blur(16px) saturate(1.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  border: 1px solid rgba(255, 255, 255, .7) !important;
+  border-radius: 8px !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 1px rgba(74,96,120,.4), 0 12px 34px rgba(2,10,20,.4) !important;
+  color: var(--aero-ink) !important;
+}
+#help h2, .tips h2, .controls h2, .support h1, .example-files h3,
+#help h3, .tips h3, .controls h3, .example-files h2 {
+  color: #10243a !important;
+}
+#help p, .tips p, .controls p, .support p, .example-files p,
+.tips li, .controls li, .example-files li, #help li { color: var(--aero-ink-soft) !important; }
+#help a, .tips a, .controls a, .support a, .example-files a { color: var(--aero-link) !important; }
+.tips h2::after, .controls h2::after, .support h1::after, .example-files h3::after {
+  background: linear-gradient(90deg, var(--aero-accent), rgba(19, 90, 157, 0)) !important;
+  border-radius: 2px !important;
+  content: '';
+  display: block;
+  height: 3px;
+  margin-top: 6px;
+  width: 88px;
+}
+
+/* ============================================================
+ * Top nav (in-sim) — dark OSD strip with white icons
+ * ============================================================ */
+.main-nav {
+  background: linear-gradient(180deg, rgba(26, 40, 56, .78), rgba(10, 19, 30, .82)) !important;
+  backdrop-filter: blur(12px) saturate(1.1);
+  -webkit-backdrop-filter: blur(12px) saturate(1.1);
+  border-bottom: 1px solid rgba(170, 212, 240, .25) !important;
+  box-shadow: inset 0 1px 0 rgba(190, 225, 250, .25) !important;
+}
+.nav-title h1 { color: #e8f4fb !important; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+.nav-icons img { filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
+
+/* Weather station hint is a pale-yellow aero tooltip (see tooltip block). */
+
+/* Focus ring — Aero dotted navy. */
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+  outline: 1px dotted #10243a !important;
+  outline-offset: 2px !important;
+}
+
+/* Reduced motion: honor the media query for Aero-specific loops. */
+@media (prefers-reduced-motion: reduce) {
+  .loading-bar-fill { animation: none !important; }
+}
