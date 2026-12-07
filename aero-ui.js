@@ -164,8 +164,9 @@
     const chip = ensureReopenChip();
     if (!chip) return;
     chip.hidden = false;
-    animate(chip, [{ transform: 'translateY(14px)', opacity: .2 },
-      { transform: 'translateY(0)', opacity: 1 }], { duration: 240, easing: 'ease-out' });
+    // Fade only: the chip stays pinned to its corner instead of sliding up through it.
+    animate(chip, [{ opacity: 0.2 },
+      { opacity: 1 }], { duration: 200, easing: 'ease-out' });
   }
   function showDeck() {
     const ac = deckAc();
@@ -176,8 +177,11 @@
     if (chip) chip.hidden = true;
     const main = ac && ac.querySelector('.dg.main');
     if (main) {
-      animate(main, [{ transform: 'translateY(16px)' },
-        { transform: 'translateY(0)' }], { duration: 280, easing: 'ease-out' });
+      // Fade only: never translate the panel. A translateY entrance starts it below
+      // its slot — off the bottom edge entirely on short windows — and sticks there
+      // whenever animations don't tick. The panel always occupies its exact position.
+      animate(main, [{ opacity: 0.35 },
+        { opacity: 1 }], { duration: 200, easing: 'ease-out' });
     }
   }
   function toggleDeck() {

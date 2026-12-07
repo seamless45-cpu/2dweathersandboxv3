@@ -19,6 +19,21 @@ uniform sampler2D lightTex;
 uniform sampler2D precipFeedbackTex;
 uniform sampler2D precipDepositionTex;
 
+// Vapor generators (User Interaction tool; placed like lightning rods). Each
+// generator is a mast whose tip emits water vapor into the cells around it.
+// The rod data texture carries every placed mast type (z: 0 rod, 1 super rod,
+// 2 lightning generator, 3 vapor generator), sorted by x.
+uniform sampler2D rodDataTex;
+uniform int rodCount;
+uniform float rodHeight;          // mast height, in cells
+uniform float vaporIntensity01;   // emission strength, 0..1 (Vapor Intensity slider)
+uniform float vaporTipRadiusCells; // production radius around the tip, in cells (~12 px)
+
+// Tornadoes (User Interaction tool + storm-driven genesis). One slot per
+// active vortex; RGBA = (x, baseTexCoord, strength, cloudBaseTexCoord).
+uniform sampler2D tornadoDataTex;
+uniform int tornadoCount;
+
 uniform float dryLapse;
 uniform float evapHeat;
 uniform vec2 resolution;
@@ -209,6 +224,96 @@ void main()
     // apply vorticity force
     base.xy += vec2(vortForceX0Y0.x + vortForceX0Ym.x, vortForceX0Y0.y + vortForceXmY0.y) * (vorticity + velocityFactor);
     //}
+
+    // Vapor generators: every placed vent emits water vapor from its tip into the
+    // surrounding cells. The production zone is a small disc (~12 px on screen,
+    // see vaporTipRadiusCells) centered on the mast tip, with a smooth falloff,
+    // a small upward push so the plume rises instead of lingering, and damped
+    // horizontal momentum inside the disc so the stream stays laminar.
+    if (rodCount > 0 && vaporIntensity01 > 0.0) {
+      const float vaporMassRate = 6.0;      // g/kg of water vapour per iteration at full intensity
+      const float vaporBuoyancy = 0.02;     // upward push per iteration at full intensity
+      for (int i = 0; i < rodCount; i++) {
+        vec4 rodInfo = texelFetch(rodDataTex, ivec2(i, 0), 0);
+        if (rodInfo.z < 2.5 || rodInfo.z >= 3.5)
+          continue; // not a vapor generator
+        float tipY = rodInfo.y + rodHeight * texelSize.y;
+        float dxCells = (mod(texCoord.x - rodInfo.x + 0.5, 1.0) - 0.5) * resolution.x;
+        float dyCells = (texCoord.y - tipY) * resolution.y;
+        float distCells = length(vec2(dxCells, dyCells));
+        if (distCells >= vaporTipRadiusCells)
+          continue;
+        float weight = smoothstep(vaporTipRadiusCells, 0.0, distCells);
+        water[TOTAL] += vaporMassRate * vaporIntensity01 * weight;
+        base[VY] += vaporBuoyancy * vaporIntensity01 * weight;
+        base.xy *= mix(1.0, 0.55, weight * vaporIntensity01);
+      }
+    }
+
+    // Tornadoes: each active vortex is a vertical column rooted at the terrain
+    // under its axis and capped at the cloud base. The imposed circulation is a
+    // Rankine vortex — solid-body rotation inside the core and a 1/r skirt
+    // outside — held together by cyclostrophic balance: the radial pressure
+    // deficit (the integral of v²/r) pulls air inward and upward. In this
+    // cross-section that renders as (a) boundary-layer inflow converging on the
+    // axis, strongest at the surface, (b) an intense core updraft that grows
+    // with height (vortex stretching, ∂w/∂z > 0 — the mechanism that
+    // intensifies a real tornado), (c) the cyclostrophic suction v²/r, and
+    // (d) debris lofted off the ground inside the circulation.
+    if (tornadoCount > 0) {
+      const float influenceCells = 11.0;   // circulation fades out by this radius
+      const float inflowGain = 0.045;      // horizontal convergence per iteration
+      const float updraftGain = 0.055;     // core updraft per iteration
+      const float cycloGain = 0.022;       // cyclostrophic (v²/r) inward acceleration
+      const float debrisRate = 0.050;      // smoke injected at the tip
+      for (int i = 0; i < tornadoCount; i++) {
+        vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
+        float strength = tornado.z;
+        if (strength < 0.02)
+          continue; // dying rope-out: only the visual shell survives
+        float baseY = tornado.y;                 // texCoord of the ground under the axis
+        float columnCells = max((tornado.w - baseY) * resolution.y, 1.0); // funnel height, in cells
+        float dyCells = (texCoord.y - baseY) * resolution.y;
+        if (dyCells < -0.5 || dyCells > columnCells + 2.0)
+          continue; // below ground / above the funnel top
+        float dxCells = (mod(texCoord.x - tornado.x + 0.5, 1.0) - 0.5) * resolution.x;
+        float rCells = abs(dxCells);
+        float coreRadius = mix(2.0, 6.0, strength);   // solid-body core radius (cells)
+        if (rCells > influenceCells)
+          continue;
+        float heightT = clamp(dyCells / columnCells, 0.0, 1.0);
+        // Rankine vortex tangential profile: v = Vmax * r/Rc inside the core,
+        // Vmax * Rc/r in the skirt
+        float vTan = strength * (rCells < coreRadius
+                                 ? rCells / coreRadius
+                                 : coreRadius / max(rCells, coreRadius));
+        // Inflow layer: confined to the lowest ~35% of the column like a real
+        // supercell boundary-layer inflow; smoothstep from 1 at the surface
+        float inflowH = clamp(1.0 - dyCells / max(columnCells * 0.35, 3.0), 0.0, 1.0);
+        inflowH = inflowH * inflowH * (3.0 - 2.0 * inflowH);
+        float swirlSign = dxCells >= 0.0 ? 1.0 : -1.0;
+        // (a) radial inflow: convergence into the axis
+        base[VX] -= swirlSign * vTan * inflowGain * inflowH;
+        // (c) cyclostrophic suction: v²/r toward the axis; entrains air even
+        // above the surface layer, which is what drags debris cloud inward
+        float cyclo = vTan * vTan / max(rCells, 0.8) * cycloGain * (0.35 + 0.65 * inflowH);
+        base[VX] -= swirlSign * min(cyclo, 0.06);
+        // (b) core updraft with vertical stretching (∂w/∂z > 0)
+        float core = rCells < coreRadius
+          ? 1.0 - 0.55 * (rCells / coreRadius) * (rCells / coreRadius)
+          : pow(coreRadius / max(rCells, 0.0001), 1.7);
+        float stretch = mix(0.45, 1.45, heightT * heightT);
+        base[VY] += strength * updraftGain * core * stretch;
+        // (d) debris: dust lofted off the surface within the circulation,
+        // carried by the existing smoke field (advection, rain-out, lighting)
+        float debrisHeight = max(columnCells * 0.16, 2.0);
+        if (dyCells < debrisHeight) {
+          float groundFactor = clamp(1.0 - dyCells / debrisHeight, 0.0, 1.0);
+          float loft = vTan * inflowH + 0.25 * strength * groundFactor;
+          water[SMOKE] = min(water[SMOKE] + strength * debrisRate * (0.35 + loft) * groundFactor, 6.0);
+        }
+      }
+    }
 
     if (nextToWall) {
       if (wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // any land

@@ -42,5 +42,13 @@ check('panel restores stock scroll behavior when taller than the window',
 check('reopen chip lives in the bottom-right corner',
   /#deckReopenBtn\s*\{[^}]*right:\s*16px/.test(css) && /#deckReopenBtn\s*\{[^}]*left:\s*auto/.test(css) &&
   !/#deckReopenBtn\s*\{[^}]*left:\s*50%/.test(css));
+// Opening/closing must never move the panel or the chip out of their slots:
+// hideDeck/showDeck fade, they do not translate. A translateY entrance used to
+// start the panel 16px below its position — off-screen on short windows.
+const stripComments = s => s.replace(/\/\/[^\n]*/g, '');
+const hideDeckBody = stripComments((js.match(/function hideDeck\(\)\s*\{[\s\S]*?\n  \}/) || [''])[0]);
+const showDeckBody = stripComments((js.match(/function showDeck\(\)\s*\{[\s\S]*?\n  \}/) || [''])[0]);
+check('close/reopen never translates the panel or the reopen chip',
+  hideDeckBody && showDeckBody && !/translate[XYZ]/.test(hideDeckBody) && !/translate[XYZ]/.test(showDeckBody));
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exitCode = 1;

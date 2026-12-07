@@ -678,6 +678,9 @@ const guiControls_default = {
   wholeWidth : false,
   wholeWidthBrushWidth : 100,
   brushIntensity : 0.01,
+  vaporIntensity : 50,     // Vapor Generator strength, 0-100 (as a percent)
+  tornadoFormation : true, // storm-driven tornado genesis (needs deep convection + wind shear + rotation)
+  tornadoSensitivity : 50,  // Formation Sensitivity, 0-100 (higher = forms more easily)
   windPushStrengthMph : 50,
   windPushDirection : 'right',
   windPushSetTemperature : false,
@@ -758,6 +761,16 @@ var guiControls;
 var windPushControlsVisibilityUpdater = function() {};
 var applySuperSharpDetail = function() {};
 
+// Vapor Generator production radius: the emitting disc around a placed vent's
+// tip, in simulation cells. Twelve CSS pixels measured on the current canvas
+// height — small on purpose; the factory chimney-scale source, not an area tool.
+const VAPOR_TIP_RADIUS_PX = 12;
+function vaporTipRadiusCells()
+{
+  const displayHeightPx = (typeof getCanvasDisplayHeight === 'function') ? getCanvasDisplayHeight() : window.innerHeight;
+  return Math.max(1, Math.round(VAPOR_TIP_RADIUS_PX * (sim_res_y || 300) / Math.max(displayHeightPx || 720, 1)));
+}
+
 // Same representative-intensity reach as the rod capture shader; the actual
 // strike-dependent radius can differ. Not a real-world safety boundary.
 function lightningRodPreviewRadius(isSuper)
@@ -771,7 +784,9 @@ function lightningRodPreviewRadius(isSuper)
 function setBrushCursor(program, cursorType, cursorX, cursorY)
 {
   cursorX = guiControls.wrapHorizontally ? mod(cursorX, 1.0) : clamp(cursorX, 0.0, 1.0);
-  const cursorRadius = cursorType >= 4.0 ? lightningRodPreviewRadius(cursorType >= 5.0) : guiControls.brushSize * 0.5;
+  const cursorRadius = cursorType >= 7.0 ? 8.0 : // tornado funnel cloud-base radius, in cells
+                       cursorType >= 6.0 ? vaporTipRadiusCells() :
+                       cursorType >= 4.0 ? lightningRodPreviewRadius(cursorType >= 5.0) : guiControls.brushSize * 0.5;
   gl.uniform4f(getUniformLoc(program, 'cursor'), cursorX, cursorY, cursorRadius, cursorType);
   gl.uniform1f(getUniformLoc(program, 'wholeWidthBrushWidth'), guiControls.wholeWidthBrushWidth * 0.01);
   gl.uniform1f(getUniformLoc(program, 'windPushWidth'), guiControls.wholeWidthBrushWidth * 0.01);
@@ -2766,12 +2781,32 @@ let weatherStations = []; // array holding all weather stations
 // normalized sim coordinates, where y is the height of the terrain surface it
 // stands on. Rods belong to the running simulation, so they are
 // cleared whenever a new simulation (or a save file) is loaded.
+// The shared mast list also carries the Vapor Generators (the Vapor Generator
+// tool): rods tagged isVapor render as vent stacks and emit water vapour
+// instead of collecting lightning, so the two tools share placement code but
+// stay separate in the UI.
 let lightningRods = [];
 let lightningRodsVersion = 0;
 let lightningRodCaptures = 0;
+let tornadoes = [];               // active tornadoes; uploadTornadoUniforms ships them to the GPU each frame.
+                                  // Each vortex's GPU locations are cached per-program inside the uploader (init scope).
+// Tornado bookkeeping — declared at file scope so setupDatGui (which runs
+// before the tool placement functions in loadData) can render the counter.
+const MAX_TORNADOES = 4;
+const TORNADO_SCAN_INTERVAL = 240;   // formation scan runs about every 4 s of iterations
+const TORNADO_SCAN_LOOKAHEAD = 42;   // cells above the ground searched for cloud
+const tornadoStatus = { placed : '0' };
+let tornadoIdCounter = 0;
+let lastTornadoScanIteration = -1e9;
+let tornadoScanWater = new Float32Array(0);
+let tornadoScanBase = new Float32Array(0);
+let tornadoScanCurl = new Float32Array(0);
+let tornadoScanWall = new Int8Array(0);
+var lastTornadoScanNote = '';
 var lastLightningGeneratorScanIteration = -1e9;
 const SUPER_LIGHTNING_ROD_REACH_MULT = 2.5;
 const lightningRodStatus = { placed : '0 (0 hits)' };
+const vaporGeneratorStatus = { placed : '0' };
 
 // Complex charge separation system (Physics folder). Created once inside
 // mainScript; null when the module or its shader could not be loaded, in
@@ -2793,7 +2828,14 @@ function updateChargeSeparationStatus()
 
 function updateLightningRodStatus()
 {
-  lightningRodStatus.placed = lightningRods.length + ' (' + lightningRodCaptures + ' hits)';
+  let masts = 0;
+  let vapor = 0;
+  for (const rod of lightningRods) {
+    if (rod.isVapor) vapor++;
+    else masts++;
+  }
+  lightningRodStatus.placed = masts + ' (' + lightningRodCaptures + ' hits)';
+  vaporGeneratorStatus.placed = String(vapor);
 }
 
 let simulationStartInProgress = false;
@@ -5601,6 +5643,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'dynamicWaterTemperature'), guiControls.dynamicWaterTemperature ? 1.0 : 0.0);
     gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'evapHeat'), guiControls.evapHeat);
     gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'waterWeight'), guiControls.waterWeight);
+    gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'vaporIntensity01'), clamp(guiControls.vaporIntensity, 0.0, 100.0) / 100.0);
+    gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'vaporTipRadiusCells'), vaporTipRadiusCells());
     gl.useProgram(velocityProgram);
     gl.uniform1f(gl.getUniformLocation(velocityProgram, 'dragMultiplier'), guiControls.dragMultiplier);
     gl.uniform1f(gl.getUniformLocation(velocityProgram, 'wind'), guiControls.wind);
@@ -5798,6 +5842,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         'Lightning Rod' : 'TOOL_LIGHTNING_ROD',
         'Super Lightning Rod' : 'TOOL_SUPER_LIGHTNING_ROD',
         'Lightning Generator' : 'TOOL_LIGHTNING_GENERATOR',
+        'Vapor Generator' : 'TOOL_VAPOR_GENERATOR',
+        'Tornado' : 'TOOL_TORNADO',
         'Artificial Lightning' : 'TOOL_ARTIFICIAL_LIGHTNING',
       })
       .name('Tool')
@@ -5816,12 +5862,64 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       lightningRodInput.title = 'Pick Lightning Rod or Super Lightning Rod and click ground; Shift-click or right-click either type to remove it. Super rods have greater reach; the preview is approximate and varies with strike intensity.';
     }
     UI_folder.add({ clearLightningRods : function() {
-                      lightningRods = [];
+                      let removed = 0;
+                      lightningRods = lightningRods.filter(rod => {
+                        if (rod.isVapor) return true;
+                        removed++;
+                        return false;
+                      });
                       lightningRodsVersion++;
                       lightningRodCaptures = 0;
                       updateLightningRodStatus();
                     } }, 'clearLightningRods')
       .name('Clear Lightning Rods');
+    // Vapor generators share the mast pipeline with the rods but are their own
+    // device: a vent stack that emits water vapour from its tip.
+    updateLightningRodStatus();
+    const vaporGeneratorController = UI_folder.add(vaporGeneratorStatus, 'placed')
+      .name('Vapor Generators')
+      .listen();
+    const vaporGeneratorInput = vaporGeneratorController.domElement.querySelector('input');
+    if (vaporGeneratorInput) {
+      vaporGeneratorInput.readOnly = true;
+      vaporGeneratorInput.title = 'Pick Vapor Generator and click ground; Shift-click or right-click to remove one. Emits water vapour from the tip; production radius is about 12 px.';
+    }
+    UI_folder.add(guiControls, 'vaporIntensity', 0, 100, 1)
+      .onChange(function() {
+        gl.useProgram(boundaryProgram);
+        gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'vaporIntensity01'), clamp(guiControls.vaporIntensity, 0.0, 100.0) / 100.0);
+      })
+      .name('Vapor Intensity (%)')
+      .listen();
+    UI_folder.add({ clearVaporGenerators : function() {
+                      lightningRods = lightningRods.filter(rod => !rod.isVapor);
+                      lightningRodsVersion++;
+                      updateLightningRodStatus();
+                    } }, 'clearVaporGenerators')
+      .name('Clear Vapor Generators');
+    // Tornadoes: vortices spun up by deep convection, boundary-layer wind shear
+    // and low-level rotation (see the formation scan), or poked in with the
+    // Tornado tool. The counter shows active funnels and the strongest EF rating.
+    updateTornadoStatus();
+    const tornadoController = UI_folder.add(tornadoStatus, 'placed')
+      .name('Tornadoes')
+      .listen();
+    const tornadoInput = tornadoController.domElement.querySelector('input');
+    if (tornadoInput) {
+      tornadoInput.readOnly = true;
+      tornadoInput.title = 'Tornadoes form on their own where deep convection meets strong wind shear and low-level rotation; pick Tornado and click the terrain to poke one in. Shift-click or right-click removes one. They rope out when cut off from the storm.';
+    }
+    UI_folder.add({ clearTornadoes : function() {
+                      tornadoes = [];
+                      updateTornadoStatus();
+                    } }, 'clearTornadoes')
+      .name('Clear Tornadoes');
+    UI_folder.add(guiControls, 'tornadoFormation')
+      .name('Tornado Formation (Wind + Shear)')
+      .listen();
+    UI_folder.add(guiControls, 'tornadoSensitivity', 0, 100, 1)
+      .name('Formation Sensitivity')
+      .listen();
     const artificialStatusController = UI_folder.add(artificialLightningStatus, 'status')
       .name('Artificial Lightning').listen();
     const artificialStatusInput = artificialStatusController.domElement.querySelector('input');
@@ -6964,6 +7062,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (gl.isContextLost())
       return;
 
+    // The vapor generator's production radius is ~12 CSS px on screen, so it
+    // tracks the canvas height, not the grid.
+    gl.useProgram(boundaryProgram);
+    gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'vaporTipRadiusCells'), vaporTipRadiusCells());
+
     createBloomFBOs();
     createHdrFBO();
     if (temporalHistoryTexture)
@@ -7172,7 +7275,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   canvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
   canvas.addEventListener('contextmenu', function(e) {
-    if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR')
+    if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR' || guiControls.tool == 'TOOL_TORNADO')
       e.preventDefault();
   });
   graphCanvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
@@ -7309,7 +7412,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
   }
 
-  function tryPlaceLightningRod(simXpos, simYpos, isSuper = false, isGenerator = false)
+  function tryPlaceLightningRod(simXpos, simYpos, isSuper = false, isGenerator = false, isVapor = false)
   {
     if (!Number.isFinite(simXpos) || !Number.isFinite(simYpos))
       return false;
@@ -7325,14 +7428,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     const rodX = mod((cellX + 0.5) / sim_res_x, 1.0);
     if (lightningRods.some(rod => (guiControls.wrapHorizontally ? Math.abs(mod(rod.x - rodX + 0.5, 1.0) - 0.5) : Math.abs(rod.x - rodX)) * sim_res_x < 2))
-      return false; // a rod already stands here
-    lightningRods.push({ x : rodX, y : (surfaceCell + 1) / sim_res_y, isSuper : isSuper, isGenerator : isGenerator });
+      return false; // a mast already stands here
+    lightningRods.push({ x : rodX, y : (surfaceCell + 1) / sim_res_y, isSuper : isSuper, isGenerator : isGenerator, isVapor : isVapor });
     lightningRodsVersion++;
     updateLightningRodStatus();
     return true;
   }
 
-  function tryRemoveNearestLightningRod(simXpos, simYpos)
+  // Remove the mast nearest the cursor. The rod tools pick ordinary/super/generator
+  // masts; the Vapor Generator tool picks only vapor generators.
+  function tryRemoveNearestLightningRod(simXpos, simYpos, vaporOnly = false)
   {
     if (!Number.isFinite(simXpos) || !Number.isFinite(simYpos) || lightningRods.length === 0)
       return false;
@@ -7343,6 +7448,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     let bestDx = Infinity;
     for (let i = 0; i < lightningRods.length; i++) {
       const rod = lightningRods[i];
+      if (vaporOnly ? !rod.isVapor : !!rod.isVapor)
+        continue;
       const dx = guiControls.wrapHorizontally ? Math.abs(mod(wrappedX - rod.x + 0.5, 1.0) - 0.5) : Math.abs(wrappedX - rod.x);
       if (dx > maxHorizDist)
         continue;
@@ -7361,19 +7468,255 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return true;
   }
 
+  const isVaporTool = () => guiControls.tool == 'TOOL_VAPOR_GENERATOR';
   function placeLightningRodAtClientPoint(clientX, clientY)
   {
     const rect = canvas.getBoundingClientRect();
     return tryPlaceLightningRod(screenToSimX(clientX - rect.left), screenToSimY(clientY - rect.top),
                                 guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD',
-                                guiControls.tool == 'TOOL_LIGHTNING_GENERATOR');
+                                guiControls.tool == 'TOOL_LIGHTNING_GENERATOR',
+                                isVaporTool());
   }
 
   function removeLightningRodAtClientPoint(clientX, clientY)
   {
     const rect = canvas.getBoundingClientRect();
-    return tryRemoveNearestLightningRod(screenToSimX(clientX - rect.left), screenToSimY(clientY - rect.top));
+    return tryRemoveNearestLightningRod(screenToSimX(clientX - rect.left), screenToSimY(clientY - rect.top),
+                                        isVaporTool());
   }
+
+  // ---- Tornadoes: storm-driven vortices with Rankine-vortex physics ----------
+  // A tornado here is a vertical column rooted at the terrain under its axis and
+  // capped at the cloud base of the storm feeding it. The circulation the sim
+  // imposes is a Rankine vortex (solid-body core, 1/r skirt) sustained by
+  // cyclostrophic balance — the radial pressure deficit integral of v²/r —
+  // expressed in this cross-section as boundary-layer inflow converging on the
+  // axis, a core updraft that grows with height (vortex stretching, the
+  // mechanism that actually tightens and intensifies a real tornado) and debris
+  // lofted off the ground. Tracked on the CPU (like lightning) so the intensity
+  // can respond to the parent storm: feed it cloud water and it spins up; cut it
+  // off and it spins down and rope outs.
+  function tornadoEfLabel(strength)
+  {
+    if (strength < 0.25) return 'EF0';
+    if (strength < 0.40) return 'EF1';
+    if (strength < 0.55) return 'EF2';
+    if (strength < 0.70) return 'EF3';
+    if (strength < 0.85) return 'EF4';
+    return 'EF5';
+  }
+
+  function updateTornadoStatus()
+  {
+    if (tornadoes.length === 0)
+      tornadoStatus.placed = lastTornadoScanNote || '0';
+    else {
+      const strongest = Math.max.apply(Math, tornadoes.map(t => t.strength));
+      tornadoStatus.placed = tornadoes.length + ' × ' + tornadoEfLabel(strongest);
+    }
+  }
+
+  // Root a funnel at the column under the click (tool path) or at the column a
+  // formation scan elected (genesis path). The column top starts as a default
+  // and is re-pinned to the actual cloud base at every formation scan.
+  function spawnTornado(xTexCoord, initialStrength)
+  {
+    const cellX = clamp(Math.floor(clamp(xTexCoord, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
+    const surfaceCell = findTerrainSurfaceCell(cellX);
+    if (surfaceCell < 0)
+      return null; // no ground to root the funnel
+    const maxColumnCells = sim_res_y - 2 - surfaceCell;
+    if (maxColumnCells < 8)
+      return null; // terrain too tall for a funnel
+    const columnCells = Math.min(28, maxColumnCells);
+    const tornado = {
+      id: ++tornadoIdCounter,
+      x: mod((cellX + 0.5) / sim_res_x, 1.0),
+      baseY: (surfaceCell + 1) / sim_res_y,
+      topY: (surfaceCell + 1 + columnCells) / sim_res_y,
+      strength: initialStrength,
+      age: 0,
+      fed: 0.35,
+    };
+    tornadoes.push(tornado);
+    updateTornadoStatus();
+    return tornado;
+  }
+
+  // Read the whole world once (cloud, wind, curl, terrain) and judge every
+  // column on the two ingredients of a tornadic supercell: boundary-layer wind
+  // shear and deep low-level rotation beneath deep convection. Returns the
+  // column descriptors, best first.
+  function tornadoColumnScan()
+  {
+    const w = sim_res_x, h = sim_res_y;
+    if (tornadoScanWater.length !== w * h * 4) tornadoScanWater = new Float32Array(w * h * 4);
+    if (tornadoScanBase.length !== w * h * 4) tornadoScanBase = new Float32Array(w * h * 4);
+    if (tornadoScanCurl.length !== w * h) tornadoScanCurl = new Float32Array(w * h);
+    if (tornadoScanWall.length !== w * h * 4) tornadoScanWall = new Int8Array(w * h * 4);
+    const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
+      gl.readBuffer(gl.COLOR_ATTACHMENT1); // water: cloud water in .g
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, tornadoScanWater);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0); // base: horizontal wind in .r
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, tornadoScanBase);
+      gl.readBuffer(gl.COLOR_ATTACHMENT2); // wall: DISTANCE == 0 -> solid
+      gl.readPixels(0, 0, w, h, gl.RGBA_INTEGER, gl.BYTE, tornadoScanWall);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, curlFrameBuff);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0); // curl: out-of-plane vorticity in .r
+      gl.readPixels(0, 0, w, h, gl.RED, gl.FLOAT, tornadoScanCurl);
+    } catch (error) {
+      console.warn('Tornado scan could not read the fields.', error);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+      return [];
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+    const columns = [];
+    for (let x = 0; x < w; x++) {
+      let surface = -1;
+      for (let y = h - 1; y >= 0; y--) { // sky down to the ground: first solid cell is the surface
+        if (tornadoScanWall[(y * w + x) * 4 + 1] === 0) { surface = y; break; }
+      }
+      if (surface < 0) continue;
+      // cloud base = lowest row above the surface holding real cloud water;
+      // a funnel needs deep convection to feed on
+      let cloudBase = -1, cloudMax = 0, cloudCells = 0;
+      const top = Math.min(h - 1, surface + TORNADO_SCAN_LOOKAHEAD);
+      for (let y = surface + 1; y <= top; y++) {
+        const cloud = tornadoScanWater[(y * w + x) * 4 + 1];
+        if (cloud > 0.30) { if (cloudBase < 0) cloudBase = y; cloudCells++; }
+        if (cloud > cloudMax) cloudMax = cloud;
+      }
+      if (cloudBase < 0 || cloudCells < 6 || cloudMax < 0.40) continue; // no deep convection
+      const surfaceWind = tornadoScanBase[((surface + 1) * w + x) * 4];
+      const shearTopWind = tornadoScanBase[((Math.min(surface + 8, h - 1)) * w + x) * 4];
+      const shear = Math.abs(shearTopWind - surfaceWind); // bulk shear over ~the lowest of the column
+      let rotation = 0, n = 0;
+      for (let y = surface + 1; y <= Math.min(surface + 10, h - 1); y++) {
+        rotation += Math.abs(tornadoScanCurl[y * w + x]);
+        n++;
+      }
+      rotation /= Math.max(n, 1);
+      const feed = clamp((cloudCells - 4) / 10, 0, 1) * clamp(cloudMax / 0.8, 0, 1);
+      columns.push({ x, surface, cloudBase, shear, rotation, feed, score: shear * rotation });
+    }
+    columns.sort((a, b) => b.score - a.score);
+    return columns;
+  }
+
+  function tornadoFormationScan(iterNum)
+  {
+    if (!guiControls.tornadoFormation) {
+      lastTornadoScanNote = '';
+      return;
+    }
+    const sensitivity = clamp(Number(guiControls.tornadoSensitivity) || 0, 0, 100) / 100;
+    // powerful rotation AND wind shear are both required; sensitivity shifts the
+    // bar from storm-chasing levels down to garden-variety supercells
+    const shearThreshold = 0.045 - 0.031 * sensitivity;
+    const rotationThreshold = 0.0016 - 0.0011 * sensitivity;
+    const columns = tornadoColumnScan();
+    // refresh the parent-storm feed for every already-active tornado from the same data
+    for (const t of tornadoes) {
+      const cellX = clamp(Math.floor(clamp(t.x, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
+      const col = columns.find(c => Math.abs(c.x - cellX) <= 2);
+      if (col) {
+        t.fed = col.feed;
+        // re-pin the funnel to the actual cloud base
+        t.topY = (col.cloudBase + 0.5) / sim_res_y;
+      } else {
+        t.fed = 0; // storm gone: spin it down
+      }
+    }
+    if (columns.length === 0) {
+      lastTornadoScanNote = 'Watching: no deep convection';
+      updateTornadoStatus();
+      return;
+    }
+    if (tornadoes.length >= MAX_TORNADOES) return;
+    const best = columns[0];
+    if (best.shear < shearThreshold || best.rotation < rotationThreshold) {
+      lastTornadoScanNote = 'Watching: rotation ' + best.rotation.toFixed(4) + ', shear ' + best.shear.toFixed(3);
+      updateTornadoStatus();
+      return;
+    }
+    const xTexCoord = mod((best.x + 0.5) / sim_res_x, 1.0);
+    if (tornadoes.some(t => Math.abs(mod(t.x - xTexCoord + 0.5, 1.0) - 0.5) * sim_res_x < 8))
+      return; // another funnel already owns this column
+    const tornado = spawnTornado(xTexCoord, 0.18);
+    if (tornado) {
+      tornado.fed = best.feed;
+      tornado.topY = (best.cloudBase + 0.5) / sim_res_y;
+      lastTornadoScanNote = 'Tornado genesis at x = ' + Math.round(xTexCoord * sim_res_x);
+      console.log('Tornado genesis: shear', best.shear.toFixed(4), 'rotation', best.rotation.toFixed(5), 'column', best.x);
+      updateTornadoStatus();
+    }
+  }
+
+  // Per-iteration lifecycle: stretched by the parent storm, span down when cut off.
+  function updateTornadoes(iterNum)
+  {
+    if (tornadoes.length === 0)
+      return;
+    for (const t of tornadoes) {
+      t.age++;
+      const target = t.fed > 0.30 ? Math.min(1.0, 0.30 + 0.75 * t.fed) : 0.0;
+      // angular-momentum stretching: spin-up is faster than spin-down, like the
+      // real thing — a funnel can go from dust swirl to violent in minutes but
+      // takes longer to rope out completely
+      const rate = target > t.strength ? 0.016 : 0.009;
+      t.strength += (target - t.strength) * rate;
+    }
+    tornadoes = tornadoes.filter(t => t.strength >= 0.02 || t.age < 60);
+    updateTornadoStatus();
+  }
+
+  function placeTornadoAtClientPoint(clientX, clientY)
+  {
+    const rect = canvas.getBoundingClientRect();
+    const x = screenToSimX(clientX - rect.left);
+    const y = screenToSimY(clientY - rect.top);
+    if (!Number.isFinite(x) || !Number.isFinite(y))
+      return false;
+    const cellX = clamp(Math.floor(clamp(x, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
+    const surfaceCell = findTerrainSurfaceCell(cellX);
+    if (surfaceCell < 0)
+      return false; // no ground to root the funnel
+    const cellY = clamp(Math.floor(clamp(y, 0, 0.999999) * sim_res_y), 0, sim_res_y - 1);
+    const maxAirCells = Math.max(3, Math.round(sim_res_y * 0.05)); // refuse clicks in the high sky
+    if (cellY > surfaceCell + maxAirCells)
+      return false;
+    if (tornadoes.length >= MAX_TORNADOES)
+      return false;
+    if (tornadoes.some(t => Math.abs(mod(t.x - mod((cellX + 0.5) / sim_res_x, 1.0) + 0.5, 1.0) - 0.5) * sim_res_x < 4))
+      return false;
+    const tornado = spawnTornado(x, 0.35);
+    return tornado != null;
+  }
+
+  function removeTornadoAtClientPoint(clientX, clientY)
+  {
+    const rect = canvas.getBoundingClientRect();
+    const simXpos = screenToSimX(clientX - rect.left);
+    if (!Number.isFinite(simXpos) || tornadoes.length === 0)
+      return false;
+    const wrappedX = guiControls.wrapHorizontally ? mod(simXpos, 1.0) : clamp(simXpos, 0.0, 1.0);
+    const maxHorizDist = Math.max(14.0 / sim_res_x, 0.02);
+    let bestIdx = -1, bestDx = Infinity;
+    for (let i = 0; i < tornadoes.length; i++) {
+      const t = tornadoes[i];
+      const dx = guiControls.wrapHorizontally ? Math.abs(mod(wrappedX - t.x + 0.5, 1.0) - 0.5) : Math.abs(wrappedX - t.x);
+      if (dx <= maxHorizDist && dx < bestDx) { bestDx = dx; bestIdx = i; }
+    }
+    if (bestIdx < 0)
+      return false;
+    tornadoes.splice(bestIdx, 1);
+    updateTornadoStatus();
+    return true;
+  }
+
+  const isTornadoTool = () => guiControls.tool == 'TOOL_TORNADO';
 
   // A bounded queue survives pause and full slot arrays; a click inserts one
   // ordinary CG event on the next available simulation iteration.
@@ -7423,14 +7766,22 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           weatherStations.push(new Weatherstation(simXpos, simYpos)); // add weather station
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING') {
         queueArtificialLightningAtClientPoint(e.clientX, e.clientY);
-      } else if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR') {
+      } else if (guiControls.tool == 'TOOL_TORNADO') {
+        // Shift+click removes the nearest funnel; normal left-click roots one on the terrain
+        if (e.shiftKey)
+          removeTornadoAtClientPoint(e.clientX, e.clientY);
+        else
+          placeTornadoAtClientPoint(e.clientX, e.clientY);
+      } else if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR') {
         // Shift+click removes the nearest rod; normal left-click plants a mast on the terrain
         if (e.shiftKey)
           removeLightningRodAtClientPoint(e.clientX, e.clientY);
         else
           placeLightningRodAtClientPoint(e.clientX, e.clientY);
       }
-    } else if (e.button == 2 && !SETUP_MODE && (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR')) {
+    } else if (e.button == 2 && !SETUP_MODE && guiControls.tool == 'TOOL_TORNADO') {
+      removeTornadoAtClientPoint(e.clientX, e.clientY);
+    } else if (e.button == 2 && !SETUP_MODE && (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR')) {
       removeLightningRodAtClientPoint(e.clientX, e.clientY);
     } else if (e.button == 1) {
       // middle mouse button
@@ -7468,7 +7819,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       if (SETUP_MODE) {
         startSimulation();
-      } else if ((guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR') && event.changedTouches.length) {
+      } else if (guiControls.tool == 'TOOL_TORNADO' && event.changedTouches.length) {
+        placeTornadoAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
+      } else if ((guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR') && event.changedTouches.length) {
         placeLightningRodAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING' && event.changedTouches.length) {
         queueArtificialLightningAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
@@ -9330,6 +9683,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, sim_res_x, 1, 0, gl.RGBA, gl.FLOAT, rodTextureData);
 
+  // Tornado slots: one RGBA texel per active vortex. RGBA = (x, base y,
+  // strength, cloud-base y) — strength is 0..1 (EF0..EF5). Uploaded every
+  // frame (they evolve continuously, unlike the event-driven rod uploads).
+  const tornadoDataTexture = gl.createTexture();
+  const tornadoDataBuffer = new Float32Array(MAX_TORNADOES * 4);
+  const tornadoUniformLocations = new Map();
+  gl.activeTexture(gl.TEXTURE11);
+  gl.bindTexture(gl.TEXTURE_2D, tornadoDataTexture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, MAX_TORNADOES, 1, 0, gl.RGBA, gl.FLOAT, tornadoDataBuffer);
+
   function uploadLightningRodUniforms(program)
   {
     if (rodTextureVersion !== lightningRodsVersion) {
@@ -9338,7 +9705,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       for (let i = 0; i < sorted.length; i++) {
         rodTextureData[i * 4] = sorted[i].x;
         rodTextureData[i * 4 + 1] = sorted[i].y;
-        rodTextureData[i * 4 + 2] = sorted[i].isGenerator ? 2.0 : (sorted[i].isSuper ? 1.0 : 0.0);
+        rodTextureData[i * 4 + 2] = sorted[i].isVapor ? 3.0 : (sorted[i].isGenerator ? 2.0 : (sorted[i].isSuper ? 1.0 : 0.0)); // device type
         rodTextureData[i * 4 + 3] = sorted[i].order;
       }
       gl.activeTexture(gl.TEXTURE10);
@@ -9363,6 +9730,36 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (locations.thickness != null) gl.uniform1f(locations.thickness, rodThickness);
     if (locations.height != null) gl.uniform1f(locations.height, rodHeight);
     rodUploadedVersion.set(program, lightningRodsVersion);
+  }
+
+  // Ship the tornado slot array to the program that needs it. The texture is
+  // tiny (4 x RGBA32F) so this re-uploads every call; the samplers are bound
+  // once at init (boundaryProgram -> unit 11, realisticDisplayProgram -> 14).
+  function uploadTornadoUniforms(program, unit)
+  {
+    tornadoDataBuffer.fill(0);
+    const n = Math.min(tornadoes.length, MAX_TORNADOES);
+    for (let i = 0; i < n; i++) {
+      const t = tornadoes[i];
+      tornadoDataBuffer[i * 4] = t.x;
+      tornadoDataBuffer[i * 4 + 1] = t.baseY;
+      tornadoDataBuffer[i * 4 + 2] = clamp(t.strength, 0.0, 1.0);
+      tornadoDataBuffer[i * 4 + 3] = t.topY;
+    }
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tornadoDataTexture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAX_TORNADOES, 1, gl.RGBA, gl.FLOAT, tornadoDataBuffer);
+    let locations = tornadoUniformLocations.get(program);
+    if (!locations) {
+      locations = {
+        data : gl.getUniformLocation(program, 'tornadoDataTex'),
+        count : gl.getUniformLocation(program, 'tornadoCount'),
+      };
+      tornadoUniformLocations.set(program, locations);
+    }
+    gl.useProgram(program);
+    if (locations.data != null) gl.uniform1i(locations.data, unit);
+    if (locations.count != null) gl.uniform1i(locations.count, n);
   }
 
   uploadLightningRodUniforms(lightningLocationProgram);
@@ -9816,7 +10213,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             gl.bindTexture(gl.TEXTURE_2D, precipitationFeedbackTexture);
             gl.activeTexture(gl.TEXTURE6);
             gl.bindTexture(gl.TEXTURE_2D, precipitationDepositionTexture);
-
+            gl.activeTexture(gl.TEXTURE10); // rod slot array (vapor generators emit; sampler set by uploadLightningRodUniforms)
+            gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
+            uploadLightningRodUniforms(boundaryProgram); // vapor generators emit at the tip (cheap no-op unless the mast list changed)
+            uploadTornadoUniforms(boundaryProgram, 11); // tornadoes: inflow, updraft, cyclostrophic suction, debris
 
             gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
             gl.drawBuffers([ gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2 ]);
@@ -10238,6 +10638,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           tryLightningGeneratorStrike();
         }
 
+        // Tornado lifecycle: spin fed vortices up, spun-down ones rope out, and
+        // every few hundred iterations scan the whole column to see whether deep
+        // convection + wind shear + low-level rotation demand a new one.
+        updateTornadoes(iterNum);
+        if (iterNum > lastTornadoScanIteration + TORNADO_SCAN_INTERVAL && iterNum % TORNADO_SCAN_INTERVAL === 0) {
+          lastTornadoScanIteration = iterNum;
+          tornadoFormationScan(iterNum);
+        }
+
       } // end of simulation part
 
       if (guiControls.showGraph) {
@@ -10255,6 +10664,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       cursorType = 3.0; // configurable wind push area
     } else if (!SETUP_MODE && guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD') {
       cursorType = 5.0;
+    } else if (!SETUP_MODE && guiControls.tool == 'TOOL_VAPOR_GENERATOR') {
+      cursorType = 6.0; // vent stack & ~12 px vapor production circle preview
+    } else if (!SETUP_MODE && guiControls.tool == 'TOOL_TORNADO') {
+      cursorType = 7.0; // funnel outline: debris tip at the base flaring to cloud base
     } else if (!SETUP_MODE && (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR')) {
       cursorType = 4.0; // lightning rod mast & protection reach preview
     } else if (guiControls.wholeWidth) {
@@ -10590,6 +11003,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       uploadLightningRodUniforms(realisticDisplayProgram);
       gl.activeTexture(gl.TEXTURE10);
       gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
+      uploadTornadoUniforms(realisticDisplayProgram, 14); // funnels: tapered condensation tube + wall cloud
       gl.activeTexture(gl.TEXTURE11);
       gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
       gl.activeTexture(gl.TEXTURE12);

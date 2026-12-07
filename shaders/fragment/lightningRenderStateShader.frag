@@ -81,7 +81,7 @@ float findCapturedRodTipY(float strikeX)
   if (index < rodCount) {
     vec4 rod = rodDataAt(index);
     if (abs(strikeX - rod.x) < 1e-5)
-      return rod.y + rodHeight * ((rod.z > 0.5 && rod.z < 1.5) ? 1.8 : 1.0) / max(resolution.y, 1.0);
+      return rod.y + rodHeight * ((rod.z > 0.5 && rod.z < 1.5) ? 1.8 : 1.0) / max(resolution.y, 1.0); // super rods stand taller; vapor vents are ordinary height
   }
   return -1.0;
 }
