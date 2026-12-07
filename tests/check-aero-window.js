@@ -50,5 +50,11 @@ const hideDeckBody = stripComments((js.match(/function hideDeck\(\)\s*\{[\s\S]*?
 const showDeckBody = stripComments((js.match(/function showDeck\(\)\s*\{[\s\S]*?\n  \}/) || [''])[0]);
 check('close/reopen never translates the panel or the reopen chip',
   hideDeckBody && showDeckBody && !/translate[XYZ]/.test(hideDeckBody) && !/translate[XYZ]/.test(showDeckBody));
+// Same rule for the menu chrome: entrance flourishes are decorative fades; no
+// element of the interactive UI ever slides into place (it can stick off-slot).
+const panelEntranceBody = stripComments((js.match(/function panelEntrance\(element\)\s*\{[\s\S]*?\n  \}/) || [''])[0]);
+const staggerChildrenBody = stripComments((js.match(/function staggerChildren\(panel\)\s*\{[\s\S]*?\n  \}/) || [''])[0]);
+check('menu entrance flourish never translates the panel or its rows',
+  panelEntranceBody && staggerChildrenBody && !/translate[XYZ]/.test(panelEntranceBody) && !/translate[XYZ]/.test(staggerChildrenBody));
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exitCode = 1;

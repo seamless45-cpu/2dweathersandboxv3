@@ -1533,10 +1533,12 @@ void main()
       float corona = exp(-tipDistance / max(rodThickness * 1.05, 1.3));
       if (isVaporRod) {
         // faint steam shimmer at the mouth; the real vapour is the cloud field itself.
-        // Eased to zero well inside the clip radius so the glow never shows a hard rim.
+        // Eased to zero well inside the clip radius so the glow never shows a hard rim,
+        // and attenuated outside daylight so the vent is not self-lit in the dark.
         float steam = 0.42 + 0.26 * sin(iterNum * 2.1 + rod.x * 35.0 + sin(iterNum * 0.7 + rod.x * 90.0));
         float steamFade = 1.0 - smoothstep(rodCoronaReach * 0.35, rodCoronaReach * 0.95, tipDistance);
-        rodGlow += vec3(0.66, 0.72, 0.78) * corona * clamp(steam, 0.06, 1.0) * 0.55 * steamFade;
+        float steamLight = clamp(lightIntensity * 2.0 + shadowLight, 0.15, 1.0);
+        rodGlow += vec3(0.66, 0.72, 0.78) * corona * clamp(steam, 0.06, 1.0) * 0.55 * steamFade * steamLight;
       } else {
         vec3 coronaCol = isGeneratorRod ? vec3(1.00, 0.62, 0.22) : vec3(0.38, 0.50, 0.96);
         rodGlow += coronaCol * corona * (0.28 + 0.60 * ambientIon + strikeGlow * 55.0);
@@ -1560,6 +1562,7 @@ void main()
   // striations phase-shifted by height advect downward to sell the rotation;
   // the base is stained brown by wrapped debris. Drawn translucent with the
   // premultiplied compositor further down, over the scene behind it.
+  float funnelCoverage = 0.0;     // how much of this pixel the funnel system covers (ambient floor below)
   for (int i = 0; i < tornadoCount; i++) {
     vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
     float strength = tornado.z;
@@ -1583,6 +1586,7 @@ void main()
       float scud = (1.0 - scudT) * smoothstep(1.0, 0.25, abs(dxCells) / wallCloudWidth) * scudNoise;
       color = mix(color, vec3(0.34, 0.34, 0.36), scud * 0.55);
       opacity = max(opacity, scud * 0.55);
+      funnelCoverage += scud * 0.55;
       continue;
     }
     if (dyCells < -0.5 || dyCells > columnCells + 1.75)
@@ -1599,6 +1603,7 @@ void main()
       vec3 debrisCol = vec3(0.52, 0.46, 0.37);          // sunlit dust, browner than the tube
       color = mix(color, debrisCol, debrisAlpha);
       opacity = mix(opacity, 1.0, debrisAlpha);
+      funnelCoverage += debrisAlpha;
     }
     if (ax > halfWidth)
       continue;
@@ -1614,8 +1619,13 @@ void main()
     float funnelAlpha = falloff * tipFade * mix(0.36, 0.70, strength);
     color = mix(color, funnelCol, funnelAlpha);   // finalLight applies below, like clouds
     opacity = mix(opacity, 1.0, funnelAlpha);
+    funnelCoverage += funnelAlpha;
   }
 
+
+  // A funnel is lit by the whole sky dome, not just the sun: without a floor
+  // it multiply-stacks to black on moonless nights and reads as a hole in the scene.
+  onLight += vec3(0.085, 0.095, 0.115) * clamp(funnelCoverage, 0.0, 1.0);
 
   float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.); // how red the sunlight is
 
