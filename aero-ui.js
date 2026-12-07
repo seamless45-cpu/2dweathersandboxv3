@@ -43,8 +43,9 @@
     try { element.animate(keyframes, options); } catch (_) { /* Optional visual enhancement. */ }
   }
   function panelEntrance(element) {
-    animate(element, [{ opacity: 0, transform: 'translateY(10px) scale(.985)' },
-      { opacity: 1, transform: 'translateY(0) scale(1)' }], { duration: 280, easing: 'cubic-bezier(.2, .9, .3, 1)' });
+    // Fade only: the panel holds its exact slot instead of settling in from below it.
+    animate(element, [{ opacity: 0 },
+      { opacity: 1 }], { duration: 220, easing: 'ease-out' });
   }
   function controlFeedback(element) {
     animate(element, [{ filter: 'brightness(1)' }, { filter: 'brightness(1.18)', offset: 0.4 },
@@ -95,9 +96,10 @@
     if (!panel) return;
     const children = [...(panel.children || [])].slice(0, 12);
     children.forEach((child, i) => {
-      animate(child, [{ opacity: 0, transform: 'translateY(10px)' },
-        { opacity: 1, transform: 'translateY(0)' }],
-        { duration: 320, delay: 45 + i * 45, easing: 'cubic-bezier(.2, .9, .3, 1)' });
+      // Fade only: rows hold their slots instead of sliding up into place.
+      animate(child, [{ opacity: 0 },
+        { opacity: 1 }],
+        { duration: 240, delay: 40 + i * 40, easing: 'ease-out' });
     });
   }
   function startMotion() {
