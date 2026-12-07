@@ -189,10 +189,19 @@ void main()
       if (wallXmY0[TYPE] == WALLTYPE_WATER || wallXmY0[TYPE] == WALLTYPE_SUPER_LAKE) { // if left is water, build a dyke
         wall[TYPE] = WALLTYPE_LAND;
         wall[DISTANCE] = 0;
+        wall[VEGETATION] = 0;       // minted shoreline dykes are bare land: fire cannot start on them
+        water[SOIL_MOISTURE] = 0.0;
+        water[SNOW] = 0.0;
       }
 
-      if (wallXpY0[DISTANCE] == 0)            // left and right is wall, make this wall to fill narrow gaps
+      if (wallXpY0[DISTANCE] == 0) {          // left and right is wall, make this wall to fill narrow gaps
         wall[DISTANCE] = 0;
+        wall[VEGETATION] = 0;       // gap-filled cells carry no fuel either
+        water[SOIL_MOISTURE] = 0.0;
+        water[SNOW] = 0.0;
+        if (wall[TYPE] == WALLTYPE_FIRE)
+          wall[TYPE] = WALLTYPE_LAND; // a 1-cell gap is never alight
+      }
     } else if (wallXpY0[DISTANCE] == 0) {     // right is wall
       nextToWall = true;
       wall[DISTANCE] = 1;                     // dist to nearest wall = 1
@@ -200,6 +209,9 @@ void main()
       if (wallXpY0[TYPE] == WALLTYPE_WATER || wallXpY0[TYPE] == WALLTYPE_SUPER_LAKE) { // if right is water, build a dyke
         wall[TYPE] = WALLTYPE_LAND;
         wall[DISTANCE] = 0;
+        wall[VEGETATION] = 0;       // minted shoreline dykes are bare land: fire cannot start on them
+        water[SOIL_MOISTURE] = 0.0;
+        water[SNOW] = 0.0;
       }
     }
     if (wallX0Yp[DISTANCE] == 0) {                                                  // above is wall
@@ -207,6 +219,9 @@ void main()
       if (texCoord.y < 0.99 && (!allowCaves || wallX0Yp[TYPE] == WALLTYPE_WATER || wallX0Yp[TYPE] == WALLTYPE_SUPER_LAKE)) { // Fill in land below
         wall[TYPE] = WALLTYPE_LAND;
         wall[DISTANCE] = 0;                                                         //  set this to wall
+        wall[VEGETATION] = 0;     // cells filled in below an overhang carry no fuel
+        water[SOIL_MOISTURE] = 0.0;
+        water[SNOW] = 0.0;
       } else {
         wall[DISTANCE] = 1;
       }
@@ -532,6 +547,11 @@ void main()
     if (wall[VERT_DISTANCE] < 0) {                                         // below surface
       water.ba = texture(waterTex, texCoordX0Yp).ba;                       // soil moisture and snow is copied from above
       wall[VEGETATION] = wallX0Yp[VEGETATION];                             // vegetation is copied from above
+      if (wallX0Yp[DISTANCE] == 0 && (wallX0Yp[TYPE] == WALLTYPE_WATER || wallX0Yp[TYPE] == WALLTYPE_SUPER_LAKE)) {
+        wall[VEGETATION] = 0;                                              // the lake floor carries no fuel: nothing under water can catch fire
+        if (wall[TYPE] == WALLTYPE_FIRE)
+          wall[TYPE] = WALLTYPE_LAND;                                      // bed under a lake is never on fire (old saves, painted-over burns)
+      }
 
       if (wallX0Yp[DISTANCE] == 0) {                                       // if above is wall
         if (wallX0Yp[TYPE] != WALLTYPE_WATER && wallX0Yp[TYPE] != WALLTYPE_SUPER_LAKE) { // above is not water
@@ -622,6 +642,7 @@ void main()
           int subInterval = int(iterNum) / 100;
 
           if (subInterval % (int(water[SOIL_MOISTURE] * 0.1 + water[SNOW] * 0.5) + 10) == 0 && wall[VEGETATION] >= minimalFireVegetation &&
+              wallX0Yp[TYPE] != WALLTYPE_WATER && wallX0Yp[TYPE] != WALLTYPE_SUPER_LAKE &&   // land buried under a water wall is never ignited
               (wallXmY0[TYPE] == WALLTYPE_FIRE || wallXpY0[TYPE] == WALLTYPE_FIRE || texture(waterTex, texCoordX0Yp)[SMOKE] > 4.5)) { // if left or right is on fire or fire is blowing over
             wall[TYPE] = WALLTYPE_FIRE;                                                                                               // spread fire
           }

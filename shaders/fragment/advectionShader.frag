@@ -381,11 +381,15 @@ void main()
           setWall = true;
           break;
         case 13:                                                                                                     // set fire
-          if (wall[DISTANCE] == 0 && wall[TYPE] == WALLTYPE_LAND && texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
+        {
+          ivec4 wallAboveFire = texture(wallTex, texCoordX0Yp);                                                          // no fire over a water wall either
+          if (wall[DISTANCE] == 0 && wall[TYPE] == WALLTYPE_LAND && wallAboveFire[DISTANCE] != 0 &&
+              wallAboveFire[TYPE] != WALLTYPE_WATER && wallAboveFire[TYPE] != WALLTYPE_SUPER_LAKE) { // if land wall, nothing above, and nothing water above
             wall[TYPE] = WALLTYPE_FIRE;
             setWall = true;
           }
           break;
+        }
         case 14:                                               // set urban
           if (wall[DISTANCE] == 0 && (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_RUNWAY || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
               texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
@@ -521,7 +525,9 @@ void main()
 
       if (distFromPlane < 1.5) {
         if (wall[DISTANCE] == 0) {
-          if (wall[TYPE] == WALLTYPE_LAND && wall[VERT_DISTANCE] == 0) // if land surface, set ground on fire
+          if (wall[TYPE] == WALLTYPE_LAND && wall[VERT_DISTANCE] == 0 &&
+              texture(wallTex, texCoordX0Yp)[DISTANCE] != 0 &&
+              texture(wallTex, texCoordX0Yp)[TYPE] != WALLTYPE_WATER && texture(wallTex, texCoordX0Yp)[TYPE] != WALLTYPE_SUPER_LAKE) // if land surface, set ground on fire
             wall[TYPE] = WALLTYPE_FIRE;                                // start fire when plane hits the ground
         } else {                                                       // air, create FIRE BALL!
           base[PRESSURE] += 0.05;                                      // pressure wave

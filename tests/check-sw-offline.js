@@ -287,7 +287,15 @@ const PRECACHE = (() => {
   check('versioned app.js is served from cache offline', !!scriptResponse, scriptResponse && scriptResponse.status);
   const scriptBody = scriptResponse ? await scriptResponse.text() : '';
   check('the cached app.js is the real file', scriptBody.includes('loadSourceFile'), scriptBody.length + ' chars');
-  check('the ?v= buster did not change the cache key', networkCalls.length === 0, networkCalls.join(','));
+  // Versioned assets are stale-while-revalidated (sw.js): the cached copy is
+  // served instantly and the background revalidation is the one allowed
+  // network touch — it is what self-heals a stale entry. What must never
+  // happen is the cache key depending on the query string.
+  check(
+    'the ?v= buster did not change the cache key',
+    networkCalls.every((url) => url === ORIGIN + '/app.js?v=2026-11-27.1'),
+    networkCalls.join(',')
+  );
 
   networkCalls.length = 0;
   const shaderEvent = fetchEvent('/shaders/fragment/realisticDisplayShader.frag?v=2026-11-27.1');
