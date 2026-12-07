@@ -33,8 +33,10 @@ check('terrain coverage is tracked: solid branches set 1.0, foreground alpha fea
   (display.match(/^\s*terrainOcclusion = 0\.0;$/gm) || []).length === 1 &&
   /float terrainOcclusion = 0\.0;/.test(display));
 check('the rod corona and strike surge flow through a separate accumulator that is never attenuated',
-  (display.match(/rodGlow \+= /g) || []).length === 2 &&
-  /vec3 rodGlow = vec3\(0\.0\);/.test(display));
+  /vec3 rodGlow = vec3\(0\.0\);/.test(display) &&
+  (display.match(/rodGlow \+= /g) || []).length >= 2 &&
+  !/rodGlow[^\n]*\(1\.0 - terrainOcclusion\)/.test(display) &&
+  /emittedLight \* \(1\.0 - terrainOcclusion\) \+ rodGlow/.test(display));
 check('wall and below-simulation pixels never call the air path, so they accumulate no flash to begin with',
   (display.match(/computeAirColor\(bndFragCoord\)/g) || []).length === 2 &&
   (display.match(/getAirColor\(fragCoord \+ vec2\(0\., 0\.5\)\)/g) || []).length === 1);

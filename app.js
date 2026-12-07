@@ -2801,6 +2801,11 @@ let tornadoScanWater = new Float32Array(0);
 let tornadoScanBase = new Float32Array(0);
 let tornadoScanCurl = new Float32Array(0);
 let tornadoScanWall = new Int8Array(0);
+// Tornadoes ride the steering wind like real funnels: a 1-column readback of
+// the horizontal wind just below the parent cloud base refreshes every few
+// iterations, and the funnel drifts with it until the next sample.
+const TORNADO_WIND_INTERVAL = 12;   // iterations between steering-wind readbacks (~3.5 simulation-seconds)
+const tornadoWindValues = new Float32Array(4);
 var lastTornadoScanNote = '';
 var lastLightningGeneratorScanIteration = -1e9;
 const SUPER_LIGHTNING_ROD_REACH_MULT = 2.5;
@@ -7533,6 +7538,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       strength: initialStrength,
       age: 0,
       fed: 0.35,
+      wind: 0.0,
+      windIter: -1000,
     };
     tornadoes.push(tornado);
     updateTornadoStatus();
@@ -7648,7 +7655,28 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
   }
 
-  // Per-iteration lifecycle: stretched by the parent storm, span down when cut off.
+  // Read the horizontal wind in the cell just under the parent cloud base —
+  // the level a real funnel is steered by — in cells per iteration. The grid
+  // stores raw velocity in cells per iteration, so this can drift the funnel
+  // with no unit conversion beyond texture coordinates.
+  function readTornadoSteeringWind(cellX, cellY)
+  {
+    const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0); // base texture: horizontal wind in .r
+      gl.readPixels(cellX, cellY, 1, 1, gl.RGBA, gl.FLOAT, tornadoWindValues);
+      return tornadoWindValues[0];
+    } catch (error) {
+      console.warn('Tornado steering wind could not be read.', error);
+      return null;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+    }
+  }
+
+  // Per-iteration lifecycle: stretched by the parent storm, roped out when cut
+  // off, and translated horizontally by the steering-level wind.
   function updateTornadoes(iterNum)
   {
     if (tornadoes.length === 0)
@@ -7661,6 +7689,31 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // takes longer to rope out completely
       const rate = target > t.strength ? 0.016 : 0.009;
       t.strength += (target - t.strength) * rate;
+
+      // refresh the steering wind and re-root the column if the terrain under
+      // the funnel has changed (it may drift across hills and valleys)
+      if (t.windIter === undefined || iterNum - t.windIter >= TORNADO_WIND_INTERVAL) {
+        const steerRow = clamp(Math.floor(t.topY * sim_res_y) - 1, 1, sim_res_y - 1);
+        const cellX = clamp(Math.floor(mod(t.x, 1.0) * sim_res_x), 0, sim_res_x - 1);
+        const wind = readTornadoSteeringWind(cellX, steerRow);
+        if (wind !== null && Number.isFinite(wind))
+          t.wind = clamp(wind, -2.0, 2.0);
+        const preSurfaceFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        const surfaceCell = findTerrainSurfaceCell(cellX);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, preSurfaceFramebuffer);
+        if (surfaceCell >= 0) {
+          const newBaseY = (surfaceCell + 1) / sim_res_y;
+          const delta = newBaseY - t.baseY;
+          if (delta !== 0) {
+            t.baseY = newBaseY;
+            t.topY = clamp(t.topY + delta, t.baseY + 6 / sim_res_y, 0.98);
+          }
+        }
+        t.windIter = iterNum;
+      }
+      // drift with the steering wind: wrap at the world edges like the rest of the sim
+      const step = (Number.isFinite(t.wind) ? t.wind : 0.0) / sim_res_x;
+      t.x = guiControls.wrapHorizontally ? mod(t.x + step, 1.0) : clamp(t.x + step, 0.0, 0.999999);
     }
     tornadoes = tornadoes.filter(t => t.strength >= 0.02 || t.age < 60);
     updateTornadoStatus();
@@ -8098,8 +8151,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.8'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.8')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.9'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.9')
   ]);
 
   const [
@@ -8182,7 +8235,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.8').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.9').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9238,7 +9291,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.8');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.9');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12064,7 +12117,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.8');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.9');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
