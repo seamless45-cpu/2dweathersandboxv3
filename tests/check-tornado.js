@@ -1,14 +1,16 @@
 // Tornado feature consistency harness.
 //
 // Tornadoes share the rod-pipeline infrastructure on the GPU (a slot texture,
-// uploaded uniforms, a display block) but their physics lives in two places:
-// boundaryShader.frag (Rankine-vortex circulation: boundary-layer inflow,
-// cyclostrophic suction, a stretched core updraft, debris at the tip) and
-// realisticDisplayShader.frag (the tapered condensation tube, wall cloud and
-// debris staining). The genesis path is a CPU scan over the whole world each
-// interval: deep convection + boundary-layer wind shear + low-level rotation,
-// all three required. This suite pins both sides of that contract so a future
-// refactor can't silently turn the tornado into an ordinary brush.
+// uploaded uniforms) but their physics lives in the boundary shader
+// (Rankine-vortex circulation: boundary-layer inflow, a stretched core
+// updraft, cyclostrophic suction, a screen-plane swirl at the base, bigger
+// debris at the tip, and pressure-deficit condensation of the local water
+// vapor — the funnel IS the condensed humidity, rendered by the ordinary
+// cloud path, there is no painted tube). The genesis path is a CPU scan over
+// the whole world each interval: deep convection + boundary-layer wind shear
+// + low-level rotation, all three required, on a fixed bar (no sensitivity
+// knob). This suite pins both sides of that contract so a future refactor
+// can't silently turn the tornado into an ordinary brush.
 //
 // Usage: node tests/check-tornado.js
 
@@ -54,15 +56,16 @@ check('the genesis scan reads cloud depth, wind shear, low-level rotation and te
   /curlFrameBuff[\s\S]{0,120}?gl\.RED, gl\.FLOAT/.test(appSource) &&
   /COLOR_ATTACHMENT2/.test(appSource));
 check('formation is gated on BOTH shear and rotation — one ingredient is never enough',
-  /const shearThreshold = 0\.045 - 0\.031 \* sensitivity;/.test(appSource) &&
-  /const rotationThreshold = 0\.0016 - 0\.0011 \* sensitivity;/.test(appSource) &&
+  /const shearThreshold = 0\.045 - 0\.031 \* 0\.5;/.test(appSource) &&
+  /const rotationThreshold = 0\.0016 - 0\.0011 \* 0\.5;/.test(appSource) &&
   /best\.shear < shearThreshold \|\| best\.rotation < rotationThreshold/.test(appSource));
 check('only deep convection qualifies as a parent storm',
   /if \(cloudBase < 0 \|\| cloudCells < 6 \|\| cloudMax < 0\.40\) continue; \/\/ no deep convection/.test(appSource));
-check('sensitivity shifts the genesis bar but never disables shear OR rotation',
-  /const sensitivity = clamp\(Number\(guiControls\.tornadoSensitivity\) \|\| 0, 0, 100\) \/ 100;/.test(appSource));
-check('sensitivity defaults into guiControls_default so old save files keep working',
-  /tornadoFormation : true,/.test(appSource) && /tornadoSensitivity : 50,/.test(appSource));
+check('the formation bar is fixed; the Formation Sensitivity knob is gone',
+  !/tornadoSensitivity/.test(appSource) &&
+  /a fixed bar tuned for strong supercells/.test(appSource));
+check('the genesis toggle defaults into guiControls_default so old save files keep working',
+  /tornadoFormation : true,/.test(appSource));
 check('the toggle gates the scan outright',
   /if \(!guiControls\.tornadoFormation\) \{/.test(appSource));
 check('existing funnels are re-pinned to the real cloud base and fed by the storm',
@@ -73,7 +76,6 @@ check('existing funnels are re-pinned to the real cloud base and fed by the stor
 check('stretching: spin-up outpaces spin-down (angular-momentum intensification)',
   /const rate = target > t\.strength \? 0\.016 : 0\.009;/.test(appSource));
 check('starved funnels rope out and are dropped',
-  /if \(strength < 0\.30\)\s*\n\s*halfWidth \*= mix\(0\.55, 1\.0, strength \/ 0\.30\);/.test(displayShader) &&
   /tornadoes = tornadoes\.filter\(t => t\.strength >= 0\.02 \|\| t\.age < 60\);/.test(appSource));
 check('spawn strength is low; the storm does the intensifying',
   /spawnTornado\(xTexCoord, 0\.18\);/.test(appSource));
@@ -93,9 +95,20 @@ check('cyclostrophic suction (v²/r) entrains air toward the axis',
   /base\[VX\] -= swirlSign \* min\(cyclo, 0\.06\);/.test(boundaryShader));
 check('the core updraft grows with height — vortex stretching (∂w/∂z > 0)',
   /float stretch = mix\(0\.45, 1\.45, heightT \* heightT\);/.test(boundaryShader));
-check('debris is injected at the tip into the existing smoke field',
-  /float debrisHeight = max\(columnCells \* 0\.16, 2\.0\);/.test(boundaryShader) &&
-  /water\[SMOKE\] = min\(water\[SMOKE\] \+ strength \* debrisRate \* \(0\.35 \+ loft\) \* groundFactor, 6\.0\);/.test(boundaryShader));
+check('the funnel is pressure-deficit condensation of the local water vapor',
+  /float uncondensed = max\(water\[TOTAL\] - water\[CLOUD\], 0\.0\);/.test(boundaryShader) &&
+  /float dryness = clamp\(water\[TOTAL\] \* 0\.30, 0\.0, 1\.0\);/.test(boundaryShader) &&
+  /float condense = min\(strength \* core \* dryness \* condenseRate, uncondensed\);/.test(boundaryShader) &&
+  /water\[CLOUD\] \+= condense;/.test(boundaryShader));
+check('the funnel actually swirls: screen-plane tangential wind rooted at the base',
+  /float swirlWeight = max\(0\.0, 1\.0 - dyCells \/ max\(columnCells \* 0\.45, 3\.0\)\);/.test(boundaryShader) &&
+  /vec2 tangent = vec2\(-radial\.y, radial\.x\) \/ radLen;/.test(boundaryShader) &&
+  /base\[VX\] \+= tangent\.x \* vTan \* swirlGain \* strength \* swirlWeight;/.test(boundaryShader) &&
+  /base\[VY\] \+= tangent\.y \* vTan \* swirlGain \* strength \* swirlWeight;/.test(boundaryShader));
+check('debris is injected at the tip into the existing smoke field, spread and strong',
+  /float debrisHeight = max\(columnCells \* 0\.22, 3\.0\);/.test(boundaryShader) &&
+  /const float debrisRate = 0\.120;/.test(boundaryShader) &&
+  /water\[SMOKE\] = min\(water\[SMOKE\] \+ strength \* debrisRate \* \(0\.35 \+ loft\) \* groundFactor, 8\.0\);/.test(boundaryShader));
 check('a slot with zero strength injects nothing',
   /if \(strength < 0\.02\)\s*\n\s*continue;/.test(boundaryShader) &&
   /if \(tornadoCount > 0\) \{/.test(boundaryShader));
@@ -104,16 +117,11 @@ check('injection stops beyond the funnel top (no ghost forces in the stratospher
 
 /* ----------------------------------------------------------- rendering */
 
-check('the funnel widens toward the cloud base (trumpet) from a narrow tip',
-  /float halfWidth = mix\(coreR \* 1\.35, coreR \* 3\.1, pow\(t, 1\.55\)\);/.test(displayShader));
-check('heli striations advect downward with iterNum to sell the rotation',
-  /float helix = sin\(dyCells \* 0\.85 \+ dxCells \* 0\.60 \+ iterNum \* 1\.9/.test(displayShader));
-check('debris staining browns the tip; the wall cloud rides above the funnel',
-  /\(1\.0 - t\) \* \(1\.0 - t\) \* 0\.55\); \/\/ debris staining/.test(displayShader) &&
-  /Wall cloud: a scud-dark shelf right above the funnel/.test(displayShader));
-check('the funnel composites through the shared premultiplied path',
-  /opacity = mix\(opacity, 1\.0, funnelAlpha\);/.test(displayShader) &&
-  /finalLight applies below, like clouds/.test(displayShader));
+check('the cosmetic animated funnel is gone from the display shader',
+  !/tornadoDataTex|tornadoCount|funnelCol|funnelCoverage|helix|debrisSpread/.test(displayShader));
+check('the funnel is visible only as condensed cloud in the sim',
+  /water\[CLOUD\] \+= condense/.test(boundaryShader) &&
+  !/uniform sampler2D tornadoDataTex/.test(displayShader));
 
 /* -------------------------------------------------- slot pipeline + UI */
 
@@ -121,18 +129,19 @@ check('the slot texture ships RGBA32F with (x, baseY, strength, cloudBase)',
   /tornadoDataBuffer\[i \* 4\] = t\.x;/.test(appSource) &&
   /tornadoDataBuffer\[i \* 4 \+ 2\] = clamp\(t\.strength, 0\.0, 1\.0\);/.test(appSource) &&
   /RGBA32F, MAX_TORNADOES, 1/.test(appSource));
-check('boundary sees unit 11, the display pass sees unit 14',
+check('boundary sees unit 11; the display pass no longer binds the funnel slots',
   /uploadTornadoUniforms\(boundaryProgram, 11\)/.test(appSource) &&
-  /uploadTornadoUniforms\(realisticDisplayProgram, 14\)/.test(appSource) &&
+  !/uploadTornadoUniforms\(realisticDisplayProgram/.test(appSource) &&
   /gl\.uniform1i\(locations\.data, unit\);/.test(appSource));
 check('formation scan and lifecycle are pumped from the main loop',
   /updateTornadoes\(iterNum\);/.test(appSource) &&
   /tornadoFormationScan\(iterNum\);/.test(appSource));
-check('the GUI shows the counter, a clear button, the formation toggle and sensitivity',
+check('the GUI shows the counter, a clear button and the formation toggle (no sensitivity)',
   /\.name\('Tornadoes'\)/.test(appSource) &&
   /\.name\('Clear Tornadoes'\)/.test(appSource) &&
   /\.name\('Tornado Formation \(Wind \+ Shear\)'\)/.test(appSource) &&
-  /\.name\('Formation Sensitivity'\)/.test(appSource));
+  !/\.name\('Formation Sensitivity'\)/.test(appSource) &&
+  !/tornadoSensitivity/.test(appSource));
 check('the Tornado cursor previews the funnel outline',
   /cursor\.w >= 7\./.test(commonDisplay) &&
   /TOOL_TORNADO'\) \{\s*\n\s*cursorType = 7\.0/.test(appSource) &&

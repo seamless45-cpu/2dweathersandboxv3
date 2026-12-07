@@ -71,8 +71,6 @@ uniform sampler2D rodDataTex; // sorted x, ground y, super-rod flag
 uniform int rodCount;
 uniform float rodThickness;     // half width of the mast, in cells
 uniform float rodHeight;        // height of the mast, in cells
-uniform sampler2D tornadoDataTex; // per active funnel: x, base texCoord, strength, cloud-base texCoord
-uniform int tornadoCount;
 
 vec4 rodDataAt(int index)
 {
@@ -1555,77 +1553,6 @@ void main()
     }
   }
   }
-
-  // Tornado funnels: a condensation tube from the cloud base to the debris
-  // tip. Wide at the cloud base (the trumpet and the wall cloud above it),
-  // pinching toward the ground as the vortex decays (rope-out). Diagonal
-  // striations phase-shifted by height advect downward to sell the rotation;
-  // the base is stained brown by wrapped debris. Drawn translucent with the
-  // premultiplied compositor further down, over the scene behind it.
-  float funnelCoverage = 0.0;     // how much of this pixel the funnel system covers (ambient floor below)
-  for (int i = 0; i < tornadoCount; i++) {
-    vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
-    float strength = tornado.z;
-    if (strength < 0.02)
-      continue; // rope-out collapse is not worth shading
-    float baseY = tornado.y;
-    float columnCells = max((tornado.w - baseY) * resolution.y, 1.0);
-    float dyCells = (texCoord.y - baseY) * resolution.y;
-    float dxCells = (mod(texCoord.x - tornado.x + 0.5, 1.0) - 0.5) * resolution.x;
-    float t = clamp(dyCells / columnCells, 0.0, 1.0);      // 0 = debris tip, 1 = cloud base
-    float coreR = mix(2.0, 6.0, strength);
-    float halfWidth = mix(coreR * 1.35, coreR * 3.1, pow(t, 1.55)); // trumpet flare toward the cloud base
-    if (strength < 0.30)
-      halfWidth *= mix(0.55, 1.0, strength / 0.30);                 // rope-out
-    float wallCloudWidth = halfWidth * 1.8;
-
-    if (dyCells >= columnCells && dyCells < columnCells + 1.75 && abs(dxCells) < wallCloudWidth) {
-      // Wall cloud: a scud-dark shelf right above the funnel, ragged edges
-      float scudT = (dyCells - columnCells) / 1.75;
-      float scudNoise = 0.75 + 0.45 * sin(dxCells * 1.7 + sin(dxCells * 4.3 + iterNum * 1.3) * 1.8 + float(i) * 2.4);
-      float scud = (1.0 - scudT) * smoothstep(1.0, 0.25, abs(dxCells) / wallCloudWidth) * scudNoise;
-      color = mix(color, vec3(0.34, 0.34, 0.36), scud * 0.55);
-      opacity = max(opacity, scud * 0.55);
-      funnelCoverage += scud * 0.55;
-      continue;
-    }
-    if (dyCells < -0.5 || dyCells > columnCells + 1.75)
-      continue;
-    float ax = abs(dxCells);
-    float debrisSpread = halfWidth * 1.9;
-    // Wide dust bowl hugging the ground: a real debris cloud spreads far
-    // beyond the tube itself, widest at the surface, rolling with the inflow.
-    if (dyCells < columnCells * 0.16 && ax < debrisSpread) {
-      float debrisT = clamp(dyCells / max(columnCells * 0.16, 0.001), 0.0, 1.0);
-      float debrisEdge = 1.0 - smoothstep(debrisSpread * 0.45, debrisSpread, ax);
-      float debrisNoise = 0.78 + 0.42 * sin(dxCells * 2.3 + dyCells * 3.4 + iterNum * 2.2 + sin(dxCells * 5.1 - iterNum * 1.4) * 1.7);
-      float debrisAlpha = debrisEdge * (1.0 - debrisT) * 0.46 * strength * debrisNoise;
-      vec3 debrisCol = vec3(0.52, 0.46, 0.37);          // sunlit dust, browner than the tube
-      color = mix(color, debrisCol, debrisAlpha);
-      opacity = mix(opacity, 1.0, debrisAlpha);
-      funnelCoverage += debrisAlpha;
-    }
-    if (ax > halfWidth)
-      continue;
-    float edge = ax / halfWidth;
-    float falloff = 1.0 - smoothstep(0.30, 1.0, edge);  // broad soft edge: a diffuse condensation tube
-    float tipFade = smoothstep(-0.5, 1.6, dyCells);     // no hard outline where the tube meets the debris cloud
-    float helix = sin(dyCells * 0.85 + dxCells * 0.60 + iterNum * 1.9
-                      + sin(dyCells * 0.31 - iterNum * 1.1) * 1.6);
-    float striation = 0.92 + 0.16 * mix(0.4, 1.0, smoothstep(0.0, 0.25, t)) * helix;
-    vec3 funnelCol = mix(vec3(0.60, 0.57, 0.51), vec3(0.84, 0.85, 0.88), t);
-    funnelCol = mix(funnelCol, vec3(0.48, 0.42, 0.33), (1.0 - t) * (1.0 - t) * 0.55); // debris staining, fades upward
-    funnelCol *= striation;
-    float funnelAlpha = falloff * tipFade * mix(0.36, 0.70, strength);
-    color = mix(color, funnelCol, funnelAlpha);   // finalLight applies below, like clouds
-    opacity = mix(opacity, 1.0, funnelAlpha);
-    funnelCoverage += funnelAlpha;
-  }
-
-
-  // A funnel is lit by the whole sky dome, not just the sun: without a floor
-  // it multiply-stacks to black on moonless nights and reads as a hole in the scene.
-  onLight += vec3(0.085, 0.095, 0.115) * clamp(funnelCoverage, 0.0, 1.0);
 
   float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.); // how red the sunlight is
 
