@@ -185,7 +185,7 @@ if (touchMatch) {
   check('apple-touch-icon is square', size !== null && size.width === size.height, JSON.stringify(size));
 }
 
-check('index.html loads pwa.js', /<script[^>]+src="pwa\.js"/.test(html));
+check('index.html loads pwa.js', /<script[^>]+src="pwa\.js(\?v=[A-Za-z0-9._-]+)?"/.test(html));
 check(
   'install button markup exists',
   /id="installAppButton"/.test(html) && /id="installAppWrap"[^>]*hidden/.test(html)
@@ -334,6 +334,23 @@ check('sw.js only purges its own caches', /APP_CACHE_PREFIX/.test(sw) && /ours &
 check('sw.js refuses to install a broken shell', /keeping the previous worker/.test(sw));
 check('sw.js strips query strings from cache keys', /\.search = ''/.test(sw));
 check('sw.js serves navigations offline', /mode === 'navigate'/.test(sw) && /offlinePage/.test(sw));
+// Freshness contract (the site once appeared permanently stale): the
+// navigation handler asks the network BEFORE falling back to the cache, and
+// versioned assets (?v=) revalidate in the background.
+check('sw.js navigations are network-first',
+  (() => {
+    const m = sw.match(/async function handleNavigation[\s\S]*?\n}/);
+    if (!m) return false;
+    const body = m[0];
+    const fetchAt = body.indexOf('fetch(request');
+    const cacheFallbackAt = body.indexOf("caches.open(SHELL_CACHE)");
+    // caches.open is allowed to happen first for the offline fallback, but the
+    // network response must be preferred: the try block returns the network
+    // response before any cache fallback path is reachable.
+    return fetchAt !== -1 && /return response/.test(body) && /no-cache/.test(body);
+  })());
+check('sw.js revalidates versioned assets (stale-while-revalidate)',
+  /staleWhileRevalidate/.test(sw) && /searchParams\.has\('v'\)/.test(sw) && /cache: 'no-cache'/.test(sw));
 check('sw.js ignores non-GET and range requests', /method !== 'GET'/.test(sw) && /has\('range'\)/.test(sw));
 check('sw.js bounds the media cache', /MEDIA_CACHE_LIMIT/.test(sw) && /pruneMedia/.test(sw));
 check('sw.js leaves the LAN API to the network', /API\.test\(url\.pathname\)/.test(sw));

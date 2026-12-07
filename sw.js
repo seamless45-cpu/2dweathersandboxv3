@@ -32,14 +32,23 @@
  *   3. pwa.js listens for controllerchange and reloads the page once (unless
  *      a simulation is running, in which case the fresh shell is picked up on
  *      the next launch — app.js's build check still guards the start path).
- *   4. Navigations are served from this cache only when the cached document's
- *      app-version marker matches VERSION, so a stale copy of the shell never
- *      pairs with new code (or vice versa) once this worker is in charge.
+ *   4. Navigations are network-first (no-cache, so GitHub Pages' ETag makes it
+ *      a cheap 304), and every ?v=-versioned asset is revalidated in the
+ *      background (stale-while-revalidate). A stale copy can therefore never
+ *      be shown to an online visitor twice: once the new worker or a fresh
+ *      document loads, the next one is fresh. The cache is only ever a
+ *      fallback — for offline launches and half-finished deploys.
+ *
+ * NOTE for existing installs: this worker cannot change what an OLD worker
+ * serves retroactively. A tab already under the old worker converges to the
+ * new build within one load (the new worker installs via the update checks
+ * above and claims the page; navigations under the new worker are fresh).
+ * Hard-refreshing once, or reinstalling the PWA, forces it immediately.
  */
 
 'use strict';
 
-const VERSION = '2026-12-11.6';
+const VERSION = '2026-12-11.7';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -157,9 +166,12 @@ const SHELL_PATHS = new Set(
 );
 
 /**
- * Cache keys are query-stripped: the page requests `app.js?v=2026-12-11.6`
- * while the cache holds the plain `app.js` URL. The ?v= buster therefore only
- * affects the HTTP cache; freshness here comes from VERSION alone.
+ * Cache keys are query-stripped: the page requests `app.js?v=2026-12-11.7`
+ * while the cache holds the plain `app.js` URL. Freshness for unversioned
+ * assets comes from VERSION alone (the precache installs clean bytes and the
+ * old shell is purged at activation); ?v=-versioned assets are additionally
+ * stale-while-revalidated on every load, so they self-heal without waiting
+ * for a VERSION bump.
  */
 function cacheKey(url) {
   const parsed = new URL(url, self.location.href);
@@ -287,71 +299,73 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(handleAsset(event, request, url));
 });
 
-/** Navigations: instant from cache, refreshed in the background when online. */
+/**
+ * Navigations: network-first. The page the user gets is the page the server has.
+ * GitHub Pages answers with an ETag; no-cache makes the revalidation cheap (304).
+ * The cached document exists for the offline launch and for a half-finished deploy.
+ */
 async function handleNavigation(event, request) {
   const cache = await caches.open(SHELL_CACHE);
   const key = cacheKey(INDEX_URL);
-  const cached = await cache.match(key);
-
-  if (cached && (await cachedShellMatches(cached))) {
-    event.waitUntil(revalidate(cache, key, request));
-    return cached;
-  }
 
   try {
-    const response = await fetch(request);
-    if (response.ok) event.waitUntil(cache.put(key, response.clone()));
-    return response;
+    const response = await fetch(request, { cache: 'no-cache' });
+    if (response.ok) {
+      event.waitUntil(cache.put(key, response.clone()));
+      return response;
+    }
+    const cached = await cache.match(key);
+    return cached || offlinePage();
   } catch (error) {
-    // Offline with a mismatched cache: the cached document is the only one we
-    // have; serve it rather than nothing, it is still the most recent shell.
+    const cached = await cache.match(key);
     return cached || offlinePage();
   }
 }
 
 /**
- * The precache fetches every file fresh at install time, but if the origin or
- * a CDN serves a stale index.html into that precache (deploy still in flight,
- * or an edge that ignores cache directives), this worker would otherwise paint
- * a perfectly good old page forever and pair it with this worker's code.
- * index.html carries an explicit <meta name="app-version"> marker stamped with
- * the same VERSION, so check it: a document whose marker is not this worker's
- * VERSION does not get served — the network is asked for the current one
- * instead (falling back to the cached document when there is no network).
- * The first ?v= buster in the document is only a fallback for documents
- * cached before the marker existed.
+ * Shell assets: cache-first, except when the URL carries a ?v= buster — those
+ * are revalidated in the background (stale-while-revalidate), so a versioned
+ * file that slipped into the cache stale self-heals on the next load.
+ * Unversioned media files: cache-first, then network.
  */
-async function cachedShellMatches(cached) {
-  try {
-    const text = await cached.clone().text();
-    const marker =
-      text.match(/<meta[^>]*name=["']app-version["'][^>]*content=["']([^"']+)["']/i) ||
-      text.match(/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']app-version["']/i);
-    const buster = text.match(/[?&]v=([A-Za-z0-9._-]+)/);
-    const recorded = marker ? marker[1] : buster ? buster[1] : null;
-    return !recorded || recorded === VERSION;
-  } catch (error) {
-    return true; // unreadable entry: keep the cache-first behaviour
-  }
-}
-
-/** Shell assets: cache-first. Everything else: cache-first, then network. */
 async function handleAsset(event, request, url) {
   const key = cacheKey(url.href);
   const isShellAsset = SHELL_PATHS.has(url.pathname);
   const shellCache = await caches.open(SHELL_CACHE);
+  const versioned = url.searchParams.has('v');
 
-  const shellHit = await shellCache.match(key);
-  if (shellHit) return shellHit;
-
-  if (!isShellAsset) {
-    const mediaCache = await caches.open(MEDIA_CACHE);
-    const mediaHit = await mediaCache.match(key);
-    if (mediaHit) return mediaHit;
-    return fetchInto(event, request, key, mediaCache, true);
+  if (isShellAsset) {
+    const shellHit = await shellCache.match(key);
+    if (versioned) return staleWhileRevalidate(event, shellCache, key, shellHit, request);
+    if (shellHit) return shellHit;
+    return fetchInto(event, request, key, shellCache, false);
   }
 
-  return fetchInto(event, request, key, shellCache, false);
+  const mediaCache = await caches.open(MEDIA_CACHE);
+  const mediaHit = await mediaCache.match(key);
+  if (mediaHit) return mediaHit;
+  return fetchInto(event, request, key, mediaCache, true);
+}
+
+/** Serve the cached copy instantly; fetch fresh bytes in the background. */
+async function staleWhileRevalidate(event, cache, key, hit, request) {
+  const fresh = (async () => {
+    try {
+      const response = await fetch(request, { cache: 'no-cache' });
+      if (response.ok && response.status === 200 && response.type === 'basic') {
+        await cache.put(key, response.clone());
+      }
+      return response;
+    } catch (error) {
+      return null; // offline: the cached copy is all we have
+    }
+  })();
+  // The event must not finish before the fetch is done, but the response we
+  // return is independent of it.
+  event.waitUntil(fresh);
+  if (hit) return hit;
+  const response = await fresh;
+  return response || new Response('', { status: 504, statusText: 'Offline' });
 }
 
 async function fetchInto(event, request, key, cache, isMedia) {
@@ -379,15 +393,6 @@ async function fetchInto(event, request, key, cache, isMedia) {
   }
 
   return response;
-}
-
-async function revalidate(cache, key, request) {
-  try {
-    const response = await fetch(request, { cache: 'no-cache' });
-    if (response.ok) await cache.put(key, response);
-  } catch (error) {
-    // Offline: the cached copy stays in place.
-  }
 }
 
 async function pruneMedia(cache) {
