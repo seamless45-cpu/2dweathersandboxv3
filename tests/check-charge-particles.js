@@ -65,12 +65,41 @@ check('breakdown feedback keeps the charge-encoded intensity band',
 check('velocityToMs uniform is registered and fed in app.js',
   /velocityToMs/.test(vert) && /getUniformLocation\(chargeParticleProgram, 'velocityToMs'\)/.test(app));
 
+// --- 3b. rework additions: riming growth, E(T), Hallett–Mossop, hail-out -
+check('graupel rimes and carries a 0..1 size attribute',
+  /layout\(location = 5\) in float size;/.test(vert) && /out float size_out;/.test(vert) &&
+  /RIME_GROWTH_PER_SECOND = 0\.35/.test(vert) && /sizeIn = min\(1\.0, sizeIn \+ precip \* RIME_GROWTH_PER_SECOND/.test(vert) &&
+  /size_out = sizeIn;/.test(vert));
+check('the buffer is 7 floats per particle end to end',
+  /stride = 7 \* Float32Array\.BYTES_PER_ELEMENT/.test(app) &&
+  /vertexAttribPointer\(5, 1, gl\.FLOAT, gl\.FALSE, stride, 6 \* Float32Array\.BYTES_PER_ELEMENT\)/.test(app) &&
+  /'seed_out', 'size_out'/.test(app) &&
+  /chargeParticles\.push\(0\.0\);  \/\/ rime size/.test(app));
+check('charging is scaled by Takahashi collision efficiency E(T)',
+  /collisionEfficiency\(tC\)/.test(vert) && /gaussianBand\(tC, -13\.0, 8\.0\)/.test(vert));
+check('charging scales with swept cross-section (size^2 for graupel)',
+  /areaFactor/.test(vert) && /\(0\.35 \+ 1\.65 \* sizeIn \* sizeIn\)/.test(vert));
+check('Hallett–Mossop splintering amplifies crystal germination at -3..-8 C',
+  /hallettMossop/.test(vert) && /gaussianBand\(tC, -5\.5, 2\.2\)/.test(vert) &&
+  /1\.0 \+ 2\.5 \* hallettMossop\(tC, precip\)/.test(vert));
+check('a fully rimed graupel hails out of the storm',
+  /carrierSign < 0\.0 && sizeIn >= 1\.0/.test(vert));
+check('crystals nucleate fresh, graupel pre-rimed',
+  /size_out = sign > 0\.0 \? 0\.0 : 0\.15;/.test(vert));
+check('breakdown consumes the carrier and resets its rime',
+  /feedback = vec4\(texCoord, 1\.0, 6\.25 \+ frac \* 0\.7\);[\s\S]{0,300}size_out = 0\.0;/.test(vert));
+
 // --- 4. reworked look: shimmer + white-hot breakdown excitation ----------
 check('display vertex carries the shimmer phase and breakdown excitation',
   /uniform float uTime;/.test(displayVert) && /vPhase/.test(displayVert) && /vExcited/.test(displayVert) &&
   /smoothstep\(0\.72, 1\.0, magnitude\)/.test(displayVert));
+check('display vertex reads the rime size for glint scaling',
+  /layout\(location = 5\) in float size;/.test(displayVert) && /out float vSize;/.test(displayVert) &&
+  /\(0\.75 \+ 0\.5 \* size\)/.test(displayVert));
 check('display fragment draws spikes and per-particle shimmer',
   /spikes/.test(displayFrag) && /shimmer/.test(displayFrag) && /vExcited/.test(displayFrag));
+check('display fragment charge-squared energy curve and rimed aura',
+  /magnitudeN \* magnitudeN/.test(displayFrag) && /aura/.test(displayFrag));
 check('uTime is fed at draw time',
   /chargeParticleDisplayProgram, 'uTime'/.test(app));
 

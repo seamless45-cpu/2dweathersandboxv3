@@ -2,7 +2,7 @@
  * leader intensity. Both come from Niels747's artwork; no unused second bolt
  * is generated. The legacy network API remains for offline compatibility. */
 if (typeof importScripts === 'function')
-  importScripts('./upstreamLightningGenerator.js?v=2026-12-11.9');
+  importScripts('./upstreamLightningGenerator.js?v=2026-12-11.10');
 
 onmessage = (event) => {
   const msg = event.data || {};
@@ -93,12 +93,58 @@ const ARTWORK_SIZE = { width : 2500, height : 5000 }; // the original tile, in p
 const CG_SHAPE = {
   startAngle : Math.PI / 6., // the channel leaves the cloud leaning
   jitter : 1.4,              // the kick it takes every step, rad
-  straighten : 0.08,         // ... and the pull back toward straight down
+  straighten : 0.08,         // ... and the pull back toward its spine
   branchJitter : 0.7,        // the same, for a fork
   lineWidth : 9.0,           // artwork pixels - the original trunk width
   branchWidthRatio : 0.5,    // the original fork width: up to half the trunk
-  taper : 0.2                // artwork pixels a fork sheds each time it narrows
+  taper : 0.2,               // artwork pixels a fork sheds each time it narrows
+  sweepAmp : 0.55,           // rad - amplitude of the slow S-curve the buzz rides on
+  sweepFreq : 1.35,          // full arcs per column height
+  edgePull : 1.4             // quadratic restoring bias near the tile edges (keeps the channel in the tile)
 };
+
+/*
+ * The spine the trunk actually follows.
+ *
+ * A real negative cloud-to-ground channel is a stepped leader: many small,
+ * irregular steps whose direction changes almost randomly step to step (which
+ * is what `jitter` above is), but the steps are not independent over long
+ * distances — the channel meanders in broad S-curves and hooks on its way
+ * down, and branches sprout along it. Meteorological observations of negative
+ * CG channels show exactly that morphology: higher tortuosity and more frequent
+ * branching than positive CGs, whose leaders propagate as one comparatively
+ * straight, continuous, rarely-branched channel (the app draws those with the
+ * procedural external-positive path; this tile is the negative channel).
+ *
+ * So the trunk walks toward a spine instead of toward straight down: a sine of
+ * a few full turns down the column, randomized per bolt (phase, amplitude and
+ * number of turns), with the same 1.4 rad step noise and the same 8% chase the
+ * original walk always had. The result keeps the original high-frequency buzz
+ * and gains the long-wavelength meander — curved, not raked, and still always
+ * inside the tile.
+ */
+function makeCgSweep(rand)
+{
+  const r = rand || Math.random;
+  return {
+    phase : r() * Math.PI * 2.0,
+    amplitude : CG_SHAPE.sweepAmp * (0.78 + r() * 0.55),
+    turns : CG_SHAPE.sweepFreq * (0.85 + r() * 0.4)
+  };
+}
+
+function cgSweepAngle(sweep, t, offCenter)
+{
+  const clamped = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
+  const off = offCenter === undefined || !Number.isFinite(offCenter)
+    ? 0.0
+    : (offCenter < -1.0 ? -1.0 : (offCenter > 1.0 ? 1.0 : offCenter));
+  // Quadratic restoring nudge: past the mid-third of the tile the spine is
+  // pulled back toward the centre ever more strongly, so a bolt can wind
+  // across the artwork but can never clip its edge.
+  return sweep.amplitude * Math.sin(sweep.phase + clamped * Math.PI * 2.0 * sweep.turns)
+       - off * Math.abs(off) * CG_SHAPE.edgePull;
+}
 
 function generateLightningBolt(width, height, logicalScale = 1)
 {
@@ -132,19 +178,21 @@ function generateLightningBolt(width, height, logicalScale = 1)
   let startY = 0;
   let angle = CG_SHAPE.startAngle;
   let lineWidth = CG_SHAPE.lineWidth;
-  const targetAngle = 0.0;
+  const sweep = makeCgSweep(Math.random); // this bolt's long-wavelength meander
 
   ctx.moveTo(startX, startY);
 
   ctx.lineWidth = lineWidth;
 
   while (startY < height) {
+    const sweepT = startY >= height ? 1.0 : (startY <= 0 ? 0.0 : startY / height);
+    const spineAngle = cgSweepAngle(sweep, sweepT, (startX - width * 0.5) / (width * 0.5));
 
     const nextX = startX + Math.sin(angle);
     const nextY = startY + Math.cos(angle);
 
     angle += (Math.random() - 0.5) * CG_SHAPE.jitter;
-    angle -= (angle - targetAngle) * CG_SHAPE.straighten; // keep it going in a general direction
+    angle -= (angle - spineAngle) * CG_SHAPE.straighten; // chase the meandering spine, not straight down
 
     ctx.lineTo(nextX, nextY);
 
@@ -155,7 +203,9 @@ function generateLightningBolt(width, height, logicalScale = 1)
     if (Math.random() < 0.015 * (1. - nextY / height)) { // branch
       ctx.strokeStyle = genLightningColor(lineWidth);
       ctx.stroke();
-      drawBranch(nextX, nextY, targetAngle + (Math.random() - 0.5) * 2.5, lineWidth * CG_SHAPE.branchWidthRatio * Math.random(), Math.random() < 0.25);
+      // forks leave the trunk roughly tangentially, following the local
+      // meander rather than diverging from a fixed vertical
+      drawBranch(nextX, nextY, spineAngle + (Math.random() - 0.5) * 2.5, lineWidth * CG_SHAPE.branchWidthRatio * Math.random(), Math.random() < 0.25);
       ctx.beginPath();
       ctx.moveTo(nextX, nextY); // move back to last position after drawing branch
       ctx.lineWidth = lineWidth;
@@ -567,6 +617,8 @@ if (typeof module !== 'undefined' && module.exports) {
     generateChargePattern : generateChargePattern,
     makeIcStrand : makeIcStrand,
     icHeadingStep : icHeadingStep,
+    makeCgSweep : makeCgSweep,
+    cgSweepAngle : cgSweepAngle,
     CG_SHAPE : CG_SHAPE,
     IC_SHAPE : IC_SHAPE,
     CHARGE_SHAPE : CHARGE_SHAPE,

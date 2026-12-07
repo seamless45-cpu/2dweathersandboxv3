@@ -9,17 +9,36 @@ precision highp float;
 // positive charge) or graupel (carrier -1, settling, negative charge) — the
 // two populations the non-inductive graupel–ice mechanism separates. Each
 // particle charges by the same Takahashi (1978) physics the grid-based
-// Complex Charge Separation model uses (physics/chargeSeparationShader.frag):
-// the graupel sign follows a liquid-water-dependent reversal temperature, the
-// charging rate is the collision power between the two populations, and an
-// efficient column separation requires an updraft strong enough to loft the
-// crystals. When a carrier's charge reaches the breakdown floor it
-// discharges; the discharge is written into a 1x1 additive feedback texel,
-// exactly like a freezing droplet writes the precipitation feedback, and the
-// strike slot manager (lightningLocationShader.frag) turns it into a
-// lightning strike of class 6 — a charge recombination. The intensity written
-// there encodes the recombined charge, which is what sets the discharge's
-// restroke count (shaders/common.glsl, lightningRepeatCount).
+// Complex Charge Separation model uses (physics/chargeSeparationShader.frag),
+// reworked with the pieces the grid model omits:
+//
+//   * Riming growth: graupel sweeps supercooled droplets out of the air and
+//     grows its rime; its collision cross-section (hence its charging rate)
+//     grows with size^2 until it hails out of the storm. Ice crystals grow
+//     far more slowly, vapour-only. A rimed graupel that reaches full size is
+//     shed from the pool — real storms that rimed all their graupel early
+//     shed their separation work as hail, which is why some supercells
+//     under-light compared with their depth.
+//   * Collision efficiency E(T): Takahashi's measured charging efficiency is
+//     negligible above ~-6 C, peaks near -13 C and falls again toward -37 C.
+//     The collision rate is scaled by that bell, so the mixed-phase corridor
+//     that actually electrifies is the -6..-22 C one.
+//   * Hallett–Mossop secondary production: at -3..-8 C, riming graupel
+//     splinters fresh crystals out of accreted droplets. The germination
+//     weight for crystals is multiplied inside that window, so the crystal
+//     population — and with it the separation work — self-amplifies where
+//     real clouds do.
+//   * The graupel sign follows a liquid-water-dependent reversal temperature,
+//     the charging rate is the collision power between the two populations,
+//     and an efficient column separation requires an updraft strong enough
+//     to loft the crystals. When a carrier's charge reaches the breakdown
+//     floor it discharges; the discharge is written into a 1x1 additive
+//     feedback texel, exactly like a freezing droplet writes the
+//     precipitation feedback, and the strike slot manager
+//     (lightningLocationShader.frag) turns it into a lightning strike of
+//     class 6 — a charge recombination. The intensity written there encodes
+//     the recombined charge, which is what sets the discharge's restroke
+//     count (shaders/common.glsl, lightningRepeatCount).
 //
 // The pool is tiny next to the droplet count, so the whole system costs one
 // vertex-shader pass over a few thousand points per iteration. When every
@@ -30,12 +49,14 @@ layout(location = 1) in float charge;           // signed; 0 == inactive
 layout(location = 2) in float carrier;          // 0 inactive, +1 ice crystal, -1 graupel
 layout(location = 3) in float age;              // seconds alive
 layout(location = 4) in float seed;             // stable per-particle hash seed
+layout(location = 5) in float size;             // 0 fresh .. 1 fully rimed (graupel hails out)
 
 out vec2 position_out;
 out float charge_out;
 out float carrier_out;
 out float age_out;
 out float seed_out;
+out float size_out;
 
 // additive 1x1 discharge feedback (see lightningLocationShader.frag)
 out vec4 feedback;
@@ -70,6 +91,8 @@ const float LIFETIME_SECONDS = 80.0;  // particles dissipate after this long
 const float CLOUD_SPAWN_THRESHOLD = 0.28;
 const float SPAWN_CHANCE_MULT = 0.00012;
 const float CHARGE_GAIN = 0.55;       // collisionPower -> normalized charge units per iteration
+const float RIME_GROWTH_PER_SECOND = 0.35;   // graupel riming rate at unit precipitation water
+const float CRYSTAL_GROWTH_PER_SECOND = 0.025; // vapour-only crystal growth, much slower
 
 // Linear ramp that never sees unordered edges (unlike smoothstep), mirroring
 // physics/chargeSeparationShader.frag's ramp() so the two models agree.
@@ -102,6 +125,25 @@ float separationEfficiency(float updraftMs)
   return clamp((updraftMs - 0.2) / 3.0, 0.0, 1.25);
 }
 
+// Collision charging efficiency E(T), Takahashi (1978): negligible at warm
+// mixed-phase temperatures, a bell peaking near -13 C across the -6..-22 C
+// window, tailing off toward -37 C. Multiplicative with the collision rate,
+// so the corridor that actually electrifies is the middle of the layer.
+float collisionEfficiency(float tC)
+{
+  return mix(0.25, 1.15, gaussianBand(tC, -13.0, 8.0));
+}
+
+// Hallett–Mossop secondary ice production: at -3..-8 C, with riming graupel
+// present, accreted droplets splinter into fresh crystals. The weakest link
+// in the chain gets the strongest leverage: the crystal population — the
+// carrier that separates upward — self-amplifies exactly where real clouds
+// do it. Returns 0..1; used to multiply the crystal germination weight.
+float hallettMossop(float tC, float precip)
+{
+  return gaussianBand(tC, -5.5, 2.2) * rampT(precip, 0.05, 0.30);
+}
+
 void main()
 {
   feedback = vec4(0.0);
@@ -110,6 +152,7 @@ void main()
   carrier_out = carrier;
   age_out = age;
   seed_out = seed;
+  size_out = size;
   gl_Position = vec4(0.0, 0.0, 0.0, 1.0); // the single 1x1 feedback texel
   gl_PointSize = 1.0;
 
@@ -150,10 +193,12 @@ void main()
     // Crystals nucleate where it is cold and cloudy; graupel where ice is
     // already falling through a precipitating mixed-phase layer. The updraft
     // biases the split: a vigorous column lofts crystals preferentially, so
-    // the crystal side of the pool grows with the loft.
+    // the crystal side of the pool grows with the loft. Hallett–Mossop
+    // splintering multiplies the crystal side inside its -3..-8 C window.
     float updraftMs = base[VY] * velocityToMs;
     float loftBias = clamp(updraftMs / 6.0, -0.3, 0.6);
-    float crystalWeight = mixedWeight * smoothstep(-6.0, -18.0, tC) * (1.0 + loftBias);
+    float crystalWeight = mixedWeight * smoothstep(-6.0, -18.0, tC) * (1.0 + loftBias)
+                        * (1.0 + 2.5 * hallettMossop(tC, precip));
     float graupelWeight = mixedWeight * clamp(precip * 6.0 + 0.20, 0.0, 1.4) * (1.0 - 0.5 * loftBias);
     float carry = crystalWeight - graupelWeight * (0.55 + seed * 0.9);
     float sign = carry >= 0.0 ? 1.0 : -1.0;
@@ -162,6 +207,7 @@ void main()
     charge_out = sign * (0.12 + seed * 0.08);
     carrier_out = sign;
     age_out = 0.0;
+    size_out = sign > 0.0 ? 0.0 : 0.15; // crystals fresh, graupel pre-rimed
     return;
   }
 
@@ -187,6 +233,17 @@ void main()
   float crystalMass = cloud * mixedWeight;
   float graupelMass = precip * graupelWeight;
 
+  // --- riming growth -------------------------------------------------------
+  // Graupel sweeps supercooled droplets out of the air; its rime grows with
+  // the precipitation water it flies through. Crystals grow by deposition
+  // only, far more slowly. size in 0..1; a graupel reaching 1.0 has hailed
+  // out of the storm and is shed from the pool.
+  float sizeIn = size_out;
+  if (carrierSign > 0.0)
+    sizeIn = min(1.0, sizeIn + cloud * CRYSTAL_GROWTH_PER_SECOND * secondsPerIteration);
+  else
+    sizeIn = min(1.0, sizeIn + precip * RIME_GROWTH_PER_SECOND * secondsPerIteration);
+
   // --- reversal temperature (Takahashi) ----------------------------------
   // Graupel sign follows the regime, not the birth sign: above reversal
   // (wet, warm) graupel charges positive and crystals negative; below it the
@@ -200,7 +257,13 @@ void main()
   // --- non-inductive collision charging -----------------------------------
   float updraftMs = base[VY] * velocityToMs;
   float approachSpeed = abs(updraftMs) + (CRYSTAL_FALL_MS + GRAUPEL_FALL_MS);
-  float collisionPower = crystalMass * graupelMass * approachSpeed;
+  float efficiency = collisionEfficiency(tC);
+  // Cross-section: the charging rate scales with the swept area, so large
+  // rimed graupel charge ~ size^2 while fresh crystals barely charge at all.
+  float areaFactor = carrierSign > 0.0
+    ? (0.55 + 0.45 * sizeIn)
+    : (0.35 + 1.65 * sizeIn * sizeIn);
+  float collisionPower = crystalMass * graupelMass * approachSpeed * efficiency * areaFactor;
   float separation = separationEfficiency(updraftMs);
   // A weak cell still trickles (0.35 base) but cannot accumulate a storm's
   // worth of separation work without a lofting updraft.
@@ -233,6 +296,20 @@ void main()
     charge_out = 0.0;
     carrier_out = 0.0;
     age_out = 0.0;
+    size_out = 0.0;
+    return;
+  }
+
+  // A fully rimed graupel hails out of the storm; its charge and its rime go
+  // with it. Real storms that rimed their graupel early shed their
+  // separation work to the ground as hail, which is one reason some supercells
+  // under-light for their depth. Crystals never hail out.
+  if (carrierSign < 0.0 && sizeIn >= 1.0) {
+    position_out = newPos;
+    charge_out = 0.0;
+    carrier_out = 0.0;
+    age_out = 0.0;
+    size_out = 0.0;
     return;
   }
 
@@ -242,6 +319,7 @@ void main()
     charge_out = 0.0;
     carrier_out = 0.0;
     age_out = 0.0;
+    size_out = 0.0;
     return;
   }
 
@@ -249,4 +327,5 @@ void main()
   charge_out = q;   // signed accumulator; flips regime at the reversal line
   carrier_out = carrier_out;
   age_out = newAge;
+  size_out = sizeIn;
 }

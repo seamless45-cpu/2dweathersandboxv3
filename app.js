@@ -2794,13 +2794,22 @@ let tornadoes = [];               // active tornadoes; uploadTornadoUniforms shi
 const MAX_TORNADOES = 4;
 const TORNADO_SCAN_INTERVAL = 240;   // formation scan runs about every 4 s of iterations
 const TORNADO_SCAN_LOOKAHEAD = 42;   // cells above the ground searched for cloud
+// A tornadic mesocyclone rotates coherently through the whole lowest layer of
+// the storm: the same sign of vorticity everywhere. Random turbulence does not;
+// it cancels out in the signed sum. This gate rejects noise that happens to sit
+// above the absolute-rotation bar. Scale-free (0..1); 0.3 asks for the coherent
+// part to dominate roughly a third of the absolute swirl.
+const TORNADO_COHERENCE_MIN = 0.3;
 const tornadoStatus = { placed : '0' };
 let tornadoIdCounter = 0;
 let lastTornadoScanIteration = -1e9;
-let tornadoScanWater = new Float32Array(0);
-let tornadoScanBase = new Float32Array(0);
-let tornadoScanCurl = new Float32Array(0);
-let tornadoScanWall = new Int8Array(0);
+// Fenced readback machinery for the formation scan and the per-funnel steering
+// sample. Both used to issue synchronous gl.readPixels from inside the frame
+// loop, which waits for every command the sim has queued -- a recurring stall
+// on every device. The reads now go into PIXEL_PACK_BUFFERs behind a fence;
+// the harvest runs on a later frame once the fence signals (see pollTornado*).
+var tornadoScanReadback = { batch : null, syncCapable : true };
+var tornadoSteerReadback = { batch : null, syncCapable : true };
 // Tornadoes ride the steering wind like real funnels: a 1-column readback of
 // the horizontal wind just below the parent cloud base refreshes every few
 // iterations, and the funnel drifts with it until the next sample.
@@ -7229,8 +7238,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // EVENT LISTENERS
 
   window.addEventListener('wheel', function(event) {
-    if (event.target instanceof Element && event.target.closest('.weather-station')) {
-      event.preventDefault();
+    // A wheel over UI chrome — the controls panel, the aero menu, chips,
+    // inputs, a station marker — belongs to the UI: the panel scrolls natively
+    // and the camera never moves. Only a wheel over the world itself zooms.
+    // Before this guard, scrolling the simulation controls also zoomed the
+    // camera at the cursor's world position, which made the panel unusable.
+    if (event.target !== canvas) {
+      if (event.target instanceof Element && event.target.closest('.weather-station')) {
+        event.preventDefault();
+      }
       return;
     }
 
@@ -7546,40 +7562,111 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return tornado;
   }
 
-  // Read the whole world once (cloud, wind, curl, terrain) and judge every
-  // column on the two ingredients of a tornadic supercell: boundary-layer wind
-  // shear and deep low-level rotation beneath deep convection. Returns the
-  // column descriptors, best first.
-  function tornadoColumnScan()
+  // The formation scan reads the whole world once (cloud, wind, curl,
+  // terrain) and judges every column on the ingredients of a tornadic
+  // supercell: boundary-layer wind shear, rotation that is COHERENT through
+  // the lowest layer of the storm (a mesocyclone, not random turbulence),
+  // low-level vortex stretching (the updraft has to strengthen away from the
+  // surface — the mechanism that actually spins a funnel up), all beneath
+  // deep convection.
+  //
+  // The readback is asynchronous: four PIXEL_PACK_BUFFERs behind a single
+  // fence. pollTornadoScan() harvests them on a later frame and runs the
+  // (CPU-only) column analysis on the copy. Nothing in the frame loop ever
+  // waits for the GPU. When pack buffers are unavailable the scan falls back
+  // to the original synchronous reads, so it still works, just with the old
+  // stall behavior.
+  function requestTornadoScan()
   {
     const w = sim_res_x, h = sim_res_y;
-    if (tornadoScanWater.length !== w * h * 4) tornadoScanWater = new Float32Array(w * h * 4);
-    if (tornadoScanBase.length !== w * h * 4) tornadoScanBase = new Float32Array(w * h * 4);
-    if (tornadoScanCurl.length !== w * h) tornadoScanCurl = new Float32Array(w * h);
-    if (tornadoScanWall.length !== w * h * 4) tornadoScanWall = new Int8Array(w * h * 4);
+    const water = new Float32Array(w * h * 4);
+    const base = new Float32Array(w * h * 4);
+    const wall = new Int8Array(w * h * 4);
+    const curl = new Float32Array(w * h);
+    const batch = { water, base, wall, curl, packs : [] };
+    const enqueueRead = (array, framebuffer, attachment, format, type) => {
+      const pbo = gl.createBuffer();
+      if (!pbo)
+        return false;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, array.byteLength, gl.STREAM_READ);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.readBuffer(attachment);
+      gl.readPixels(0, 0, w, h, format, type, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      batch.packs.push({ array, pbo });
+      return true;
+    };
+    const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    let ok = true;
+    ok = enqueueRead(water, frameBuff_1, gl.COLOR_ATTACHMENT1, gl.RGBA, gl.FLOAT) && ok;
+    ok = enqueueRead(base, frameBuff_1, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT) && ok;
+    ok = enqueueRead(wall, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE) && ok;
+    ok = enqueueRead(curl, curlFrameBuff, gl.COLOR_ATTACHMENT0, gl.RED, gl.FLOAT) && ok;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+    if (!ok || !batch.packs.length) {
+      abortTornadoScanBatch(batch);
+      return false;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) {
+      abortTornadoScanBatch(batch);
+      return false;
+    }
+    batch.sync = sync;
+    tornadoScanReadback.batch = batch;
+    gl.flush();
+    return true;
+  }
+
+  function abortTornadoScanBatch(batch)
+  {
+    for (const pack of batch.packs)
+      gl.deleteBuffer(pack.pbo);
+    tornadoScanReadback.syncCapable = false; // one failure is enough: scan synchronously from now on
+    return false;
+  }
+
+  // Synchronous fallback sampling, used only when pack buffers or fences
+  // cannot be allocated. Returns null on failure.
+  function readTornadoScanSync()
+  {
+    const w = sim_res_x, h = sim_res_y;
+    const water = new Float32Array(w * h * 4);
+    const base = new Float32Array(w * h * 4);
+    const wall = new Int8Array(w * h * 4);
+    const curl = new Float32Array(w * h);
     const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     try {
       gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
       gl.readBuffer(gl.COLOR_ATTACHMENT1); // water: cloud water in .g
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, tornadoScanWater);
-      gl.readBuffer(gl.COLOR_ATTACHMENT0); // base: horizontal wind in .r
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, tornadoScanBase);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, water);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0); // base: horizontal wind in .r, vertical in .g
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, base);
       gl.readBuffer(gl.COLOR_ATTACHMENT2); // wall: DISTANCE == 0 -> solid
-      gl.readPixels(0, 0, w, h, gl.RGBA_INTEGER, gl.BYTE, tornadoScanWall);
+      gl.readPixels(0, 0, w, h, gl.RGBA_INTEGER, gl.BYTE, wall);
       gl.bindFramebuffer(gl.FRAMEBUFFER, curlFrameBuff);
       gl.readBuffer(gl.COLOR_ATTACHMENT0); // curl: out-of-plane vorticity in .r
-      gl.readPixels(0, 0, w, h, gl.RED, gl.FLOAT, tornadoScanCurl);
+      gl.readPixels(0, 0, w, h, gl.RED, gl.FLOAT, curl);
     } catch (error) {
       console.warn('Tornado scan could not read the fields.', error);
       gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
-      return [];
+      return null;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+    return { water, base, wall, curl };
+  }
+
+  // The CPU half of the scan, on data that is already on the CPU. Pure: no
+  // GL state is touched, so it can run whenever the numbers arrive.
+  function analyzeTornadoScan(water, base, wall, curl)
+  {
+    const w = sim_res_x, h = sim_res_y;
     const columns = [];
     for (let x = 0; x < w; x++) {
       let surface = -1;
       for (let y = h - 1; y >= 0; y--) { // sky down to the ground: first solid cell is the surface
-        if (tornadoScanWall[(y * w + x) * 4 + 1] === 0) { surface = y; break; }
+        if (wall[(y * w + x) * 4 + 1] === 0) { surface = y; break; }
       }
       if (surface < 0) continue;
       // cloud base = lowest row above the surface holding real cloud water;
@@ -7587,38 +7674,83 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       let cloudBase = -1, cloudMax = 0, cloudCells = 0;
       const top = Math.min(h - 1, surface + TORNADO_SCAN_LOOKAHEAD);
       for (let y = surface + 1; y <= top; y++) {
-        const cloud = tornadoScanWater[(y * w + x) * 4 + 1];
+        const cloud = water[(y * w + x) * 4 + 1];
         if (cloud > 0.30) { if (cloudBase < 0) cloudBase = y; cloudCells++; }
         if (cloud > cloudMax) cloudMax = cloud;
       }
       if (cloudBase < 0 || cloudCells < 6 || cloudMax < 0.40) continue; // no deep convection
-      const surfaceWind = tornadoScanBase[((surface + 1) * w + x) * 4];
-      const shearTopWind = tornadoScanBase[((Math.min(surface + 8, h - 1)) * w + x) * 4];
+      const surfaceWind = base[((surface + 1) * w + x) * 4];
+      const shearTopWind = base[((Math.min(surface + 8, h - 1)) * w + x) * 4];
       const shear = Math.abs(shearTopWind - surfaceWind); // bulk shear over ~the lowest of the column
-      let rotation = 0, n = 0;
+      // Rotation has to be coherent through the lowest ~400 m: a mesocyclone
+      // keeps one sign, turbulence does not. The signed sum over the absolute
+      // sum is 1 for a clean vortex and ~0 for noise; cancelling swirl can
+      // never masquerade as rotation here.
+      let absSum = 0, signedSum = 0;
       for (let y = surface + 1; y <= Math.min(surface + 10, h - 1); y++) {
-        rotation += Math.abs(tornadoScanCurl[y * w + x]);
-        n++;
+        const c = curl[y * w + x];
+        absSum += Math.abs(c);
+        signedSum += c;
       }
-      rotation /= Math.max(n, 1);
+      if (absSum <= 0) continue;
+      const rotation = absSum / Math.min(10, h - 1 - surface);
+      const coherence = Math.abs(signedSum) / absSum;
+      // Vortex stretching: dW/dz > 0 in the lowest layer — the updraft
+      // accelerating away from the surface is what tightens a pre-existing
+      // vertical rotation into a funnel. Measured as the jump between the
+      // lowest band and the band just above it, both averaged over two cells.
+      const lowTop = Math.min(surface + 2, h - 1);
+      const highBottom = Math.min(surface + 5, h - 1);
+      const highTop = Math.min(surface + 8, h - 1);
+      let wLow = 0, nLow = 0, wHigh = 0, nHigh = 0;
+      for (let y = surface + 1; y <= lowTop; y++) { wLow += base[(y * w + x) * 4 + 1]; nLow++; }
+      for (let y = highBottom; y <= highTop; y++) { wHigh += base[(y * w + x) * 4 + 1]; nHigh++; }
+      const stretch = (wHigh / Math.max(nHigh, 1)) - (wLow / Math.max(nLow, 1));
       const feed = clamp((cloudCells - 4) / 10, 0, 1) * clamp(cloudMax / 0.8, 0, 1);
-      columns.push({ x, surface, cloudBase, shear, rotation, feed, score: shear * rotation });
+      columns.push({ x, surface, cloudBase, shear, rotation, coherence, stretch, feed, score: shear * rotation });
     }
     columns.sort((a, b) => b.score - a.score);
     return columns;
   }
 
-  function tornadoFormationScan(iterNum)
+  // Harvest an in-flight scan once its fence signaled, then judge the
+  // columns. Called from the frame loop; never blocks.
+  function pollTornadoScan()
   {
-    if (!guiControls.tornadoFormation) {
-      lastTornadoScanNote = '';
+    const batch = tornadoScanReadback.batch;
+    if (!batch)
+      return;
+    const status = gl.clientWaitSync(batch.sync, 0, 0);
+    if (status === gl.WAIT_FAILED) {
+      for (const pack of batch.packs)
+        gl.deleteBuffer(pack.pbo);
+      gl.deleteSync(batch.sync);
+      tornadoScanReadback.batch = null;
+      tornadoScanReadback.syncCapable = false;
       return;
     }
-    // a fixed bar tuned for strong supercells: powerful rotation AND wind shear are both required
+    if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
+      return; // still in flight; the storm keeps its data one frame longer
+    for (const pack of batch.packs) {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack.pbo);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pack.array);
+      gl.deleteBuffer(pack.pbo);
+    }
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.deleteSync(batch.sync);
+    tornadoScanReadback.batch = null;
+    spawnTornadoFromColumns(analyzeTornadoScan(batch.water, batch.base, batch.wall, batch.curl));
+  }
+
+  // Judge the columns (from either the fenced harvest or the synchronous
+  // fallback) and spawn from the best one. Refreshes the parent-storm feed
+  // of every active funnel from the same data.
+  function spawnTornadoFromColumns(columns)
+  {
+    // a fixed bar tuned for strong supercells: powerful rotation AND wind
+    // shear are both required
     const shearThreshold = 0.045 - 0.031 * 0.5;
     const rotationThreshold = 0.0016 - 0.0011 * 0.5;
-    const columns = tornadoColumnScan();
-    // refresh the parent-storm feed for every already-active tornado from the same data
     for (const t of tornadoes) {
       const cellX = clamp(Math.floor(clamp(t.x, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
       const col = columns.find(c => Math.abs(c.x - cellX) <= 2);
@@ -7635,10 +7767,23 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       updateTornadoStatus();
       return;
     }
-    if (tornadoes.length >= MAX_TORNADOES) return;
+    if (tornadoes.length >= MAX_TORNADOES) {
+      updateTornadoStatus();
+      return;
+    }
     const best = columns[0];
     if (best.shear < shearThreshold || best.rotation < rotationThreshold) {
       lastTornadoScanNote = 'Watching: rotation ' + best.rotation.toFixed(4) + ', shear ' + best.shear.toFixed(3);
+      updateTornadoStatus();
+      return;
+    }
+    if (best.coherence < TORNADO_COHERENCE_MIN) {
+      lastTornadoScanNote = 'Watching: rotation lacks a coherent mesocyclone (' + best.coherence.toFixed(2) + ')';
+      updateTornadoStatus();
+      return;
+    }
+    if (best.stretch <= 0.0) {
+      lastTornadoScanNote = 'Watching: low-level updraft is not stretching';
       updateTornadoStatus();
       return;
     }
@@ -7650,28 +7795,190 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       tornado.fed = best.feed;
       tornado.topY = (best.cloudBase + 0.5) / sim_res_y;
       lastTornadoScanNote = 'Tornado genesis at x = ' + Math.round(xTexCoord * sim_res_x);
-      console.log('Tornado genesis: shear', best.shear.toFixed(4), 'rotation', best.rotation.toFixed(5), 'column', best.x);
+      console.log('Tornado genesis: shear', best.shear.toFixed(4), 'rotation', best.rotation.toFixed(5),
+                  'coherence', best.coherence.toFixed(2), 'stretch', best.stretch.toFixed(5), 'column', best.x);
       updateTornadoStatus();
     }
   }
 
+  function tornadoFormationScan(iterNum)
+  {
+    if (!guiControls.tornadoFormation) {
+      lastTornadoScanNote = '';
+      return;
+    }
+    if (tornadoScanReadback.batch)
+      return; // a scan is already flying; pollTornadoScan() harvests it
+    if (tornadoScanReadback.syncCapable && requestTornadoScan())
+      return; // harvested on a later frame; the GPU never makes the CPU wait
+    // Synchronous fallback for devices without pack buffers or fences.
+    const fields = readTornadoScanSync();
+    if (!fields)
+      return;
+    spawnTornadoFromColumns(analyzeTornadoScan(fields.water, fields.base, fields.wall, fields.curl));
+  }
+
   // Read the horizontal wind in the cell just under the parent cloud base —
-  // the level a real funnel is steered by — in cells per iteration. The grid
-  // stores raw velocity in cells per iteration, so this can drift the funnel
-  // with no unit conversion beyond texture coordinates.
-  function readTornadoSteeringWind(cellX, cellY)
+  // the level a real funnel is steered by — in cells per iteration, plus the
+  // wall column under the axis so the funnel can be re-rooted if the terrain
+  // changed. Both go into PIXEL_PACK_BUFFERs behind one fence; pollTornadoSteering()
+  // applies them once the fence signals. The grid stores raw velocity in cells
+  // per iteration, so no unit conversion is needed beyond texture coordinates.
+  function requestTornadoSteering(iterNum)
+  {
+    if (tornadoSteerReadback.batch)
+      return false; // one steering batch in flight at a time
+    const batch = { entries : [], packs : [] };
+    // one entry per funnel that is due this iteration; at most MAX_TORNADOES
+    const due = tornadoes.filter(t => t.windIter === undefined || iterNum - t.windIter >= TORNADO_WIND_INTERVAL);
+    if (due.length === 0)
+      return false;
+    const enqueueRead = (array, framebuffer, attachment, format, type, x, y, w, h) => {
+      const pbo = gl.createBuffer();
+      if (!pbo)
+        return false;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, array.byteLength, gl.STREAM_READ);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.readBuffer(attachment);
+      gl.readPixels(x, y, w, h, format, type, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      batch.packs.push({ array, pbo });
+      return true;
+    };
+    const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    let ok = true;
+    for (const t of due) {
+      const tCellX = clamp(Math.floor(mod(t.x, 1.0) * sim_res_x), 0, sim_res_x - 1);
+      const tSteerRow = clamp(Math.floor(t.topY * sim_res_y) - 1, 1, sim_res_y - 1);
+      const wind = new Float32Array(4);
+      const wall = new Int8Array(4 * sim_res_y);
+      const entry = { tornado : t, cellX : tCellX, wind, wall };
+      const windOk = enqueueRead(wind, frameBuff_1, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT, tCellX, tSteerRow, 1, 1);
+      const wallOk = enqueueRead(wall, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE, tCellX, 0, 1, sim_res_y);
+      if (!windOk || !wallOk) {
+        ok = false;
+        break;
+      }
+      t.windIter = iterNum; // do not re-request while this batch is in flight
+      batch.entries.push(entry);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+    if (!ok || batch.entries.length === 0) {
+      for (const pack of batch.packs)
+        gl.deleteBuffer(pack.pbo);
+      tornadoSteerReadback.syncCapable = false;
+      return false;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) {
+      for (const pack of batch.packs)
+        gl.deleteBuffer(pack.pbo);
+      tornadoSteerReadback.syncCapable = false;
+      return false;
+    }
+    batch.sync = sync;
+    tornadoSteerReadback.batch = batch;
+    gl.flush();
+    return true;
+  }
+
+  // Harvest the steering batch once its fence signaled. Called from the frame
+  // loop; never blocks. Funnels that no longer exist (roped out) are skipped.
+  function pollTornadoSteering()
+  {
+    const batch = tornadoSteerReadback.batch;
+    if (!batch)
+      return;
+    const status = gl.clientWaitSync(batch.sync, 0, 0);
+    if (status === gl.WAIT_FAILED) {
+      for (const pack of batch.packs)
+        gl.deleteBuffer(pack.pbo);
+      gl.deleteSync(batch.sync);
+      tornadoSteerReadback.batch = null;
+      tornadoSteerReadback.syncCapable = false;
+      return;
+    }
+    if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
+      return; // still in flight
+    for (const pack of batch.packs) {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack.pbo);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pack.array);
+      gl.deleteBuffer(pack.pbo);
+    }
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.deleteSync(batch.sync);
+    tornadoSteerReadback.batch = null;
+    const h = sim_res_y;
+    for (const entry of batch.entries) {
+      const t = entry.tornado;
+      if (!tornadoes.includes(t))
+        continue; // roped out before the fence signaled
+      const wind = entry.wind[0];
+      if (Number.isFinite(wind))
+        t.wind = clamp(wind, -2.0, 2.0);
+      let surface = -1;
+      for (let y = h - 1; y >= 0; y--) {
+        if (entry.wall[y * 4 + 1] === 0) { surface = y; break; }
+      }
+      if (surface < 0)
+        continue;
+      const newBaseY = (surface + 1) / h;
+      const delta = newBaseY - t.baseY;
+      if (delta !== 0) {
+        t.baseY = newBaseY;
+        t.topY = clamp(t.topY + delta, t.baseY + 6 / h, 0.98);
+      }
+    }
+  }
+
+  // Synchronous steering-wind sample, used only by the fallback path on
+  // devices without pack buffers or fences.
+  function readTornadoSteeringWindSync(cellX, cellY)
   {
     const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     try {
       gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
       gl.readBuffer(gl.COLOR_ATTACHMENT0); // base texture: horizontal wind in .r
-      gl.readPixels(cellX, cellY, 1, 1, gl.RGBA, gl.FLOAT, tornadoWindValues);
-      return tornadoWindValues[0];
+      const values = tornadoWindValues;
+      gl.readPixels(cellX, cellY, 1, 1, gl.RGBA, gl.FLOAT, values);
+      return values[0];
     } catch (error) {
       console.warn('Tornado steering wind could not be read.', error);
       return null;
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+    }
+  }
+
+  // Refresh the steering-level wind and re-root every due funnel. Uses the
+  // fenced batch when available; otherwise the original synchronous reads.
+  function refreshTornadoSteering(iterNum)
+  {
+    if (tornadoSteerReadback.syncCapable) {
+      requestTornadoSteering(iterNum); // harvested by pollTornadoSteering()
+      return;
+    }
+    for (const t of tornadoes) {
+      if (t.windIter !== undefined && iterNum - t.windIter < TORNADO_WIND_INTERVAL)
+        continue;
+      const steerRow = clamp(Math.floor(t.topY * sim_res_y) - 1, 1, sim_res_y - 1);
+      const cellX = clamp(Math.floor(mod(t.x, 1.0) * sim_res_x), 0, sim_res_x - 1);
+      const wind = readTornadoSteeringWindSync(cellX, steerRow);
+      if (wind !== null && Number.isFinite(wind))
+        t.wind = clamp(wind, -2.0, 2.0);
+      const preSurfaceFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+      const surfaceCell = findTerrainSurfaceCell(cellX);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, preSurfaceFramebuffer);
+      if (surfaceCell >= 0) {
+        const newBaseY = (surfaceCell + 1) / sim_res_y;
+        const delta = newBaseY - t.baseY;
+        if (delta !== 0) {
+          t.baseY = newBaseY;
+          t.topY = clamp(t.topY + delta, t.baseY + 6 / sim_res_y, 0.98);
+        }
+      }
+      t.windIter = iterNum;
     }
   }
 
@@ -7681,6 +7988,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     if (tornadoes.length === 0)
       return;
+    // refresh the steering wind and re-root the column if the terrain under
+    // the funnel has changed (it may drift across hills and valleys). Fenced,
+    // so the frame loop never waits on the GPU.
+    refreshTornadoSteering(iterNum);
     for (const t of tornadoes) {
       t.age++;
       const target = t.fed > 0.30 ? Math.min(1.0, 0.30 + 0.75 * t.fed) : 0.0;
@@ -7690,27 +8001,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const rate = target > t.strength ? 0.016 : 0.009;
       t.strength += (target - t.strength) * rate;
 
-      // refresh the steering wind and re-root the column if the terrain under
-      // the funnel has changed (it may drift across hills and valleys)
-      if (t.windIter === undefined || iterNum - t.windIter >= TORNADO_WIND_INTERVAL) {
-        const steerRow = clamp(Math.floor(t.topY * sim_res_y) - 1, 1, sim_res_y - 1);
-        const cellX = clamp(Math.floor(mod(t.x, 1.0) * sim_res_x), 0, sim_res_x - 1);
-        const wind = readTornadoSteeringWind(cellX, steerRow);
-        if (wind !== null && Number.isFinite(wind))
-          t.wind = clamp(wind, -2.0, 2.0);
-        const preSurfaceFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-        const surfaceCell = findTerrainSurfaceCell(cellX);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, preSurfaceFramebuffer);
-        if (surfaceCell >= 0) {
-          const newBaseY = (surfaceCell + 1) / sim_res_y;
-          const delta = newBaseY - t.baseY;
-          if (delta !== 0) {
-            t.baseY = newBaseY;
-            t.topY = clamp(t.topY + delta, t.baseY + 6 / sim_res_y, 0.98);
-          }
-        }
-        t.windIter = iterNum;
-      }
       // drift with the steering wind: wrap at the world edges like the rest of the sim
       const step = (Number.isFinite(t.wind) ? t.wind : 0.0) / sim_res_x;
       t.x = guiControls.wrapHorizontally ? mod(t.x + step, 1.0) : clamp(t.x + step, 0.0, 0.999999);
@@ -8151,8 +8441,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.9'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.9')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.10'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.10')
   ]);
 
   const [
@@ -8235,7 +8525,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.9').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.10').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -8261,7 +8551,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const airQualityDisplayProgram = createProgram(dispVertexShader, airQualityDisplayShader);
   const humidityDisplayProgram = createProgram(dispVertexShader, humidityDisplayShader);
   const precipDisplayProgram = createProgram(precipDisplayVertexShader, precipDisplayShader);
-  const chargeParticleProgram = createProgram(chargeParticleVertexShader, chargeParticleShader, [ 'position_out', 'charge_out', 'carrier_out', 'age_out', 'seed_out' ]);
+  const chargeParticleProgram = createProgram(chargeParticleVertexShader, chargeParticleShader, [ 'position_out', 'charge_out', 'carrier_out', 'age_out', 'seed_out', 'size_out' ]);
   const chargeParticleDisplayProgram = createProgram(chargeParticleDisplayVertexShader, chargeParticleDisplayShader);
   const universalDisplayProgram = createProgram(dispVertexShader, universalDisplayShader);
   const reflectivityDisplayProgram = createProgram(dispVertexShader, reflectivityDisplayShader);
@@ -8530,8 +8820,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.bindVertexArray(fluidVao);         // set screenfilling rect again
   }
 
-  // Charge particles: same transform-feedback ping-pong as the droplets, five
-  // attribute slots (position, signed charge, carrier sign, age, seed).
+  // Charge particles: same transform-feedback ping-pong as the droplets, six
+  // attribute slots (position, signed charge, carrier sign, age, seed, rime
+  // size 0..1 — graupel hails out of the storm at size 1).
   var chargeParticleEven = true;      // true => chargeParticle*_0 holds the live pool
   var chargeParticles;
 
@@ -8545,6 +8836,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       chargeParticles.push(0.0);  // carrier: 0 inactive
       chargeParticles.push(0.0);  // age
       chargeParticles.push(Math.random()); // seed
+      chargeParticles.push(0.0);  // rime size
     }
   }
 
@@ -8560,12 +8852,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.enableVertexAttribArray(2);
     gl.enableVertexAttribArray(3);
     gl.enableVertexAttribArray(4);
-    const stride = 6 * Float32Array.BYTES_PER_ELEMENT;
+    gl.enableVertexAttribArray(5);
+    const stride = 7 * Float32Array.BYTES_PER_ELEMENT;
     gl.vertexAttribPointer(0, 2, gl.FLOAT, gl.FALSE, stride, 0);
     gl.vertexAttribPointer(1, 1, gl.FLOAT, gl.FALSE, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
     gl.vertexAttribPointer(2, 1, gl.FLOAT, gl.FALSE, stride, 3 * Float32Array.BYTES_PER_ELEMENT);
     gl.vertexAttribPointer(3, 1, gl.FLOAT, gl.FALSE, stride, 4 * Float32Array.BYTES_PER_ELEMENT);
     gl.vertexAttribPointer(4, 1, gl.FLOAT, gl.FALSE, stride, 5 * Float32Array.BYTES_PER_ELEMENT);
+    gl.vertexAttribPointer(5, 1, gl.FLOAT, gl.FALSE, stride, 6 * Float32Array.BYTES_PER_ELEMENT);
 
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, chargeParticleTF_0);
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, chargeParticleBuffer_0);
@@ -8581,11 +8875,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.enableVertexAttribArray(2);
     gl.enableVertexAttribArray(3);
     gl.enableVertexAttribArray(4);
+    gl.enableVertexAttribArray(5);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, gl.FALSE, stride, 0);
     gl.vertexAttribPointer(1, 1, gl.FLOAT, gl.FALSE, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
     gl.vertexAttribPointer(2, 1, gl.FLOAT, gl.FALSE, stride, 3 * Float32Array.BYTES_PER_ELEMENT);
     gl.vertexAttribPointer(3, 1, gl.FLOAT, gl.FALSE, stride, 4 * Float32Array.BYTES_PER_ELEMENT);
     gl.vertexAttribPointer(4, 1, gl.FLOAT, gl.FALSE, stride, 5 * Float32Array.BYTES_PER_ELEMENT);
+    gl.vertexAttribPointer(5, 1, gl.FLOAT, gl.FALSE, stride, 6 * Float32Array.BYTES_PER_ELEMENT);
 
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, chargeParticleTF_1);
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, chargeParticleBuffer_1);
@@ -9291,7 +9587,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.9');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.10');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10170,6 +10466,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       // guiControls.IterPerFrame = 1.0 / timePerIteration * 3600 / 60.0;
 
+
+      // Harvest fenced tornado readbacks regardless of the pause state, so a
+      // batch requested just before the pause can never strand itself. Both
+      // polls are a single clientWaitSync when nothing is in flight.
+      gpuProfiler.cpuBegin('tornado readbacks');
+      pollTornadoScan();
+      pollTornadoSteering();
+      gpuProfiler.cpuEnd('tornado readbacks');
 
       if (!guiControls.paused) { // Simulation part
 
@@ -12117,7 +12421,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.9');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.10');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

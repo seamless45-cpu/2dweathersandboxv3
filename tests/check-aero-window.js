@@ -30,15 +30,23 @@ check('functionality kept: folder accordion still syncs sibling top-level folder
   /function expandExclusive\(folder\)/.test(js));
 check('functionality kept: panel can be fully hidden and reopened',
   /function hideDeck\(/.test(js) && /#deckReopenBtn/.test(js + html + css));
-check('Close Controls tab is put back in flow so overflow clipping cannot hide it',
-  /\.dg\.ac \.dg\.main \.close-button\s*\{[^}]*position:\s*sticky/.test(css) &&
-  /\.dg\.ac \.dg\.main \.close-button\s*\{[^}]*bottom:\s*0/.test(css));
+check('Close Controls bar sits in normal flow as the panel footer, so scrolling can never clip it',
+  /\.dg\.ac \.dg\.main\s*,\s*\.dg\.ac \.dg\.main\.a\s*\{[^}]*display:\s*flex/.test(css) &&
+  /\.dg\.ac \.dg\.main\s*,\s*\.dg\.ac \.dg\.main\.a\s*\{[^}]*flex-direction:\s*column/.test(css) &&
+  /\.dg\.ac \.dg\.main\s*,\s*\.dg\.ac \.dg\.main\.a\s*\{[^}]*overflow:\s*hidden/.test(css) &&
+  /\.dg\.ac \.dg\.main\s*>\s*ul[^}]*overflow-y:\s*auto/.test(css) &&
+  /\.dg\.ac \.dg\.main\s*>\s*ul[^}]*min-height:\s*0/.test(css) &&
+  /\.dg\.ac \.dg\.main \.close-button\s*\{[^}]*position:\s*static/.test(css) &&
+  /\.dg\.ac \.dg\.main \.close-button\s*\{[^}]*flex:\s*0 0 auto/.test(css));
 check('panel and its float wrapper never exceed the viewport in either axis',
   /\.dg\.ac \.dg\.main, \.dg\.ac \.dg\.main\.a\s*\{[^}]*max-width:\s*calc\(100vw - 16px\)/.test(css) &&
   /\.dg\.ac \.dg\.main, \.dg\.ac \.dg\.main\.a\s*\{[^}]*max-height:\s*calc\(100vh - 16px\)/.test(css) &&
   /\.dg\.ac \.dg\.a\s*\{[^}]*max-width:\s*calc\(100vw - 16px\)/.test(css));
-check('panel restores stock scroll behavior when taller than the window',
-  /\.dg\.main\.taller-than-window\s*\{[^}]*overflow-y:\s*auto/.test(css));
+check('the row list, not the panel, scrolls when taller than the window',
+  /\.dg\.ac \.dg\.main(\.a)?\s*>\s*ul\s*\{[^}]*overflow-y:\s*auto/.test(css));
+check('wheel over UI chrome never zooms the world (canvas target only)',
+  /event\.target !== canvas\) \{/.test(app) &&
+  /A wheel over UI chrome/.test(app));
 check('reopen chip lives in the bottom-right corner',
   /#deckReopenBtn\s*\{[^}]*right:\s*16px/.test(css) && /#deckReopenBtn\s*\{[^}]*left:\s*auto/.test(css) &&
   !/#deckReopenBtn\s*\{[^}]*left:\s*50%/.test(css));

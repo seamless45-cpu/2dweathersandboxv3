@@ -1,28 +1,34 @@
 // Cloud-to-ground channel shape harness.
 //
-// The bolt is the oldest artwork in the repo. Its shape is one heading, kicked by
-// its own noise every artwork pixel and pulled back toward straight down - a
-// channel that buzzes down the picture. A two-scale heading (a slow aim for arcs,
-// a fast jag for the buzz) was tried once and taken back out: it bent the channel,
-// but it also thinned the bolt into a wandering line, and a return stroke reads as
-// a *crack* - straight down, hard, and thick. What this file holds in place is
-// therefore the original shape on purpose, the width of the channel, and the fact
-// that the bolt is drawn at all.
+// The bolt is the oldest artwork in the repo. A negative cloud-to-ground channel
+// is a stepped leader: every step kicks the heading by up to +-40 degrees and a
+// slow pull reels it back toward vertical. What a negative CG is not, physically,
+// is straight: observations of negative strokes show a highly tortuous channel
+// that meanders in broad S-curves on its way down, with frequent branching, and
+// so does this one now — the trunk chases a slowly oscillating spine (a few full
+// turns down the column, randomized per bolt) instead of straight-down, and the
+// 1.4 rad buzz rides on top of that spine. Positive cloud-to-ground strokes —
+// straight, single, continuous channels, "bolt from the blue" — are drawn by the
+// procedural external-positive path, not with this tile; this tile is the
+// negative channel. What this file holds in place is therefore the width of the
+// channel, the original step order, the meander with its restoring edge bias,
+// and the fact that the bolt is drawn at all.
 //
 // What it checks:
 //
-//   1. The model. One heading, the original two numbers, the same walk for the
-//      forks, and no leftover of the two-scale version.
+//   1. The model. One jittered walk chasing a meandering spine; the original
+//      two numbers and the sweep amplitude that shapes the curve are named in
+//      CG_SHAPE; no leftover of the old fixed vertical axis.
 //   2. The channel's weight. It is the original 9 pixel channel on the original
 //      2500 x 5000 tile, and asserted on the constant so it cannot quietly become
 //      a hair or a slab. The fork this repo started from halved both and doubled
 //      the brightness gain; the radiance is the same either way, so the check that
 //      matters is pow(lineWidth, 2) and the ratio of the two.
-//   3. The buzz, measured. The real heading arithmetic is ported out of
-//      lightningGenerator.js and run for forty seeded bolts: the heading moves a
-//      third of a radian per pixel and reverses direction many times over the
-//      height - a saw, which is what the original was and what it is again - and
-//      the trunk stays inside the sprite while it does it.
+//   3. The curve, measured. The real heading arithmetic is ported out of
+//      lightningGenerator.js and run for forty seeded bolts: a long-wavelength
+//      meander (the channel bows hundreds of pixels off its chord), the original
+//      third-of-a-radian buzz on top, reversals of direction, and the trunk
+//      always staying inside the sprite.
 //   4. The artwork, drawn. The real generator runs against the stubbed canvas: the
 //      bolt is there, it forks, and it spans the picture.
 //
@@ -58,13 +64,23 @@ const TILE_H = gen.ARTWORK_SIZE.height; // 5000
 
 /* ---------------------------------------------- 1. the model */
 
-check('the heading is the original jittered walk',
+check('the heading is the original jittered walk, on a meandering spine',
   CG.jitter === 1.4 && CG.straighten === 0.08 &&
-  Math.abs(CG.startAngle - Math.PI / 6) < 1e-9 && CG.branchJitter === 0.7,
-  'jitter ' + CG.jitter + ' rad, pull ' + CG.straighten + ', fork jitter ' + CG.branchJitter);
-check('the two-scale heading is gone',
+  Math.abs(CG.startAngle - Math.PI / 6) < 1e-9 && CG.branchJitter === 0.7 &&
+  Number.isFinite(CG.sweepAmp) && CG.sweepAmp > 0 &&
+  Number.isFinite(CG.sweepFreq) && CG.sweepFreq > 0 &&
+  Number.isFinite(CG.edgePull) && CG.edgePull > 0,
+  'jitter ' + CG.jitter + ' rad, pull ' + CG.straighten + ', fork jitter ' + CG.branchJitter +
+    ', sweep ' + CG.sweepAmp + ' rad x ' + CG.sweepFreq + ' turns/column, edge pull ' + CG.edgePull);
+check('the spine is a long-wavelength meander with an edge-restoring bias',
+  /function makeCgSweep\(/.test(source) && /function cgSweepAngle\(/.test(source) &&
+  /spineAngle = cgSweepAngle\(sweep, sweepT, \(startX - width \* 0\.5\) \/ \(width \* 0\.5\)\)/.test(source) &&
+  /angle -= \(angle - spineAngle\) \* CG_SHAPE\.straighten/.test(source) &&
   !/state\.jag/.test(source) && !/aimTarget/.test(source) && !/CG_SHAPE\.bend/.test(source),
-  'a slow aim plus a fast jag bent the channel, and thinned the bolt doing it');
+  'a negative CG meanders like a stepped leader; a hard straight crack is the old look');
+check('the spine feeds the forks tangentially, not straight down',
+  /drawBranch\(nextX, nextY, spineAngle \+ \(Math\.random\(\) - 0\.5\) \* 2\.5/.test(source),
+  'a fork leaves along the local channel direction');
 check('the original step is what runs: next position, then the kick',
   /const nextX = startX \+ Math\.sin\(angle\);\s*\n\s*const nextY = startY \+ Math\.cos\(angle\);\s*\n\s*\n\s*angle \+= \(Math\.random\(\) - 0\.5\) \* CG_SHAPE\.jitter;/
     .test(source),
@@ -96,26 +112,31 @@ check('and it is the only channel width there is now',
 
 /*
  * lightningGenerator.js: the trunk's step. `state.angle` is the heading, `state.x`
- * the chicken scratch this harness walks, which is the channel's own x.
+ * the chicken scratch this harness walks, which is the channel's own x. The spine
+ * is the same `cgSweepAngle` the generator walks toward, including its edge bias.
  */
-function stepTrunk(s, rand) {
+function stepTrunk(s, rand, sweep, useSweep) {
+  const sweepT = s.y >= TILE_H ? 1.0 : (s.y <= 0 ? 0.0 : s.y / TILE_H);
+  const spineAngle = useSweep ? gen.cgSweepAngle(sweep, sweepT, (s.x - TILE_W / 2) / (TILE_W / 2)) : 0.0;
   const nextX = s.x + Math.sin(s.angle);
   s.angle += (rand() - 0.5) * CG.jitter;
-  s.angle -= (s.angle - 0) * CG.straighten;
+  s.angle -= (s.angle - spineAngle) * CG.straighten;
   s.x = nextX;
   return nextX;
 }
 
-function walk(seed) {
+function walk(seed, useSweep = true) {
   const rand = gen.makeRng(seed);
-  const s = { x : TILE_W / 2, angle : CG.startAngle };
+  const sweep = gen.makeCgSweep(rand);
+  const s = { x : TILE_W / 2, y : 0, angle : CG.startAngle };
   let x = s.x, y = 0, minX = x, maxX = x;
   let turnSum = 0, previous = null;
   const track = [];
   while (y < TILE_H) {
     const before = s.angle;
-    x = stepTrunk(s, rand);
+    x = stepTrunk(s, rand, sweep, useSweep);
     y += Math.cos(before);
+    s.y = y;
     track.push(x);
     if (s.angle !== previous) {
       if (previous !== null)
@@ -134,10 +155,17 @@ function walk(seed) {
     if (here)
       sign = here;
   }
-  return { span : maxX - minX, minX, maxX, turns, meanTurn : turnSum / track.length };
+  // max deviation from the chord between the two endpoints
+  const end = track[track.length - 1];
+  const chordMidX = TILE_W / 2 + (end - TILE_W / 2) * 0.5;
+  let bow = 0;
+  for (const px of track)
+    bow = Math.max(bow, Math.abs(px - chordMidX));
+  return { span : maxX - minX, minX, maxX, turns, meanTurn : turnSum / track.length, bow };
 }
 
 const bolts = Array.from({ length : 40 }, (_, i) => walk(1013 + i * 7919));
+const raked = Array.from({ length : 40 }, (_, i) => walk(1013 + i * 7919, false));
 const median = (values) => [ ...values ].sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)];
 
 check('the channel buzzes: it changes heading by about a third of a radian a pixel',
@@ -146,7 +174,15 @@ check('the channel buzzes: it changes heading by about a third of a radian a pix
 check('... and reverses direction many times over the height of the picture',
   median(bolts.map((b) => b.turns)) >= 10,
   'median ' + median(bolts.map((b) => b.turns)) + ' changes of direction over ' + TILE_H + ' px');
-check('the wire it runs down is straight enough to be a wire',
+check('the channel meanders: it bows far off its chord, like a stepped leader',
+  median(bolts.map((b) => b.bow)) > 300,
+  'median bow ' + Math.round(median(bolts.map((b) => b.bow))) + ' artwork px off the chord; ' +
+  'straight-down with the same steps bows ' + Math.round(median(raked.map((b) => b.bow))) + ' px');
+check('... much more than the buzz alone, not just noise',
+  median(bolts.map((b) => b.bow)) > median(raked.map((b) => b.bow)) * 1.5,
+  'swept ' + Math.round(median(bolts.map((b) => b.bow))) + 'px against ' +
+  Math.round(median(raked.map((b) => b.bow))) + 'px with the sweep zeroed out');
+check('the meander stays wide enough to read but inside the picture',
   median(bolts.map((b) => b.span)) < TILE_W * 0.45,
   'median lateral span ' + Math.round(median(bolts.map((b) => b.span))) + ' of ' + TILE_W +
     ' artwork px');

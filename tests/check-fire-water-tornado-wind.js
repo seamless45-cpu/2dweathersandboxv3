@@ -104,14 +104,23 @@ check('steering-wind refresh cadence is defined',
 check('spawned tornadoes start with a zero wind estimate pending the first readback',
   /wind: 0\.0,\s*\n\s*windIter: -1000,/.test(appSource));
 
-check('steering-wind reader samples the base texture just under the parent cloud base',
-  /function readTornadoSteeringWind\(cellX, cellY\)/.test(appSource) &&
-  /readBuffer\(gl\.COLOR_ATTACHMENT0\); \/\/ base texture: horizontal wind in \.r/.test(appSource) &&
-  /gl\.readPixels\(cellX, cellY, 1, 1, gl\.RGBA, gl\.FLOAT, tornadoWindValues\)/.test(appSource));
-
+check('steering-wind sampling is fenced: a pack-buffer batch, harvested when the fence signals',
+  /function requestTornadoSteering\(iterNum\)/.test(appSource) &&
+  /function pollTornadoSteering\(/.test(appSource) &&
+  /pollTornadoSteering\(\);/.test(appSource) &&
+  /fenceSync\(gl\.SYNC_GPU_COMMANDS_COMPLETE/.test(appSource));
+check('...and samples the base texture just under the parent cloud base',
+  /const tSteerRow = clamp\(Math\.floor\(t\.topY \* sim_res_y\) - 1, 1, sim_res_y - 1\);/.test(appSource) &&
+  /frameBuff_1, gl\.COLOR_ATTACHMENT0, gl\.RGBA, gl\.FLOAT, tCellX, tSteerRow, 1, 1/.test(appSource) &&
+  /frameBuff_1, gl\.COLOR_ATTACHMENT2, gl\.RGBA_INTEGER, gl\.BYTE, tCellX, 0, 1, sim_res_y/.test(appSource));
+check('on devices without pack buffers the synchronous reader samples the same cell',
+  /function readTornadoSteeringWindSync\(cellX, cellY\)/.test(appSource) &&
+  /readTornadoSteeringWindSync[\s\S]{0,500}const values = tornadoWindValues/.test(appSource) &&
+  /readTornadoSteeringWindSync[\s\S]{0,600}readPixels\(cellX, cellY, 1, 1, gl\.RGBA, gl\.FLOAT, values\)/.test(appSource));
 check('the reader saves and restores the bound framebuffer',
-  /readTornadoSteeringWind[\s\S]{0,400}previousFramebuffer/.test(appSource) &&
-  /readTornadoSteeringWind[\s\S]{0,800}bindFramebuffer\(gl\.FRAMEBUFFER, previousFramebuffer\)/.test(appSource));
+  /readTornadoSteeringWindSync[\s\S]{0,500}previousFramebuffer/.test(appSource) &&
+  /readTornadoSteeringWindSync[\s\S]{0,700}finally \{\s*\n\s*gl\.bindFramebuffer\(gl\.FRAMEBUFFER, previousFramebuffer\);/.test(appSource) &&
+  /requestTornadoSteering[\s\S]{0,2000}bindFramebuffer\(gl\.FRAMEBUFFER, previousFramebuffer\)/.test(appSource));
 
 check('steering row sits just below the parent cloud base, clamped to the column',
   /const steerRow = clamp\(Math\.floor\(t\.topY \* sim_res_y\) - 1, 1, sim_res_y - 1\);/.test(appSource));
