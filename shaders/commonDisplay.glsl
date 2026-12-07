@@ -15,10 +15,47 @@ const vec3 tempColorPalette[] = vec3[](vec3(1., 0.7, 1.), vec3(1., 0.5, 1.), vec
 
 
 // functions for display shaders
-void drawCursor(vec4 cursor, vec3 view)            // OFF: cursor.w < 1       Normal round: cursor.w 1 to 2         WHOLE WIDTH: cursor.w >= 2         LIGHTNING ROD: cursor.w >= 4
+void drawCursor(vec4 cursor, vec3 view)            // OFF: cursor.w < 1       Normal round: cursor.w 1 to 2         WHOLE WIDTH: cursor.w >= 2         LIGHTNING ROD: cursor.w >= 4         VAPOR GENERATOR: cursor.w >= 6        TORNADO: cursor.w >= 7
 {
   if (cursor.w >= 1.) {                            // draw cursor enabled
-    if (cursor.w >= 4.) {                          // lightning rod placement preview (cursor[2] = rodAttractRadius)
+    if (cursor.w >= 7.) {                          // tornado placement preview: tapered funnel outline (cursor[2] = cloud-base radius in cells)
+      float dx = cursor.x - (cursorWrapHorizontally ? fract(texCoord.x) : texCoord.x);
+      float horizontalDist = abs(dx);
+      float edgeTolX = max(0.0016 / max(view[2], 0.25), texelSize.x * 0.35);
+      float edgeTolY = edgeTolX * (resolution.x / max(resolution.y, 1.0));
+      float columnHeight = 22.0 * texelSize.y;
+      float dy = texCoord.y - cursor.y;            // 0 at the debris tip, positive toward the cloud base
+      float t = clamp(dy / columnHeight, 0.0, 1.0);
+      float halfWidth = mix(1.6, cursor[2], pow(t, 1.55)) * texelSize.y;   // matches the in-sim taper
+      bool onFlank = dy >= 0.0 && dy <= columnHeight &&
+                     abs(horizontalDist - halfWidth) < edgeTolX * 1.35;
+      bool onBase = abs(dy) < edgeTolY * 0.9 && horizontalDist <= halfWidth * 1.5;
+      bool onCloudBase = dy > columnHeight - edgeTolY * 2.5 && dy <= columnHeight + edgeTolY * 1.5 &&
+                         horizontalDist <= cursor[2] * 1.6 && fract(horizontalDist * resolution.x * 0.35) < 0.6; // dashed low deck line
+      if (onFlank || onBase || onCloudBase) {
+        fragmentColor = vec4(0.87, 0.91, 0.97, 1.0);
+      }
+    } else if (cursor.w >= 6.) {                          // vapor generator placement preview (cursor[2] = tip production radius in cells)
+      float dx = cursor.x - (cursorWrapHorizontally ? fract(texCoord.x) : texCoord.x);
+      float horizontalDist = abs(dx);
+      float edgeTolX = max(0.0016 / max(view[2], 0.25), texelSize.x * 0.35);
+      float edgeTolY = edgeTolX * (resolution.x / max(resolution.y, 1.0));
+      float mastHeight = 18.0 * texelSize.y;
+      float dy = texCoord.y - cursor.y;
+      bool onMast = horizontalDist < edgeTolX * 1.7 && dy >= 0.0 && dy <= mastHeight;
+      bool onBase = horizontalDist <= edgeTolX * 5.0 && abs(dy) < edgeTolY * 0.9;
+      if (onMast || onBase) {
+        fragmentColor = vec4(0.93, 0.95, 0.97, 1.0);
+      } else {
+        // dotted production disc edge, centred on the tip (~12 px)
+        vec2 fromTip = vec2(dx, texCoord.y - (cursor.y + mastHeight));
+        fromTip.x *= texelSize.y / texelSize.x; // circle in cell units
+        float radial = length(fromTip);
+        float radius = cursor[2] * texelSize.y;
+        if (abs(radial - radius) < max(edgeTolX, edgeTolY) && fract(atan(fromTip.y, fromTip.x) * 2.5465 + 0.5) < 0.58)
+          fragmentColor = vec4(0.82, 0.96, 1.0, 1.0);
+      }
+    } else if (cursor.w >= 4.) {                   // lightning rod placement preview (cursor[2] = rodAttractRadius)
       // Each displayed tile has its own rod preview; the reach clips at its seam.
       float dx = cursor.x - (cursorWrapHorizontally ? fract(texCoord.x) : texCoord.x);
       float horizontalDist = abs(dx);

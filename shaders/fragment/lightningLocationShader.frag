@@ -146,7 +146,7 @@ vec4 attractToRodWithinRange(vec4 strike, float originX, float minRangeMeters, f
   for (int i = startRod; i < rodCount; i++) {
     vec4 rod = rodDataAt(i);
     if (rod.x > strike.x + maxReach) break;
-    if (rod.z > 1.5) continue; // a generator rod never collects a nearby strike
+    if (rod.z > 1.5) continue; // a lightning generator or vapor generator never collects a nearby strike
     float rodRangeMeters = lightningHorizontalDist(originX, rod.x) * worldWidth;
     if (rodRangeMeters < minRangeMeters || rodRangeMeters > maxRangeMeters)
       continue;

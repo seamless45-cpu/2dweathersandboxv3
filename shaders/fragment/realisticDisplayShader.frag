@@ -64,11 +64,15 @@ layout(location = 3) out vec4 lightningCoverageOutput;
 #include "common.glsl"
 
 // Lightning rods: masts standing on the terrain, placed with the Lightning Rod
-// tool. Rod data is sorted by position for spatial lookup.
+// tool. Vapor generators (z = 3) share this pass: banded vent stacks that emit
+// water vapour from their tip instead of collecting strikes. Rod data is sorted
+// by position for spatial lookup.
 uniform sampler2D rodDataTex; // sorted x, ground y, super-rod flag
 uniform int rodCount;
 uniform float rodThickness;     // half width of the mast, in cells
 uniform float rodHeight;        // height of the mast, in cells
+uniform sampler2D tornadoDataTex; // per active funnel: x, base texCoord, strength, cloud-base texCoord
+uniform int tornadoCount;
 
 vec4 rodDataAt(int index)
 {
@@ -1382,10 +1386,12 @@ void main()
     vec4 rodInfo = rodDataAt(i);
     if (rodInfo.x > right) break;
     vec2 rod = rodInfo.xy;
+    // z = 0 ordinary rod, 1 super rod, 2 lightning generator, 3 vapor generator
     bool isSuperRod = rodInfo.z > 0.5 && rodInfo.z < 1.5;
-    bool isGeneratorRod = rodInfo.z > 1.5;   // lightning generator: domed copper air terminal
+    bool isGeneratorRod = rodInfo.z > 1.5 && rodInfo.z < 2.5;   // domed copper air terminal
+    bool isVaporRod = rodInfo.z > 2.5 && rodInfo.z < 3.5;       // banded vent stack: emits water vapour from the tip
     float thisRodHeight = rodHeight * (isSuperRod ? 1.8 : 1.0);
-    float thisRodThickness = rodThickness * (isSuperRod ? 1.35 : 1.0);
+    float thisRodThickness = rodThickness * (isSuperRod ? 1.35 : (isVaporRod ? 1.75 : 1.0));
     float dyCells = (texCoord.y - rod.y) * resolution.y; // height above surface, in cells
     // Most pixels are nowhere near the mast vertically. Skip wrap arithmetic
     // and all subsequent rod shading/slot reads for those pixels.
@@ -1441,7 +1447,8 @@ void main()
     }
 
     float alongRod = clamp(dyCells / max(thisRodHeight, 1.0), 0.0, 1.0);
-    float mastWidth = max(thisRodThickness * mix(0.92, 0.08, pow(alongRod, 0.85)), 0.24);
+    float tipTaper = isVaporRod ? 0.30 : 0.08; // vapor stacks flare, not needle
+    float mastWidth = max(thisRodThickness * mix(0.92, tipTaper, pow(alongRod, 0.85)), isVaporRod ? 0.30 : 0.24);
     if (alongRod >= 0.80 && alongRod <= 0.835)
       mastWidth = max(mastWidth * 1.65, thisRodThickness * 0.72); // corona / arrester collar ring
     float plinthT = clamp(dyCells / rodBaseCells, 0.0, 1.0);
@@ -1450,7 +1457,24 @@ void main()
     bool onMetal = dyCells >= -0.75 && abs(dxCells) <= halfWidth;
 
       bool domePainted = false;
-      if (isGeneratorRod && dyCells > thisRodHeight - 2.6) {
+      if (isVaporRod && dyCells > thisRodHeight - 1.0) {
+        // Open vent mouth: a dark bore with a thin bright rim, sized like a
+        // real stack opening — much narrower than the mast's flare, flat-capped
+        // by the branch clip rather than ballooning into a sphere.
+        vec2 mouthVec = vec2(dxCells, (dyCells - thisRodHeight) * 1.9);
+        float mouthR = max(thisRodThickness * 0.62, 1.15);
+        float mouthDist = length(mouthVec);
+        if (mouthDist < mouthR) {
+          float bore = smoothstep(mouthR, mouthR * 0.40, mouthDist);
+          vec3 mouthCol = mix(vec3(0.23, 0.24, 0.26), vec3(0.015, 0.015, 0.02), bore);
+          mouthCol += vec3(0.80, 0.83, 0.86) * pow(smoothstep(mouthR * 0.82, mouthR, mouthDist), 3.4) * 0.55; // thin rim light
+          color = mouthCol;
+          shadowLight = max(shadowLight, 0.30);
+          opacity = 1.0;
+          domePainted = true;
+        }
+      }
+      if (!domePainted && isGeneratorRod && dyCells > thisRodHeight - 2.6) {
         // Domed copper air terminal: the strike's target at the very top.
         float domeR = max(thisRodThickness * 2.9, 2.1);
         vec2 domeVec = vec2(dxCells, dyCells - thisRodHeight);
@@ -1468,14 +1492,21 @@ void main()
         }
       }
 
-      if (!domePainted && onMetal && rodInfo.w > lastMetalRodOrder) {
+      if (!domePainted && onMetal && !(isVaporRod && dyCells > thisRodHeight) && rodInfo.w > lastMetalRodOrder) {
       lastMetalRodOrder = rodInfo.w;
       float acrossRod = clamp(abs(dxCells) / max(halfWidth, 1e-4), 0.0, 1.0);
       vec3 matCol;
       if (dyCells < rodBaseCells * 0.72) {
         // Grounded masonry/steel mounting plinth
         matCol = mix(vec3(0.28, 0.30, 0.33), vec3(0.14, 0.15, 0.17), pow(acrossRod, 0.85));
-      } else if (alongRod >= 0.84) {
+      } else if (isVaporRod) {
+        // Aviation warning bands: off-white over faded red-orange
+        float bandPhase = step(0.5, fract(alongRod * 3.5 + 0.22));
+        vec3 bandA = vec3(0.90, 0.88, 0.83);
+        vec3 bandB = vec3(0.66, 0.22, 0.14);
+        matCol = mix(bandA, bandB, bandPhase) * mix(1.08, 0.40, pow(acrossRod, 0.72));
+        matCol += vec3(0.20, 0.20, 0.19) * pow(acrossRod, 4.5);
+      } else if (alongRod >= 0.84 && !isVaporRod) {
         // Copper-bronze air terminal finial tip
         matCol = mix(vec3(0.92, 0.64, 0.36), vec3(0.30, 0.16, 0.08), pow(acrossRod, 0.80));
         matCol += vec3(0.32, 0.20, 0.10) * pow(acrossRod, 3.5);
@@ -1500,8 +1531,16 @@ void main()
       float stormCloud = texture(waterTex, vec2(rod.x, clamp(rod.y + 0.16, 0.0, 0.96)))[CLOUD];
       float ambientIon = clamp(stormCloud * 0.75, 0.0, 1.4) * (0.85 + 0.15 * sin(iterNum * 0.45 + rod.x * 40.0));
       float corona = exp(-tipDistance / max(rodThickness * 1.05, 1.3));
-      vec3 coronaCol = isGeneratorRod ? vec3(1.00, 0.62, 0.22) : vec3(0.38, 0.50, 0.96);
-      rodGlow += coronaCol * corona * (0.28 + 0.60 * ambientIon + strikeGlow * 55.0);
+      if (isVaporRod) {
+        // faint steam shimmer at the mouth; the real vapour is the cloud field itself.
+        // Eased to zero well inside the clip radius so the glow never shows a hard rim.
+        float steam = 0.42 + 0.26 * sin(iterNum * 2.1 + rod.x * 35.0 + sin(iterNum * 0.7 + rod.x * 90.0));
+        float steamFade = 1.0 - smoothstep(rodCoronaReach * 0.35, rodCoronaReach * 0.95, tipDistance);
+        rodGlow += vec3(0.66, 0.72, 0.78) * corona * clamp(steam, 0.06, 1.0) * 0.55 * steamFade;
+      } else {
+        vec3 coronaCol = isGeneratorRod ? vec3(1.00, 0.62, 0.22) : vec3(0.38, 0.50, 0.96);
+        rodGlow += coronaCol * corona * (0.28 + 0.60 * ambientIon + strikeGlow * 55.0);
+      }
     }
 
     // Captured return stroke conducts down the mast to the grounding plinth.
@@ -1513,6 +1552,68 @@ void main()
                       (tipCore * 200.0 + earthingFlash * 140.0 + 2600.0) * (onMetal ? 1.0 : 0.22);
     }
   }
+  }
+
+  // Tornado funnels: a condensation tube from the cloud base to the debris
+  // tip. Wide at the cloud base (the trumpet and the wall cloud above it),
+  // pinching toward the ground as the vortex decays (rope-out). Diagonal
+  // striations phase-shifted by height advect downward to sell the rotation;
+  // the base is stained brown by wrapped debris. Drawn translucent with the
+  // premultiplied compositor further down, over the scene behind it.
+  for (int i = 0; i < tornadoCount; i++) {
+    vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
+    float strength = tornado.z;
+    if (strength < 0.02)
+      continue; // rope-out collapse is not worth shading
+    float baseY = tornado.y;
+    float columnCells = max((tornado.w - baseY) * resolution.y, 1.0);
+    float dyCells = (texCoord.y - baseY) * resolution.y;
+    float dxCells = (mod(texCoord.x - tornado.x + 0.5, 1.0) - 0.5) * resolution.x;
+    float t = clamp(dyCells / columnCells, 0.0, 1.0);      // 0 = debris tip, 1 = cloud base
+    float coreR = mix(2.0, 6.0, strength);
+    float halfWidth = mix(coreR * 1.35, coreR * 3.1, pow(t, 1.55)); // trumpet flare toward the cloud base
+    if (strength < 0.30)
+      halfWidth *= mix(0.55, 1.0, strength / 0.30);                 // rope-out
+    float wallCloudWidth = halfWidth * 1.8;
+
+    if (dyCells >= columnCells && dyCells < columnCells + 1.75 && abs(dxCells) < wallCloudWidth) {
+      // Wall cloud: a scud-dark shelf right above the funnel, ragged edges
+      float scudT = (dyCells - columnCells) / 1.75;
+      float scudNoise = 0.75 + 0.45 * sin(dxCells * 1.7 + sin(dxCells * 4.3 + iterNum * 1.3) * 1.8 + float(i) * 2.4);
+      float scud = (1.0 - scudT) * smoothstep(1.0, 0.25, abs(dxCells) / wallCloudWidth) * scudNoise;
+      color = mix(color, vec3(0.34, 0.34, 0.36), scud * 0.55);
+      opacity = max(opacity, scud * 0.55);
+      continue;
+    }
+    if (dyCells < -0.5 || dyCells > columnCells + 1.75)
+      continue;
+    float ax = abs(dxCells);
+    float debrisSpread = halfWidth * 1.9;
+    // Wide dust bowl hugging the ground: a real debris cloud spreads far
+    // beyond the tube itself, widest at the surface, rolling with the inflow.
+    if (dyCells < columnCells * 0.16 && ax < debrisSpread) {
+      float debrisT = clamp(dyCells / max(columnCells * 0.16, 0.001), 0.0, 1.0);
+      float debrisEdge = 1.0 - smoothstep(debrisSpread * 0.45, debrisSpread, ax);
+      float debrisNoise = 0.78 + 0.42 * sin(dxCells * 2.3 + dyCells * 3.4 + iterNum * 2.2 + sin(dxCells * 5.1 - iterNum * 1.4) * 1.7);
+      float debrisAlpha = debrisEdge * (1.0 - debrisT) * 0.46 * strength * debrisNoise;
+      vec3 debrisCol = vec3(0.52, 0.46, 0.37);          // sunlit dust, browner than the tube
+      color = mix(color, debrisCol, debrisAlpha);
+      opacity = mix(opacity, 1.0, debrisAlpha);
+    }
+    if (ax > halfWidth)
+      continue;
+    float edge = ax / halfWidth;
+    float falloff = 1.0 - smoothstep(0.30, 1.0, edge);  // broad soft edge: a diffuse condensation tube
+    float tipFade = smoothstep(-0.5, 1.6, dyCells);     // no hard outline where the tube meets the debris cloud
+    float helix = sin(dyCells * 0.85 + dxCells * 0.60 + iterNum * 1.9
+                      + sin(dyCells * 0.31 - iterNum * 1.1) * 1.6);
+    float striation = 0.92 + 0.16 * mix(0.4, 1.0, smoothstep(0.0, 0.25, t)) * helix;
+    vec3 funnelCol = mix(vec3(0.60, 0.57, 0.51), vec3(0.84, 0.85, 0.88), t);
+    funnelCol = mix(funnelCol, vec3(0.48, 0.42, 0.33), (1.0 - t) * (1.0 - t) * 0.55); // debris staining, fades upward
+    funnelCol *= striation;
+    float funnelAlpha = falloff * tipFade * mix(0.36, 0.70, strength);
+    color = mix(color, funnelCol, funnelAlpha);   // finalLight applies below, like clouds
+    opacity = mix(opacity, 1.0, funnelAlpha);
   }
 
 
