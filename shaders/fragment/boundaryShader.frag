@@ -258,14 +258,19 @@ void main()
     // cross-section that renders as (a) boundary-layer inflow converging on the
     // axis, strongest at the surface, (b) an intense core updraft that grows
     // with height (vortex stretching, ∂w/∂z > 0 — the mechanism that
-    // intensifies a real tornado), (c) the cyclostrophic suction v²/r, and
-    // (d) debris lofted off the ground inside the circulation.
+    // intensifies a real tornado), (c) the cyclostrophic suction v²/r,
+    // (d) debris lofted off the ground inside the circulation,
+    // (e) a localized screen-plane swirl at the base (the dust dance), and
+    // (f) pressure-deficit condensation of the local water vapor — the funnel
+    // is condensation of real humidity, not a painted tube.
     if (tornadoCount > 0) {
       const float influenceCells = 11.0;   // circulation fades out by this radius
       const float inflowGain = 0.045;      // horizontal convergence per iteration
       const float updraftGain = 0.055;     // core updraft per iteration
       const float cycloGain = 0.022;       // cyclostrophic (v²/r) inward acceleration
-      const float debrisRate = 0.050;      // smoke injected at the tip
+      const float debrisRate = 0.120;      // smoke injected at the tip (dust whirl, visible from range)
+      const float swirlGain = 0.055;       // screen-plane swirl of the base circulation
+      const float condenseRate = 0.030;    // vortex pressure-deficit condensation per iteration
       for (int i = 0; i < tornadoCount; i++) {
         vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
         float strength = tornado.z;
@@ -304,13 +309,38 @@ void main()
           : pow(coreRadius / max(rCells, 0.0001), 1.7);
         float stretch = mix(0.45, 1.45, heightT * heightT);
         base[VY] += strength * updraftGain * core * stretch;
+        // (e) localized swirl: a screen-plane vortex rooted at the base of the
+        // column — the dust dance at a tornado's base. Tangential velocity
+        // perpendicular to the radius vector (CCW, cyclonic), Rankine magnitude
+        // from above, fading with height so the dust orbits low around the
+        // axis; the tangential wind makes the air genuinely circulate and the
+        // existing vorticity-confinement force then feeds on the curl.
+        vec2 radial = vec2(dxCells, dyCells);
+        float radLen = max(length(radial), 0.8);
+        float swirlWeight = max(0.0, 1.0 - dyCells / max(columnCells * 0.45, 3.0));
+        swirlWeight *= swirlWeight;
+        if (swirlWeight > 0.0 && rCells > 0.25) {
+          vec2 tangent = vec2(-radial.y, radial.x) / radLen;
+          base[VX] += tangent.x * vTan * swirlGain * strength * swirlWeight;
+          base[VY] += tangent.y * vTan * swirlGain * strength * swirlWeight;
+        }
+        // (f) vortex condensation: the pressure deficit in the core condenses
+        // the local humidity — THIS is why the funnel is visible. The vapor the
+        // Vapor Generator (and ordinary clouds) put into the air becomes the
+        // funnel's wall cloud; when the feed is cut the cloud rains out and the
+        // funnel vanishes on its own. Capped by the uncondensed water available.
+        float uncondensed = max(water[TOTAL] - water[CLOUD], 0.0);
+        float dryness = clamp(water[TOTAL] * 0.30, 0.0, 1.0); // dry cells condense nothing
+        float condense = min(strength * core * dryness * condenseRate, uncondensed);
+        water[CLOUD] += condense;
         // (d) debris: dust lofted off the surface within the circulation,
-        // carried by the existing smoke field (advection, rain-out, lighting)
-        float debrisHeight = max(columnCells * 0.16, 2.0);
+        // carried by the existing smoke field (advection, rain-out, lighting).
+        // Spread over the lowest ~22% of the column so the dust whirls visibly.
+        float debrisHeight = max(columnCells * 0.22, 3.0);
         if (dyCells < debrisHeight) {
           float groundFactor = clamp(1.0 - dyCells / debrisHeight, 0.0, 1.0);
-          float loft = vTan * inflowH + 0.25 * strength * groundFactor;
-          water[SMOKE] = min(water[SMOKE] + strength * debrisRate * (0.35 + loft) * groundFactor, 6.0);
+          float loft = vTan * (inflowH + swirlWeight * 0.6) + 0.30 * strength * groundFactor;
+          water[SMOKE] = min(water[SMOKE] + strength * debrisRate * (0.35 + loft) * groundFactor, 8.0);
         }
       }
     }
