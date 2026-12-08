@@ -471,7 +471,8 @@ diagnostics, glass scrollbars, dotted Aero focus rings and Segoe UI / Tahoma sys
 typefaces (nothing Microsoft is bundled; `aero-ui.css` falls back to the system stack). The simulation controls live in the
 stock dat.gui panel in the top-right corner, re-skinned as a frosted Aero window
 without changing its control set; its built-in close button hides the whole panel and
-a small Aero-styled reopen button appears at the **bottom-right** corner (it also toggles
+a small, flattened Aero reopen button appears in the **top-right** corner, docked on
+the panel's own slot below the in-sim icon strip (it also toggles
 with the **H** key). The panel never grows past the viewport in either axis (its float
 wrapper carries the same inline width as the panel, so narrow phones cap it too), the
 surface is itself scrollable when its content does not fit, and the Close Controls bar

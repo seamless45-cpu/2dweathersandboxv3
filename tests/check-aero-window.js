@@ -2,7 +2,7 @@
 // The simulation control panel ships as stock dat.gui behavior (Niels747 original
 // control set), re-skinned as a frosted Windows 7 Aero window. This suite pins the
 // behavior: no custom listbox injection, no lucide-check fork, no deck-scan/chamfer
-// sci-fi chrome, and the Aero reopen chip bottom-right.
+// sci-fi chrome, and the Aero reopen chip top-right.
 const fs = require('fs');
 const root = __dirname + '/..';
 const app = fs.readFileSync(root + '/app.js', 'utf8');
@@ -47,8 +47,10 @@ check('the row list, not the panel, scrolls when taller than the window',
 check('wheel over UI chrome never zooms the world (canvas target only)',
   /event\.target !== canvas\) \{/.test(app) &&
   /A wheel over UI chrome/.test(app));
-check('reopen chip lives in the bottom-right corner',
-  /#deckReopenBtn\s*\{[^}]*right:\s*16px/.test(css) && /#deckReopenBtn\s*\{[^}]*left:\s*auto/.test(css) &&
+check('reopen chip docks in the top-right corner, flattened',
+  /#deckReopenBtn\s*\{[^}]*top:\s*74px/.test(css) && /#deckReopenBtn\s*\{[^}]*right:\s*16px/.test(css) &&
+  /#deckReopenBtn\s*\{[^}]*left:\s*auto/.test(css) && /#deckReopenBtn\s*\{[^}]*bottom:\s*/.test(css) === false &&
+  /#deckReopenBtn\s*\{[^}]*height:\s*24px/.test(css) && /#deckReopenBtn\s*\{[^}]*border-radius:\s*3px/.test(css) &&
   !/#deckReopenBtn\s*\{[^}]*left:\s*50%/.test(css));
 // Opening/closing must never move the panel or the chip out of their slots:
 // hideDeck/showDeck fade, they do not translate. A translateY entrance used to

@@ -64,13 +64,17 @@ check('the frame loop never waits for the scan GPU work (fenced PBO batch)',
   /getBufferSubData/.test(appSource) &&
   /function readTornadoScanSync\(/.test(appSource)); // synchronous fallback kept
 check('formation is gated on BOTH shear and rotation — one ingredient is never enough',
-  /const shearThreshold = 0\.045 - 0\.031 \* 0\.5;/.test(appSource) &&
-  /const rotationThreshold = 0\.0016 - 0\.0011 \* 0\.5;/.test(appSource) &&
+  /const shearThreshold = 0\.045;/.test(appSource) &&
+  /const rotationThreshold = 0\.0016;/.test(appSource) &&
   /best\.shear < shearThreshold \|\| best\.rotation < rotationThreshold/.test(appSource));
 check('formation also requires a coherent mesocyclone, not random swirl',
   /const TORNADO_COHERENCE_MIN = 0\.3;/.test(appSource) &&
   /coherence = Math\.abs\(signedSum\) \/ absSum/.test(appSource) &&
   /best\.coherence < TORNADO_COHERENCE_MIN/.test(appSource));
+check('auto-genesis is rate-limited: a cooldown separates one funnel from the next',
+  /const TORNADO_GENESIS_COOLDOWN = 900;/.test(appSource) &&
+  /iterNum - lastTornadoGenesisIteration < TORNADO_GENESIS_COOLDOWN/.test(appSource) &&
+  /lastTornadoGenesisIteration = Number\.isFinite\(iterNum\)/.test(appSource));
 check('formation requires low-level vortex stretching (dW/dz > 0), the actual spin-up mechanism',
   /stretch = \(wHigh \/ Math\.max\(nHigh, 1\)\) - \(wLow \/ Math\.max\(nLow, 1\)\)/.test(appSource) &&
   /best\.stretch <= 0\.0/.test(appSource));
@@ -91,14 +95,22 @@ check('per-funnel steering and terrain re-roots are fenced too, not synchronous 
   /pollTornadoSteering\(\);/.test(appSource) &&
   /function refreshTornadoSteering\(/.test(appSource));
 check('existing funnels are re-pinned to the real cloud base and fed by the storm',
-  /t\.topY = \(col\.cloudBase \+ 0\.5\) \/ sim_res_y;/.test(appSource) && /t\.fed = 0; \/\/ storm gone: spin it down/.test(appSource));
+  /t\.topY = \(col\.cloudBase \+ 0\.5\) \/ sim_res_y;/.test(appSource) &&
+  /t\.fed = Math\.max\(0\.0, \(t\.fed \|\| 0\.0\) \* 0\.5 - 0\.02\);/.test(appSource) &&
+  /Math\.abs\(c\.x - cellX\) <= 5/.test(appSource));
 
 /* ------------------------------------------------------------ lifecycle */
 
 check('stretching: spin-up outpaces spin-down (angular-momentum intensification)',
-  /const rate = target > t\.strength \? 0\.016 : 0\.009;/.test(appSource));
+  /const rate = target > t\.strength \? 0\.016 : \(ropeOut > 0 \? 0\.014 : 0\.009\);/.test(appSource));
 check('starved funnels rope out and are dropped',
   /tornadoes = tornadoes\.filter\(t => t\.strength >= 0\.02 \|\| t\.age < 60\);/.test(appSource));
+check('every funnel rolls a lifespan at spawn and ropes out over the last stretch of it',
+  /const TORNADO_BASE_LIFESPAN = 2000;/.test(appSource) &&
+  /const TORNADO_LIFESPAN_SPREAD = 0\.35;/.test(appSource) &&
+  /maxAge: Math\.round\(TORNADO_BASE_LIFESPAN \* lifespanRoll\),/.test(appSource) &&
+  /const ropeOut = clamp\(\(lifeFrac - 0\.72\) \/ 0\.28, 0, 1\);/.test(appSource) &&
+  /target \*= 1\.0 - ropeOut;/.test(appSource));
 check('spawn strength is low; the storm does the intensifying',
   /spawnTornado\(xTexCoord, 0\.18\);/.test(appSource));
 
@@ -127,10 +139,13 @@ check('the funnel actually swirls: screen-plane tangential wind rooted at the ba
   /vec2 tangent = vec2\(-radial\.y, radial\.x\) \/ radLen;/.test(boundaryShader) &&
   /base\[VX\] \+= tangent\.x \* vTan \* swirlGain \* strength \* swirlWeight;/.test(boundaryShader) &&
   /base\[VY\] \+= tangent\.y \* vTan \* swirlGain \* strength \* swirlWeight;/.test(boundaryShader));
-check('debris is injected at the tip into the existing smoke field, spread and strong',
+check('debris is injected at the tip into the existing smoke field, spread but never into fire territory',
   /float debrisHeight = max\(columnCells \* 0\.22, 3\.0\);/.test(boundaryShader) &&
   /const float debrisRate = 0\.120;/.test(boundaryShader) &&
-  /water\[SMOKE\] = min\(water\[SMOKE\] \+ strength \* debrisRate \* \(0\.35 \+ loft\) \* groundFactor, 8\.0\);/.test(boundaryShader));
+  /const float debrisSmokeCap = 2\.4;/.test(boundaryShader) &&
+  /float debrisHeadroom = max\(debrisSmokeCap - water\[SMOKE\], 0\.0\);/.test(boundaryShader) &&
+  /water\[SMOKE\] \+= min\(strength \* debrisRate \* \(0\.35 \+ loft\) \* groundFactor, debrisHeadroom\);/.test(boundaryShader) &&
+  !/water\[SMOKE\] = min\(water\[SMOKE\] \+ strength \* debrisRate/.test(boundaryShader));
 check('a slot with zero strength injects nothing',
   /if \(strength < 0\.02\)\s*\n\s*continue;/.test(boundaryShader) &&
   /if \(tornadoCount > 0\) \{/.test(boundaryShader));

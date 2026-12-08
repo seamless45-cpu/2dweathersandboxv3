@@ -132,7 +132,8 @@
   /* ================= Control panel: true hide / show =================
    * dat.gui's built-in close button only collapses the rows (ul.closed).
    * The close path hides the whole control panel completely and a small
-   * Aero reopen button appears at the bottom-right corner.
+   * Aero reopen button appears in the top-right corner, on the
+   * panel's own slot.
    * The dat.gui "H" shortcut is intercepted so both paths stay in sync. */
   function deckAc() {
     return document.querySelector('.dg.ac');
