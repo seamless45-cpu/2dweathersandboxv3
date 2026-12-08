@@ -6,7 +6,7 @@ const root = path.join(__dirname, '..');
 const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
 const shader = fs.readFileSync(path.join(root, 'shaders/fragment/realisticDisplayShader.frag'), 'utf8');
 const assert = require('assert');
-assert.match(app, /hdrQuality : '100%',/);
+assert.match(app, /hdrQuality : '75%',/);
 assert.match(app, /motionBlurEnabled : false,/);
 // Loading overlays a saved choice onto defaults, rather than forcing either value.
 assert.match(app, /guiControls = \{ \.\.\.guiControls_default, \.\.\.JSON\.parse\(strGuiControls\) \}/);

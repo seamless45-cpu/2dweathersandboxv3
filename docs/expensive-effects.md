@@ -153,8 +153,11 @@ report includes `zoom: cam.curZoom`.
 - Bilinear wall sampling shared with the old `wallTex` tap (reused bilerp taps).
 - The 1×1 lightning-active flag skipping per-pixel slot scans on clear sky.
 - Fenced, batched readbacks (stations, precipitation count, manual strikes, tornado formation scan and steering wind).
-- The 100% HDR + 100% bloom default — a deliberate quality decision; the Balanced
-  preset (75%/50%) is the sanctioned weaker-GPU path.
+- The Balanced preset (75% HDR / 50% bloom) as the factory default — the
+  sanctioned weaker-GPU path is what fresh installs now get; Quality and
+  Extreme remain one click away, and saved settings are never overridden.
+  (The out-of-the-box 100%/100% default made every device do maximum work,
+  which is why the sim felt laggy regardless of hardware.)
 - Volumetric cloud lighting is **no longer present** (removed this branch); the
   default quality preset no longer carries it.
 
