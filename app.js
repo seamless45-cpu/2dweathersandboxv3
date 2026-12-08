@@ -697,18 +697,18 @@ const guiControls_default = {
   IterPerFrame : 10,
   auto_IterPerFrame : true,
   autoFpsTarget : '120',
-  // Balanced is the factory default (75% HDR / 50% bloom): smooth on ordinary
-  // hardware, and the sanctioned weaker-GPU path from the perf audit. Extreme /
-  // Quality stay one click away; saved settings are never overridden.
-  performancePreset : 'Balanced',
-  // Native-resolution HDR available via Quality/Extreme; Balanced renders 75%.
-  hdrQuality : '75%',
+  // Full quality is the factory default: 100% HDR + 100% bloom with Bloom Effects on —
+  // the out-of-the-box path this app is tuned for. Extreme/Quality stay one click away,
+  // as do the cheaper Balanced/Performance paths; saved settings are never overridden.
+  performancePreset : 'Custom',
+  // Native-resolution HDR.
+  hdrQuality : '100%',
   spatialUpscalingEnabled : false, // explicit opt-in to a lower HDR render resolution
   // Zoomed-out 2x HDR renders the scene at 2x canvas size below ~0.75 zoom (4x the scene
   // pixels, plus a 2x coverage re-render — the lightning looks sharper but the fill cost
   // quadruples). Off by default: opt in if your GPU can take it.
   zoomSupersampleEnabled : false,
-  bloomQuality : '50%',
+  bloomQuality : '100%',
   bloomEnabled : true,
   filmicToneMapping : false,
   fxaaEnabled : false,
@@ -8506,8 +8506,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.15'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.15')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.16'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.16')
   ]);
 
   const [
@@ -8590,7 +8590,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.15').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.16').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9664,7 +9664,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.15');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.16');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12518,7 +12518,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.15');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.16');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
