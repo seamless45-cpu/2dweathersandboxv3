@@ -34,7 +34,7 @@ const code=['frameRateFromIntervals','measureAnimationFrameCeiling','automaticSi
  assert.equal(auto(50,60,'120',60),50);assert.equal(auto(1,1,'120',60),1);
  assert.match(s,/if \(guiControls\.auto_IterPerFrame && !airplaneMode\)/);
  assert.match(s,/if \(!guiControls\.paused\) \{[\s\S]*automaticSimulationIterations\(/);
- assert.match(s,/guiControls = \{ \.\.\.guiControls_default, \.\.\.JSON\.parse\(strGuiControls\) \}/);
+ assert.match(s,/const parsed = JSON\.parse\(strGuiControls\)/);assert.match(s,/guiControls = \{ \.\.\.guiControls_default, \.\.\.parsedGuiControls \}/);
  assert(!/guiControls\.autoFpsTarget\s*=(?!=)/.test(s.slice(s.indexOf('  function calcFps()'),s.indexOf('  function calcFps()')+3000)));
  assert.match(s,/measuredSimulationStepsPerSecond = Math\.round\(\(iterNum - lastPerformanceIterationNum\) \/ elapsed\)/);
  console.log('Auto simulation throughput, refresh ceilings, saved settings and timer normalization passed');
