@@ -210,9 +210,11 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
  * live backdrop blur there costs a re-blur of the full panel every frame).
  * The menu keeps real glass; this surface does not.
  * The panel never exceeds the viewport in either axis: max-height/max-width
- * constrain it, and overflow-y:auto is applied directly so the scrollbar
- * can't be missed at init (stock's taller-than-window class does the same
- * on resize, but only after a transitionend/resize happens to run).
+ * constrain it. The panel itself is a flex column: the row list (the only
+ * scrolling region) takes the flexible height with min-height:0, and the
+ * Close Controls bar is a static footer beneath it. The open/close control
+ * can therefore never be clipped by the scrollport, by sticky-positioning
+ * quirks, or by the rounded corners — it is always fully visible.
  * ============================================================ */
 .dg.ac { z-index: 1000 !important; }
 .dg.ac .dg.main, .dg.ac .dg.main.a {
@@ -229,28 +231,44 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
   margin: 8px !important;
   max-height: calc(100vh - 16px) !important; /* never taller than the screen: stock only proved this on resize */
   max-width: calc(100vw - 16px) !important;  /* never wider than the screen (391px+ phones) */
-  overflow: hidden;
-  overflow-y: auto !important; /* same semantics as stock taller-than-window, so the panel can't miss it at init */
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important; /* the panel itself never scrolls; the row list does */
 }
+/* The row list is the only scrolling region inside the panel. min-height:0
+ * lets a flex child shrink below its content height; without it the panel
+ * would refuse to shrink below the rows and overflow the viewport. */
+.dg.ac .dg.main > ul, .dg.ac .dg.main.a > ul {
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #8fb4cd rgba(255,255,255,.35);
+}
+.dg.ac .dg.main > ul::-webkit-scrollbar, .dg.ac .dg.main.a > ul::-webkit-scrollbar { width: 10px; }
+.dg.ac .dg.main > ul::-webkit-scrollbar-track, .dg.ac .dg.main.a > ul::-webkit-scrollbar-track { background: rgba(255,255,255,.35); border-radius: 6px; }
+.dg.ac .dg.main > ul::-webkit-scrollbar-thumb, .dg.ac .dg.main.a > ul::-webkit-scrollbar-thumb { background: linear-gradient(180deg, #dcebf5, #8fb4cd); border: 1px solid rgba(30, 52, 72, .45); border-radius: 6px; }
 .dg.ac .dg.a { max-width: calc(100vw - 16px) !important; } /* the float wrapper carries the same inline width */
-.dg.ac .dg.main.taller-than-window { overflow-y: auto !important; }
+.dg.ac .dg.main.taller-than-window { overflow: hidden !important; } /* the flex footer replaces stock's scroll-with-footer model */
 
 /* The stock "Close Controls" tab is position:absolute with no inset, so it
  * lands below the panel's bottom edge. Stock lets it hang visibly outside
- * the panel (no overflow clipping); Aero clips it with overflow:hidden +
- * rounded corners, slicing the tab into an invisible 1px sliver. Put it back
- * in flow — it reads as the panel's caption bar — and pin it to the panel's
- * visible bottom edge while scrolling, so the bar can never end up below
- * the fold (window shorter than the panel, folders expanded at load). */
+ * the panel (no overflow clipping); Aero clips anything outside its rounded
+ * frame. With the flex column above, the tab sits in normal flow as the
+ * panel's bottom bar: it reads as the caption bar's twin, stays pinned
+ * below the scrolling rows, and can never be clipped by the scrollport —
+ * no sticky-positioning quirk applies when it is already in flow. */
 .dg.ac .dg.main .close-button {
-  position: sticky !important;
-  bottom: 0 !important;
+  position: static !important;
+  flex: 0 0 auto;
   z-index: 6;
   width: 100% !important;
   left: auto !important;
   margin: 0 !important;
   border: 0 !important;
-  border-radius: 0 !important;
+  border-radius: 0 0 7px 7px !important; /* follow the panel's rounded bottom edge */
+  border-top: 1px solid rgba(74, 96, 120, .35) !important;
 }
 
 /* The width-drag grip is meaningless on an auto-width glass panel. */

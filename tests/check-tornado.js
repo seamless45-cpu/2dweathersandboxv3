@@ -50,15 +50,30 @@ check('placement requires real terrain under the axis',
 
 /* ------------------------------------------------- genesis (formation scan) */
 
-check('the genesis scan reads cloud depth, wind shear, low-level rotation and terrain',
-  /readBuffer\(gl\.COLOR_ATTACHMENT1\); \/\/ water: cloud water in \.g/.test(appSource) &&
-  /readBuffer\(gl\.COLOR_ATTACHMENT0\); \/\/ base: horizontal wind in \.r/.test(appSource) &&
-  /curlFrameBuff[\s\S]{0,120}?gl\.RED, gl\.FLOAT/.test(appSource) &&
-  /COLOR_ATTACHMENT2/.test(appSource));
+check('the genesis scan reads cloud depth, wind shear, low-level rotation and terrain — asynchronously',
+  /function requestTornadoScan\(/.test(appSource) &&
+  /frameBuff_1, gl\.COLOR_ATTACHMENT1, gl\.RGBA, gl\.FLOAT/.test(appSource) &&   // water: cloud water in .g
+  /frameBuff_1, gl\.COLOR_ATTACHMENT0, gl\.RGBA, gl\.FLOAT/.test(appSource) &&   // base: wind in .r, vertical motion in .g
+  /curlFrameBuff, gl\.COLOR_ATTACHMENT0, gl\.RED, gl\.FLOAT/.test(appSource) &&  // out-of-plane vorticity
+  /frameBuff_1, gl\.COLOR_ATTACHMENT2, gl\.RGBA_INTEGER, gl\.BYTE/.test(appSource) && // wall: solid
+  /function pollTornadoScan\(/.test(appSource) &&
+  /pollTornadoScan\(\);/.test(appSource));
+check('the frame loop never waits for the scan GPU work (fenced PBO batch)',
+  /tornadoScanReadback \= \{ batch : null/.test(appSource) &&
+  /fenceSync\(gl\.SYNC_GPU_COMMANDS_COMPLETE/.test(appSource) &&
+  /getBufferSubData/.test(appSource) &&
+  /function readTornadoScanSync\(/.test(appSource)); // synchronous fallback kept
 check('formation is gated on BOTH shear and rotation — one ingredient is never enough',
   /const shearThreshold = 0\.045 - 0\.031 \* 0\.5;/.test(appSource) &&
   /const rotationThreshold = 0\.0016 - 0\.0011 \* 0\.5;/.test(appSource) &&
   /best\.shear < shearThreshold \|\| best\.rotation < rotationThreshold/.test(appSource));
+check('formation also requires a coherent mesocyclone, not random swirl',
+  /const TORNADO_COHERENCE_MIN = 0\.3;/.test(appSource) &&
+  /coherence = Math\.abs\(signedSum\) \/ absSum/.test(appSource) &&
+  /best\.coherence < TORNADO_COHERENCE_MIN/.test(appSource));
+check('formation requires low-level vortex stretching (dW/dz > 0), the actual spin-up mechanism',
+  /stretch = \(wHigh \/ Math\.max\(nHigh, 1\)\) - \(wLow \/ Math\.max\(nLow, 1\)\)/.test(appSource) &&
+  /best\.stretch <= 0\.0/.test(appSource));
 check('only deep convection qualifies as a parent storm',
   /if \(cloudBase < 0 \|\| cloudCells < 6 \|\| cloudMax < 0\.40\) continue; \/\/ no deep convection/.test(appSource));
 check('the formation bar is fixed; the Formation Sensitivity knob is gone',
@@ -68,6 +83,11 @@ check('the genesis toggle defaults into guiControls_default so old save files ke
   /tornadoFormation : true,/.test(appSource));
 check('the toggle gates the scan outright',
   /if \(!guiControls\.tornadoFormation\) \{/.test(appSource));
+check('per-funnel steering and terrain re-roots are fenced too, not synchronous reads',
+  /function requestTornadoSteering\(/.test(appSource) &&
+  /function pollTornadoSteering\(/.test(appSource) &&
+  /pollTornadoSteering\(\);/.test(appSource) &&
+  /function refreshTornadoSteering\(/.test(appSource));
 check('existing funnels are re-pinned to the real cloud base and fed by the storm',
   /t\.topY = \(col\.cloudBase \+ 0\.5\) \/ sim_res_y;/.test(appSource) && /t\.fed = 0; \/\/ storm gone: spin it down/.test(appSource));
 
