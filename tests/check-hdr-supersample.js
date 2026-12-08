@@ -43,8 +43,8 @@ function check(name, ok, detail) {
 check('shared render-quality map exposes 150% and 200% HDR supersampling',
   /const RENDER_QUALITY_SCALES = \{[^}]*'150%': 1\.5, '200%': 2\.0\}/.test(appSource));
 
-check('fresh default renders Balanced (75% HDR / 50% bloom)',
-  /hdrQuality : '75%',/.test(appSource) && /bloomQuality : '50%',/.test(appSource) && /performancePreset : 'Balanced',/.test(appSource));
+check('fresh default renders full quality (100% HDR / 100% bloom, Bloom Effects on)',
+  /hdrQuality : '100%',/.test(appSource) && /bloomQuality : '100%',/.test(appSource) && /performancePreset : 'Custom',/.test(appSource) && /bloomEnabled : true,/.test(appSource));
 
 check('Extreme preset renders HDR at 150% out of the box',
   /Extreme: \{\s*\n\s*hdrQuality: '150%',/.test(appSource));

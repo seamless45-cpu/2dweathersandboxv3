@@ -9,5 +9,5 @@ assert.match(adv,/if \(airplaneValues\[3\] < 0\.0 \|\| airplaneValues\[3\] > 0\.
 assert.match(light,/if \(isExternalPositive \|\| isCloudToCloud\) \{[\s\S]*?lightningFlickers/);
 assert.match(light,/if \(isCloudToCloud\) \{\s*ccTailFade/);
 assert.match(light,/if \(isExternalPositive\) \{\s*float extTailFade/);
-assert.match(app,/hdrQuality : '75%',/);assert.match(app,/motionBlurEnabled : false,/);
-console.log('Inactive simulation controls and lightning variant fast paths are guarded; display defaults now Balanced');
+assert.match(app,/hdrQuality : '100%',/);assert.match(app,/motionBlurEnabled : false,/);
+console.log('Inactive simulation controls and lightning variant fast paths are guarded; display defaults are full quality');
