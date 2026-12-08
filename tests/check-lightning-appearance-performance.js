@@ -9,7 +9,8 @@ const assert = require('assert');
 assert.match(app, /hdrQuality : '75%',/);
 assert.match(app, /motionBlurEnabled : false,/);
 // Loading overlays a saved choice onto defaults, rather than forcing either value.
-assert.match(app, /guiControls = \{ \.\.\.guiControls_default, \.\.\.JSON\.parse\(strGuiControls\) \}/);
+assert.match(app, /const parsed = JSON\.parse\(strGuiControls\)/);
+assert.match(app, /guiControls = \{ \.\.\.guiControls_default, \.\.\.parsedGuiControls \}/);
 assert.doesNotMatch(app, /guiControls\.motionBlurEnabled = (?:true|false);/);
 // Both IC polarities share the clipped upstream-artwork renderer.
 const adaptedStart = shader.indexOf('vec3 displayAdaptedFlash(');

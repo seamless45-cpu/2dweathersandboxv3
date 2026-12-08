@@ -5712,7 +5712,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function setupDatGui(strGuiControls)
   {
     datGui = new dat.GUI();
-    guiControls = { ...guiControls_default, ...JSON.parse(strGuiControls) }; // load settings object
+    let parsedGuiControls = {};
+    try {
+      const parsed = JSON.parse(strGuiControls);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+        parsedGuiControls = parsed;
+    } catch (error) {
+      console.error('The saved settings could not be parsed; falling back to the default settings.', error);
+    }
+    guiControls = { ...guiControls_default, ...parsedGuiControls }; // load settings object
     const renderQualityScales = RENDER_QUALITY_SCALES;
     if (!Object.prototype.hasOwnProperty.call(renderQualityScales, guiControls.hdrQuality))
       guiControls.hdrQuality = '75%';
@@ -8498,8 +8506,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.14'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.14')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.15'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.15')
   ]);
 
   const [
@@ -8582,7 +8590,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.14').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.15').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9656,7 +9664,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.14');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.15');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10235,9 +10243,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const precipitationCountReadback = createPrecipitationCountReadback(gl, NUM_DROPLETS, compactPrecipitationFeedback);
   function applyPrecipitationCount(result) {
     if (!result || result.generation !== precipitationBufferGeneration) return;
-    guiControls.inactiveDroplets = result.count;
+    if (!Number.isFinite(result.count)) { // never let a bad readback poison the GUI, the spawn rate or a save file
+      console.warn('Ignoring non-finite precipitation droplet count:', result.count);
+      return;
+    }
+    const sanitizedCount = Math.min(Math.max(result.count, 0), NUM_DROPLETS);
+    guiControls.inactiveDroplets = sanitizedCount;
     gl.useProgram(precipitationProgram);
-    gl.uniform1f(getUniformLoc(precipitationProgram, 'inactiveDroplets'), result.count);
+    gl.uniform1f(getUniformLoc(precipitationProgram, 'inactiveDroplets'), sanitizedCount);
   }
   const countedSlotStartIter = new Float64Array(numLightningSlots);
   const lightningDataValues = new Float32Array(numLightningSlots * 2 * 4);
@@ -12315,7 +12328,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       let t = tiltDeg * degToRad;                                       // axis tilt in radians
       let l = guiControls.latitude * degToRad;                          // latitude
 
-      guiControls.sunAngle = Math.asin(Math.sin(t) * Math.sin(l) + Math.cos(t) * Math.cos(l) * Math.sin(timeOfDayRad)) * radToDeg;
+      // sin(t)sin(l) + cos(t)cos(l)sin(phase) can round slightly past ±1 in floating point;
+      // clamp like the hourAngleSin calculation above so the sun angle can't become NaN.
+      const sunAsinArg = Math.min(1.0, Math.max(-1.0, Math.sin(t) * Math.sin(l) + Math.cos(t) * Math.cos(l) * Math.sin(timeOfDayRad)));
+      guiControls.sunAngle = Math.asin(sunAsinArg) * radToDeg;
 
       if (guiControls.latitude - tiltDeg < 0.0) {
         // If sun is to the north, flip angle
@@ -12381,7 +12397,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       weatherStationsPositions[i * 2 + 1] = weatherStations[i].getYpos();
     }
 
-    let strGuiControls = JSON.stringify(guiControls);
+    // JSON.stringify emits raw NaN/Infinity tokens for non-finite numbers, which JSON.parse
+    // then rejects — the save would be unloadable. Fall back to the default for the offending key.
+    let strGuiControls = JSON.stringify(guiControls, (key, value) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        const fallback = guiControls_default[key];
+        return (typeof fallback === 'number' && Number.isFinite(fallback)) ? fallback : 0;
+      }
+      return value;
+    });
     let saveDataArray = [
       Uint16Array.of(sim_res_x), Uint16Array.of(sim_res_y), baseTextureValues, waterTextureValues, wallTextureValues,
       precipBufferValues, Uint16Array.of(weatherStations.length), weatherStationsPositions, strGuiControls
@@ -12494,7 +12518,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.14');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.15');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
