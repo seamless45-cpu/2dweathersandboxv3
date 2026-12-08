@@ -46,8 +46,14 @@ check('Render Charge Particles is wired into the Physics folder (not Performance
 
 // --- 2. the compute pass only bills while a charge toggle is on ----------
 check('compute pass is gated on charge toggles only',
-  /if \(guiControls\.chargeParticleLightning \|\| guiControls\.showChargeParticles\) \{/.test(app) &&
+  /if \(chargeParticleProgram && \(guiControls\.chargeParticleLightning \|\| guiControls\.showChargeParticles\)\) \{/.test(app) &&
   !/if \(guiControls\.enablePrecipitation \|\| guiControls\.chargeParticleLightning\) \{/.test(app));
+check('charge particle programs fail soft — a stale-cache shader never aborts boot',
+  /let chargeParticleProgram = null;/.test(app) &&
+  /let chargeParticleDisplayProgram = null;/.test(app) &&
+  /chargeParticleProgram = createProgram\(chargeParticleVertexShader, chargeParticleShader/.test(app) &&
+  /catch \(error\) \{\s*\n\s*console\.warn\('Charge particles unavailable/.test(app) &&
+  /if \(guiControls\.showChargeParticles && chargeParticleDisplayProgram\) \{/.test(app));
 
 // --- 3. reworked physics: Takahashi reversal + collision charging --------
 check('reversal temperature follows the grid model (mix(-20, -8))',

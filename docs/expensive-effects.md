@@ -218,5 +218,11 @@ report includes `zoom: cam.curZoom`.
   the transform-feedback varyings list (`..., 'seed_out', 'size_out'`) and the
   `layout(location = 5)` declarations in both charge-particle programs. An
   extra slot means touching all five or the display reads garbage.
+- The charge-particle programs are created fail-soft (try/catch around the
+  transform-feedback `createProgram`). A stale shader served next to a fresh
+  `app.js` (the service worker's stale-while-revalidate window) can otherwise
+  link an older vertex shader that lacks a requested varying and abort the
+  whole boot. On failure `chargeParticleProgram` / `chargeParticleDisplayProgram`
+  stay null, every use is skipped and the Physics toggles refuse to engage.
 - Keep the query-stripped cache-key design of the service worker in mind: freshness
   comes from the `VERSION` lifecycle, never from the HTTP layer.

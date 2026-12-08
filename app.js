@@ -6244,13 +6244,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       .add(guiControls, 'chargeParticleLightning')
       .name('Charge Particle Discharge')
       .listen()
-      .onChange(function() {});
+      .onChange(function() {
+        // The programs failed to initialize (e.g. a stale cached shader); the
+        // toggle must not engage a path the GPU cannot run.
+        if (guiControls.chargeParticleLightning && !chargeParticleProgram) {
+          guiControls.chargeParticleLightning = false;
+          chargeParticleDischargeController.updateDisplay();
+        }
+      });
     if (chargeParticleDischargeController.domElement)
       chargeParticleDischargeController.domElement.title = 'Ice crystals (lofted, positive) and graupel (settling, negative) germinate in the supercooled mixed-phase layer, gather charge, and recombine into their own discharges when they reach the breakdown floor. Restroke count scales with the charge that recombined.';
     const showChargeParticlesController = physics_folder
       .add(guiControls, 'showChargeParticles')
       .name('Render Charge Particles')
-      .listen();
+      .listen()
+      .onChange(function() {
+        if (guiControls.showChargeParticles && !chargeParticleDisplayProgram) {
+          guiControls.showChargeParticles = false;
+          showChargeParticlesController.updateDisplay();
+        }
+      });
     if (showChargeParticlesController.domElement)
       showChargeParticlesController.domElement.title = 'Shows or hides the charged-particle glints drifting through the mixed-phase layer. Hiding them skips their display draw; the carriers still drift, charge and discharge on their own field lines. Every charge toggle in this folder is off by default.';
 
@@ -8482,8 +8495,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.12'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.12')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.13'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.13')
   ]);
 
   const [
@@ -8566,7 +8579,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.12').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.13').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -8592,8 +8605,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const airQualityDisplayProgram = createProgram(dispVertexShader, airQualityDisplayShader);
   const humidityDisplayProgram = createProgram(dispVertexShader, humidityDisplayShader);
   const precipDisplayProgram = createProgram(precipDisplayVertexShader, precipDisplayShader);
-  const chargeParticleProgram = createProgram(chargeParticleVertexShader, chargeParticleShader, [ 'position_out', 'charge_out', 'carrier_out', 'age_out', 'seed_out', 'size_out' ]);
-  const chargeParticleDisplayProgram = createProgram(chargeParticleDisplayVertexShader, chargeParticleDisplayShader);
+  // Charge particles fail soft: the service worker can serve a stale shader
+  // next to a fresh app.js (stale-while-revalidate hands out one cached copy
+  // before the revalidation lands), and a variation the GPU cannot link used
+  // to abort the whole boot with a bare transform-feedback error. On failure
+  // the two programs stay null and every use below is skipped; the Physics
+  // toggles refuse to engage, exactly like Complex Charge Separation.
+  let chargeParticleProgram = null;
+  let chargeParticleDisplayProgram = null;
+  try {
+    chargeParticleProgram = createProgram(chargeParticleVertexShader, chargeParticleShader, [ 'position_out', 'charge_out', 'carrier_out', 'age_out', 'seed_out', 'size_out' ]);
+    chargeParticleDisplayProgram = createProgram(chargeParticleDisplayVertexShader, chargeParticleDisplayShader);
+  } catch (error) {
+    console.warn('Charge particles unavailable; the Physics charge toggles stay off.', error);
+  }
   const universalDisplayProgram = createProgram(dispVertexShader, universalDisplayShader);
   const reflectivityDisplayProgram = createProgram(dispVertexShader, reflectivityDisplayShader);
   const capeDisplayProgram = createProgram(dispVertexShader, capeDisplayShader);
@@ -9628,7 +9653,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.12');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.13');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -9931,21 +9956,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(precipDisplayProgram, 'waterTex'), 0);
   gl.uniform1i(gl.getUniformLocation(precipDisplayProgram, 'wallTex'), 2);
 
-  gl.useProgram(chargeParticleDisplayProgram);
-  gl.uniform2f(gl.getUniformLocation(chargeParticleDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
+  if (chargeParticleDisplayProgram) {
+    gl.useProgram(chargeParticleDisplayProgram);
+    gl.uniform2f(gl.getUniformLocation(chargeParticleDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
+  }
 
-  gl.useProgram(chargeParticleProgram);
-  gl.uniform1i(gl.getUniformLocation(chargeParticleProgram, 'baseTex'), 0);
-  gl.uniform1i(gl.getUniformLocation(chargeParticleProgram, 'waterTex'), 1);
-  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'velocityToMs'), cellHeight / (timePerIteration * 3600.0)); // raw velocity -> m/s
-  gl.uniform2f(gl.getUniformLocation(chargeParticleProgram, 'resolution'), sim_res_x, sim_res_y);
-  gl.uniform2f(gl.getUniformLocation(chargeParticleProgram, 'texelSize'), texelSizeX, texelSizeY);
-  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'dryLapse'), dryLapse);
-  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'iterNum'), 0.0); // set per iteration in the sim loop
-  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'simHeightM'), guiControls.simHeight);
-  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'secondsPerIteration'), 0.288);
-  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'dischargeEnabled'), 1.0); // set per iteration from guiControls
-  gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'numChargeParticles'), NUM_CHARGE_PARTICLES);
+  if (chargeParticleProgram) {
+    gl.useProgram(chargeParticleProgram);
+    gl.uniform1i(gl.getUniformLocation(chargeParticleProgram, 'baseTex'), 0);
+    gl.uniform1i(gl.getUniformLocation(chargeParticleProgram, 'waterTex'), 1);
+    gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'velocityToMs'), cellHeight / (timePerIteration * 3600.0)); // raw velocity -> m/s
+    gl.uniform2f(gl.getUniformLocation(chargeParticleProgram, 'resolution'), sim_res_x, sim_res_y);
+    gl.uniform2f(gl.getUniformLocation(chargeParticleProgram, 'texelSize'), texelSizeX, texelSizeY);
+    gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'dryLapse'), dryLapse);
+    gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'iterNum'), 0.0); // set per iteration in the sim loop
+    gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'simHeightM'), guiControls.simHeight);
+    gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'secondsPerIteration'), 0.288);
+    gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'dischargeEnabled'), 1.0); // set per iteration from guiControls
+    gl.uniform1f(gl.getUniformLocation(chargeParticleProgram, 'numChargeParticles'), NUM_CHARGE_PARTICLES);
+  }
 
   gl.useProgram(skyBackgroundDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(skyBackgroundDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
@@ -10748,7 +10777,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             // feedback texel. The pass only runs while a charge toggle is on
             // (Physics folder) — with everything off it costs nothing at all, and
             // the discharge feedback texel is idle.
-            if (guiControls.chargeParticleLightning || guiControls.showChargeParticles) {
+            if (chargeParticleProgram && (guiControls.chargeParticleLightning || guiControls.showChargeParticles)) {
               if (chargeParticleEven) {
                 srcVAO = chargeParticleVao_0;
                 destTF = chargeParticleTF_1;
@@ -10760,7 +10789,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               gl.useProgram(chargeParticleProgram);
               gl.uniform1f(getUniformLoc(chargeParticleProgram, 'iterNum'), iterNum);
               gl.uniform1f(getUniformLoc(chargeParticleProgram, 'dischargeEnabled'),
-                           (guiControls.chargeParticleLightning && !(guiControls.complexChargeSeparation && chargeSeparationSystem)) ? 1.0 : 0.0);
+                           (chargeParticleProgram && guiControls.chargeParticleLightning && !(guiControls.complexChargeSeparation && chargeSeparationSystem)) ? 1.0 : 0.0);
               gl.bindFramebuffer(gl.FRAMEBUFFER, chargeParticleFeedbackFrameBuff);
               gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
               gl.viewport(0, 0, 1, 1); // the single additive feedback texel
@@ -10804,7 +10833,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             // The slot pass also runs for manually queued strikes when rain is off.
             if (guiControls.enablePrecipitation || pendingArtificialLightning.length > 0 ||
                 (guiControls.complexChargeSeparation && chargeSeparationSystem) ||
-                guiControls.chargeParticleLightning) {
+                (chargeParticleProgram && guiControls.chargeParticleLightning)) {
               // Strike slot manager: a new strike takes a free slot and every
               // running strike keeps its own until its animation is over, so
               // strikes never cut each other short. Ping-pong the slot array.
@@ -10816,7 +10845,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               gl.uniform1f(getUniformLoc(lightningLocationProgram, 'complexChargeSeparationGate'),
                            (guiControls.complexChargeSeparation && chargeSeparationSystem) ? 1.0 : 0.0);
               gl.uniform1f(getUniformLoc(lightningLocationProgram, 'chargeParticleGate'),
-                           (guiControls.chargeParticleLightning && !(guiControls.complexChargeSeparation && chargeSeparationSystem)) ? 1.0 : 0.0);
+                           (chargeParticleProgram && guiControls.chargeParticleLightning && !(guiControls.complexChargeSeparation && chargeSeparationSystem)) ? 1.0 : 0.0);
               const manualStrike = !artificialAttemptedThisFrame && !manualLightningReadbackPending && iterNum > 0 ? pendingArtificialLightning[0] : null;
               gl.uniform4f(getUniformLoc(lightningLocationProgram, 'artificialStrike'),
                            manualStrike ? manualStrike.x : 0, manualStrike ? manualStrike.y : 0, 2.8, manualStrike ? 1 : 0);
@@ -11603,7 +11632,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.disable(gl.BLEND);
       }
 
-      if (guiControls.showChargeParticles) {
+      if (guiControls.showChargeParticles && chargeParticleDisplayProgram) {
         gl.enable(gl.BLEND);
         // additive: the glints are tiny emitters, not surfaces
         gl.blendFunc(gl.ONE, gl.ONE);
@@ -12462,7 +12491,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.12');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.13');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
