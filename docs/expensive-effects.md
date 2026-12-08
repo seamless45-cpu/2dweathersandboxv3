@@ -1,4 +1,4 @@
-# Expensive effects & heavy calculations — audit (2026-12-06)
+# Expensive effects & heavy calculations — audit (2026-12-06; refreshed 2026-12-08)
 
 Inventory of every render pass and heavy calculation in 2D Weather Sandbox, what it
 costs, when it runs, and which knob turns it down. Measured against a canvas of
@@ -49,7 +49,7 @@ The simulation — not the display — dominates frame time at the default grid.
 | pressure | base, wall | frameBuff_0 (one channel) | full grid |
 | lighting | base, water, wall, (prev) light ×2 | light FBO MRT ×2 | full grid; the sun/light propagation step |
 | precipitation | base, water, lightningData | transform feedback, NUM_DROPLETS points | 600,000 particles at 2000×300 (`NUM_DROPLETS = cells / 25`); **transform-feedback is the single heaviest per-iteration pass** — the code comment in `draw()` calls it out as such |
-| charge particles | base, water | transform feedback, NUM_CHARGE_PARTICLES | `cells / 60` → 10,000 |
+| charge particles | base, water | transform feedback, NUM_CHARGE_PARTICLES | `cells / 60` → 10,000; pool is **7 floats (28 B) per particle** since the riming rework; same single vertex pass — riming growth, Takahashi E(T) and Hallett–Mossop add only ALU per particle, no extra fetches or passes; a fully rimed graupel hails out early, which trims the live count in intense storms |
 | charge separation | full grid | internal FBOs | skipped entirely unless the Physics toggle is on (default off) |
 | lightning slots | tiny | `lightningDataFrameBuffs`, viewport `6 × 2` | trivial in itself |
 
@@ -120,6 +120,8 @@ Real view.
 | Lightning bolt artwork generation | `lightningGenerator.js` worker → `upstreamLightningGenerator.js`, OffscreenCanvas **2500×5000**, `getImageData`, branch walk | a new tile at most every ~400 sim iterations, off-thread | heavy but asynchronous; will not block frames, but does saturate one core while a tile is drawn |
 | Lightning charge pattern artwork | same worker (`generateChargePattern`) | mirrors strikes | similar, off-thread |
 | Precipitation count readback | `precipitationCountReadback`, fenced pack-buffer readback | every 600 iterations | tiny request; fenced, asynchronous |
+| Tornado formation scan | `tornadoScanReadback` (4 PIXEL_PACK_BUFFERs — water, base, wall, curl — one `fenceSync`) | every `TORNADO_SCAN_INTERVAL = 240` iterations (~4 s of iterations) | ~4 grid-sized staged reads; fenced (`pollTornadoScan` polls the fence and never blocks); the CPU analysis is one column sweep; overlapping scan requests are refused while one is in flight; synchronous fallback exists but runs only when PBOs/fences are unavailable |
+| Tornado steering wind + terrain re-root | `tornadoSteerReadback` (2 PIXEL_PACK_BUFFERs + fence) | every `TORNADO_WIND_INTERVAL = 12` iterations per funnel, max 4 funnels | one steering-level wind row plus the wall column under the axis; fenced (`pollTornadoSteering`) |
 | Weather-station readbacks | `weatherStationReadback` (pack buffers + fence, sync fallback) | roughly once per simulated minute | batchd, fenced; the frame loop only polls fences |
 | Ambient audio surface readback | fenced | ~1 Hz | small; fenced |
 | Manual-strike acceptance readback | `createLightningReadback` | on manual strike | single 6×2 snapshot; fenced |
@@ -150,7 +152,7 @@ report includes `zoom: cam.curZoom`.
 - The ambient pyramid cadence: every second frame (halved 2026-12-06); the glow it feeds has hundreds-of-ms time constants, so this is invisible, but it was the honest place to cut in quiet weather.
 - Bilinear wall sampling shared with the old `wallTex` tap (reused bilerp taps).
 - The 1×1 lightning-active flag skipping per-pixel slot scans on clear sky.
-- Fenced, batched readbacks (stations, precipitation count, manual strikes).
+- Fenced, batched readbacks (stations, precipitation count, manual strikes, tornado formation scan and steering wind).
 - The 100% HDR + 100% bloom default — a deliberate quality decision; the Balanced
   preset (75%/50%) is the sanctioned weaker-GPU path.
 - Volumetric cloud lighting is **no longer present** (removed this branch); the
@@ -176,6 +178,34 @@ report includes `zoom: cam.curZoom`.
   blend) plus an extra twilight atmosphere gradient in the sky pass — gone
   entirely from shader, uniform, preset and settings paths.
 
+## Update 2026-12-08 — what changed since the first audit pass
+
+- **Fenced tornado formation scan + steering wind (2026-12-08)**: the genesis
+  scan used to be a blocking full-grid `readPixels` every ~4 s of iterations —
+  the frame stalled on it. It is now a 4-buffer `PIXEL_PACK_BUFFER` batch behind
+  one `fenceSync`, harvested by `pollTornadoScan()` whenever the fence signals;
+  the formation analysis runs on the CPU a frame or two later and may spawn at
+  most one funnel per scan. The steering wind and terrain re-root
+  (`pollTornadoSteering()`) are fenced the same way, at most every 12 iterations
+  per funnel. The frame loop polls both; it never waits. A stale harvest after
+  the Formation toggle is turned off is discarded (no genesis, no feed refresh).
+  Formats above reflect the merged design.
+- **Charge-particle riming rework (2026-12-08)**: graupel now carries a 0..1
+  rime size in a 7th pool slot; collision power is weighted by swept
+  cross-section (`areaFactor`), scaled by Takahashi's E(T) bell and boosted for
+  Hallett–Mossop splintering. Same single transform-feedback pass; the pool
+  grew from 24 B to 28 B per particle and the display glints gained a
+  charge-squared energy curve and a size-scaled corona — no new passes.
+- **CG channel meander artwork (2026-12-08)**: the artwork worker's trunk walk
+  chases a sine spine instead of straight down. The walk is the same 2500×5000
+  canvas, one tile at a time — off-thread, unchanged cost class.
+- **Display-side changes**: nothing here moves the needle: the panel footer
+  fix is DOM layout, and the glint aura adds one `exp()` per lit glint.
+- Unverified on real hardware as of this writing — shaders are glslangValidator-clean
+  and all checks are green, but no browser/GPU run has been done; the tornado
+  scan and the charge-particle pool rework in particular deserve a `?gpuProfile=1`
+  look before they are declared cheap.
+
 ## Audit notes for future changes
 
 - Any new full-grid per-iteration pass multiplies by `IterPerFrame`; justify it there first.
@@ -183,5 +213,10 @@ report includes `zoom: cam.curZoom`.
   when it reads HDR (mappedColor is not free).
 - Any new AA/motion history texture must handle setup-mode camera changes
   (`temporalHistoryValid` / `motionBlurHistoryValid` guards) or it will smear.
+- The charge-particle pool layout is 7 floats (28 B): keep it consistent across
+  `initChargeParticles`, both ping-pong VAOs (attribute 5, stride 28 B),
+  the transform-feedback varyings list (`..., 'seed_out', 'size_out'`) and the
+  `layout(location = 5)` declarations in both charge-particle programs. An
+  extra slot means touching all five or the display reads garbage.
 - Keep the query-stripped cache-key design of the service worker in mind: freshness
   comes from the `VERSION` lifecycle, never from the HTTP layer.
