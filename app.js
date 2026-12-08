@@ -1928,6 +1928,11 @@ function createTemporalHistoryTexture()
 
 function createMotionBlurCaptureTexture()
 {
+  // Same invariant as createTemporalHistoryTexture: re-creation must delete first.
+  if (motionBlurCaptureTexture) {
+    gl.deleteTexture(motionBlurCaptureTexture);
+    motionBlurCaptureTexture = null;
+  }
   motionBlurCaptureTexture = gl.createTexture();
   if (!motionBlurCaptureTexture) throw new Error('Unable to allocate motion blur capture texture.');
   gl.bindTexture(gl.TEXTURE_2D, motionBlurCaptureTexture);
@@ -1940,6 +1945,15 @@ function createMotionBlurCaptureTexture()
 
 function createAmbientLightFBOs()
 {
+  // Releasing the old pyramid and emitter here keeps a re-create (startup, or a
+  // future resize path) from leaking GL textures and framebuffers — dropping
+  // the references alone only leaks them. Called once at startup today.
+  if (emittedLightFBO)
+    emittedLightFBO.dispose();
+  for (const fbo of ambientLightFBOs)
+    fbo.dispose();
+  ambientLightFBOs.length = 0;   // empty array
+
   emittedLightFBO = new FBO(sim_res_x, sim_res_y, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
   ambientLightDirty = true;
 
@@ -1947,7 +1961,6 @@ function createAmbientLightFBOs()
 
   // console.log('createAmbientLightFBOs');
 
-  ambientLightFBOs.length = 0;   // empty array
   for (let i = 0; i < 80; i++) { // max iterations
     let width = res.x >> i;      // right shift to devide by 2 multiple times
     let height = res.y >> i;
@@ -8506,8 +8519,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.16'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.16')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.17'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.17')
   ]);
 
   const [
@@ -8590,7 +8603,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.16').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.17').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9664,7 +9677,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.16');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.17');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12518,7 +12531,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.16');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.17');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
