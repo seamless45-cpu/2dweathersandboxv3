@@ -83,6 +83,8 @@ check('the genesis toggle defaults into guiControls_default so old save files ke
   /tornadoFormation : true,/.test(appSource));
 check('the toggle gates the scan outright',
   /if \(!guiControls\.tornadoFormation\) \{/.test(appSource));
+check('a harvest lands after the toggle turns off and spawns nothing',
+  /tornadoScanReadback\.batch = null;\s*\n\s*\/\/ The toggle can turn off[\s\S]*?if \(!guiControls\.tornadoFormation\) \{\s*\n\s*lastTornadoScanNote = '';\s*\n\s*return;/.test(appSource));
 check('per-funnel steering and terrain re-roots are fenced too, not synchronous reads',
   /function requestTornadoSteering\(/.test(appSource) &&
   /function pollTornadoSteering\(/.test(appSource) &&

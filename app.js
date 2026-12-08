@@ -7739,6 +7739,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     gl.deleteSync(batch.sync);
     tornadoScanReadback.batch = null;
+    // The toggle can turn off while a scan is in flight; the data in it then
+    // describes a world the user has opted out of. Ignore the result entirely
+    // — no genesis, no feed refresh — exactly as if the scan never ran.
+    if (!guiControls.tornadoFormation) {
+      lastTornadoScanNote = '';
+      return;
+    }
     spawnTornadoFromColumns(analyzeTornadoScan(batch.water, batch.base, batch.wall, batch.curl));
   }
 
@@ -8441,8 +8448,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.10'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.10')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.11'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.11')
   ]);
 
   const [
@@ -8525,7 +8532,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.10').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.11').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9587,7 +9594,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.10');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.11');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12421,7 +12428,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.10');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.11');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
