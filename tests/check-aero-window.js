@@ -47,6 +47,8 @@ check('the row list, not the panel, scrolls when taller than the window',
 check('wheel over UI chrome never zooms the world (canvas target only)',
   /event\.target !== canvas\) \{/.test(app) &&
   /A wheel over UI chrome/.test(app));
+check('panel sits fully on top of the simulation UI (above toast 9998, legend 9000, loading screen/performance tooltip 10000, cape hover tooltip 10001)',
+  /\.dg\.ac\s*\{[^}]*z-index:\s*10010\s*!important/.test(css));
 check('reopen chip docks in the top-right corner, flattened',
   /#deckReopenBtn\s*\{[^}]*top:\s*74px/.test(css) && /#deckReopenBtn\s*\{[^}]*right:\s*16px/.test(css) &&
   /#deckReopenBtn\s*\{[^}]*left:\s*auto/.test(css) && /#deckReopenBtn\s*\{[^}]*bottom:\s*/.test(css) === false &&

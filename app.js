@@ -8506,6 +8506,35 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   gl.getExtension('EXT_color_buffer_float');
   const compactPrecipitationFeedback = !gl.getExtension('EXT_float_blend');
+  // Software WebGL (SwiftShader / llvmpipe) renders the entire simulation on
+  // the CPU, which lags identically on every device — flagships included —
+  // and no quality setting can fix it. Detect it once at startup, say exactly
+  // what to enable, and surface it in the console; never block startup.
+  try {
+    const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererName = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)) : '';
+    const vendorName = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL)) : '';
+    if (/swiftshader|llvmpipe|softpipe|software rendering|software\(/i.test(rendererName + ' ' + vendorName)) {
+      console.warn('[2D Weather Sandbox] Software WebGL renderer detected: "' + rendererName + '". Everything is drawn on the CPU; the simulation will lag on every device no matter how powerful the hardware is. Enable graphics acceleration in the browser (Chrome/Edge: Settings → System → "Use graphics acceleration when available", then chrome://gpu; Firefox: about:preferences → Performance → hardware acceleration, then confirm under about:support → Graphics).');
+      const banner = document.createElement('div');
+      banner.id = 'softwareRendererWarning';
+      banner.setAttribute('role', 'alert');
+      banner.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:100002;max-width:min(560px,calc(100vw - 32px));background:#3a2a12;color:#ffd98a;border:1px solid #a87b2a;border-radius:6px;padding:10px 40px 10px 12px;font:13px/1.5 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.5)';
+      const message = document.createElement('span');
+      message.textContent = 'This browser is rendering the simulation on the CPU ("' + rendererName + '") — that is why it lags on every device. Enable hardware acceleration in your browser settings (Chrome/Edge: Settings → System → graphics acceleration; Firefox: about:preferences → Performance).';
+      banner.appendChild(message);
+      const dismiss = document.createElement('button');
+      dismiss.type = 'button';
+      dismiss.textContent = '×';
+      dismiss.setAttribute('aria-label', 'Dismiss this warning');
+      dismiss.style.cssText = 'position:absolute;top:4px;right:9px;background:none;border:0;color:#ffd98a;font-size:18px;cursor:pointer;line-height:1';
+      dismiss.addEventListener('click', () => banner.remove());
+      banner.appendChild(dismiss);
+      document.body.appendChild(banner);
+    }
+  } catch (error) {
+    console.warn('Software WebGL detection failed; starting normally.', error);
+  }
   if (compactPrecipitationFeedback)
     console.warn('32-bit float blending is unavailable; using half-float precipitation feedback.');
   gl.getExtension('OES_texture_float_linear');
@@ -8519,8 +8548,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.17'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.17')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.18'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.18')
   ]);
 
   const [
@@ -8603,7 +8632,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.17').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.18').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9677,7 +9706,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.17');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.18');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10170,12 +10199,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   }
 
   // Ship the tornado slot array to the program that needs it. The texture is
-  // tiny (4 x RGBA32F) so this re-uploads every call; the samplers are bound
-  // once at init (boundaryProgram -> unit 11, realisticDisplayProgram -> 14).
+  // tiny (4 x RGBA32F); while at least one funnel exists it is re-uploaded
+  // every call, but an unchanged run of zero-tornado frames skips the fill
+  // and upload entirely (the common case). The samplers are bound once at
+  // init (boundaryProgram -> unit 11, realisticDisplayProgram -> 14).
+  // Each program only needs its tornadoCount zeroed once when there are no
+  // funnels; an unchanged run of zero-tornado frames then skips the fill and
+  // the texture upload entirely (the common case).
+  const tornadoZeroApplied = new WeakSet();
   function uploadTornadoUniforms(program, unit)
   {
+    const n0 = Math.min(tornadoes.length, MAX_TORNADOES);
+    if (n0 === 0 && tornadoZeroApplied.has(program)) return;
     tornadoDataBuffer.fill(0);
-    const n = Math.min(tornadoes.length, MAX_TORNADOES);
+    const n = n0;
     for (let i = 0; i < n; i++) {
       const t = tornadoes[i];
       tornadoDataBuffer[i * 4] = t.x;
@@ -10197,6 +10234,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.useProgram(program);
     if (locations.data != null) gl.uniform1i(locations.data, unit);
     if (locations.count != null) gl.uniform1i(locations.count, n);
+    if (n === 0)
+      tornadoZeroApplied.add(program);
+    else
+      tornadoZeroApplied.delete(program);
   }
 
   uploadLightningRodUniforms(lightningLocationProgram);
@@ -12531,7 +12572,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.17');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.18');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

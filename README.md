@@ -552,6 +552,16 @@ SwiftShader are not representative).
 
 ### Investigating lag on a device
 
+Before anything else, check whether the browser is drawing on the CPU. The app
+detects software WebGL rasterisers (SwiftShader / llvmpipe) at startup: it logs
+a console warning and shows a dismissible on-screen banner naming the renderer,
+because CPU rendering lags identically on every device, flagships included, and
+no graphics setting can fix it. If it fires, enable hardware acceleration in the
+browser (Chrome/Edge: Settings → System → "Use graphics acceleration when
+available", confirm under `chrome://gpu`; Firefox: about:preferences → Performance
+→ hardware acceleration, confirm the Graphics section of `about:support`). The
+detection is non-blocking — the app always starts — and never changes settings.
+
 For an investigation of lightning-related lag specifically, open the same page
 with `?gpuProfile=scene`. This mode samples the actual scene GPU pass every four
 eligible frames instead of rotating through fifteen stages; it does not skip or

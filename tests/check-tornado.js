@@ -162,6 +162,11 @@ check('the funnel is visible only as condensed cloud in the sim',
 
 /* -------------------------------------------------- slot pipeline + UI */
 
+check('zero-funnel frames skip the per-iteration slot upload',
+  /if \(n0 === 0 && tornadoZeroApplied\.has\(program\)\) return;/.test(appSource) &&
+  /if \(n === 0\)\s*\n\s*tornadoZeroApplied\.add\(program\);/.test(appSource) &&
+  /else\s*\n\s*tornadoZeroApplied\.delete\(program\);/.test(appSource));
+
 check('the slot texture ships RGBA32F with (x, baseY, strength, cloudBase)',
   /tornadoDataBuffer\[i \* 4\] = t\.x;/.test(appSource) &&
   /tornadoDataBuffer\[i \* 4 \+ 2\] = clamp\(t\.strength, 0\.0, 1\.0\);/.test(appSource) &&

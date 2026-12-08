@@ -222,7 +222,13 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
  * can therefore never be clipped by the scrollport, by sticky-positioning
  * quirks, or by the rounded corners — it is always fully visible.
  * ============================================================ */
-.dg.ac { z-index: 1000 !important; }
+/* The panel is the primary control surface during simulation; it must sit
+ * above every in-sim overlay layer (display-mode toast 9998, diagnostic
+ * legend 9000, loading screen 10000, performance tooltip 10000, cape hover
+ * tooltip 10001). 10010 clears them all. The offline banner keeps a higher
+ * z-index (see index.html), as does the software-renderer warning — both are
+ * transient alerts that must remain readable above the panel. */
+.dg.ac { z-index: 10010 !important; }
 .dg.ac .dg.main, .dg.ac .dg.main.a {
   background: linear-gradient(170deg, rgba(240, 247, 253, .97) 0%, rgba(214, 226, 239, .97) 42%, rgba(187, 203, 222, .97) 58%, rgba(208, 222, 238, .97) 100%) !important;
   border: 1px solid rgba(255, 255, 255, .72) !important;
