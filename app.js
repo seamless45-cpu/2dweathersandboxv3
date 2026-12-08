@@ -2792,7 +2792,7 @@ let tornadoes = [];               // active tornadoes; uploadTornadoUniforms shi
 // Tornado bookkeeping — declared at file scope so setupDatGui (which runs
 // before the tool placement functions in loadData) can render the counter.
 const MAX_TORNADOES = 4;
-const TORNADO_SCAN_INTERVAL = 240;   // formation scan runs about every 4 s of iterations
+const TORNADO_SCAN_INTERVAL = 360;   // formation scan runs about every 104 in-game seconds (0.288 s/iteration)
 const TORNADO_SCAN_LOOKAHEAD = 42;   // cells above the ground searched for cloud
 // A tornadic mesocyclone rotates coherently through the whole lowest layer of
 // the storm: the same sign of vorticity everywhere. Random turbulence does not;
@@ -2800,9 +2800,20 @@ const TORNADO_SCAN_LOOKAHEAD = 42;   // cells above the ground searched for clou
 // above the absolute-rotation bar. Scale-free (0..1); 0.3 asks for the coherent
 // part to dominate roughly a third of the absolute swirl.
 const TORNADO_COHERENCE_MIN = 0.3;
+// Genesis needs a breather between auto-placed funnels. Without one, every
+// scan that sees a strong-enough storm births a new funnel almost immediately,
+// so tornadoes were carpeting the map. ~900 iterations is about 4.3 in-game
+// minutes between automatic geneses (manual Tornado-tool placements are exempt).
+const TORNADO_GENESIS_COOLDOWN = 900; // iterations
+// Real tornadoes are short-lived: a median of minutes, almost never an hour.
+// Each funnel rolls its own lifespan at spawn, around ~9.5 in-game minutes,
+// and ropes out over the last quarter of its life. Manual placements age too.
+const TORNADO_BASE_LIFESPAN = 2000;   // iterations (0.288 in-game seconds each) ~ 9.6 in-game minutes
+const TORNADO_LIFESPAN_SPREAD = 0.35; // ±35% per funnel, rolled at spawn
 const tornadoStatus = { placed : '0' };
 let tornadoIdCounter = 0;
 let lastTornadoScanIteration = -1e9;
+let lastTornadoGenesisIteration = -1e9;
 // Fenced readback machinery for the formation scan and the per-funnel steering
 // sample. Both used to issue synchronous gl.readPixels from inside the frame
 // loop, which waits for every command the sim has queued -- a recurring stall
@@ -7546,12 +7557,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (maxColumnCells < 8)
       return null; // terrain too tall for a funnel
     const columnCells = Math.min(28, maxColumnCells);
+    // Every funnel gets a lifespan up front: it spins up, holds while its
+    // parent storm feeds it, and ropes out once its own life is nearly spent —
+    // even a feeding storm cannot keep a tornado going forever.
+    const lifespanRoll = 1.0 - TORNADO_LIFESPAN_SPREAD + Math.random() * (2 * TORNADO_LIFESPAN_SPREAD);
     const tornado = {
       id: ++tornadoIdCounter,
       x: mod((cellX + 0.5) / sim_res_x, 1.0),
       baseY: (surfaceCell + 1) / sim_res_y,
       topY: (surfaceCell + 1 + columnCells) / sim_res_y,
       strength: initialStrength,
+      maxAge: Math.round(TORNADO_BASE_LIFESPAN * lifespanRoll),
       age: 0,
       fed: 0.35,
       wind: 0.0,
@@ -7746,27 +7762,32 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       lastTornadoScanNote = '';
       return;
     }
-    spawnTornadoFromColumns(analyzeTornadoScan(batch.water, batch.base, batch.wall, batch.curl));
+    spawnTornadoFromColumns(analyzeTornadoScan(batch.water, batch.base, batch.wall, batch.curl), iterNum);
   }
 
   // Judge the columns (from either the fenced harvest or the synchronous
   // fallback) and spawn from the best one. Refreshes the parent-storm feed
-  // of every active funnel from the same data.
-  function spawnTornadoFromColumns(columns)
+  // of every active funnel from the same data. `iterNum` stamps the genesis
+  // cooldown so consecutive scans cannot pump out a funnel each time.
+  function spawnTornadoFromColumns(columns, iterNum)
   {
     // a fixed bar tuned for strong supercells: powerful rotation AND wind
     // shear are both required
-    const shearThreshold = 0.045 - 0.031 * 0.5;
-    const rotationThreshold = 0.0016 - 0.0011 * 0.5;
+    const shearThreshold = 0.045;
+    const rotationThreshold = 0.0016;
     for (const t of tornadoes) {
       const cellX = clamp(Math.floor(clamp(t.x, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
-      const col = columns.find(c => Math.abs(c.x - cellX) <= 2);
+      // the funnel rides the storm, not the exact column it was born over, so
+      // the storm may sit a few cells off-axis and still count as feeding it
+      const col = columns.find(c => Math.abs(c.x - cellX) <= 5);
       if (col) {
         t.fed = col.feed;
         // re-pin the funnel to the actual cloud base
         t.topY = (col.cloudBase + 0.5) / sim_res_y;
       } else {
-        t.fed = 0; // storm gone: spin it down
+        // storm drifted out of contact: the feed starves over a couple of
+        // scans instead of slamming to zero in one frame of analysis
+        t.fed = Math.max(0.0, (t.fed || 0.0) * 0.5 - 0.02);
       }
     }
     if (columns.length === 0) {
@@ -7775,6 +7796,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     }
     if (tornadoes.length >= MAX_TORNADOES) {
+      updateTornadoStatus();
+      return;
+    }
+    if (Number.isFinite(iterNum) && iterNum - lastTornadoGenesisIteration < TORNADO_GENESIS_COOLDOWN) {
+      lastTornadoScanNote = 'Watching: genesis recovery period';
       updateTornadoStatus();
       return;
     }
@@ -7801,6 +7827,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (tornado) {
       tornado.fed = best.feed;
       tornado.topY = (best.cloudBase + 0.5) / sim_res_y;
+      lastTornadoGenesisIteration = Number.isFinite(iterNum) ? iterNum : lastTornadoGenesisIteration;
       lastTornadoScanNote = 'Tornado genesis at x = ' + Math.round(xTexCoord * sim_res_x);
       console.log('Tornado genesis: shear', best.shear.toFixed(4), 'rotation', best.rotation.toFixed(5),
                   'coherence', best.coherence.toFixed(2), 'stretch', best.stretch.toFixed(5), 'column', best.x);
@@ -7822,7 +7849,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const fields = readTornadoScanSync();
     if (!fields)
       return;
-    spawnTornadoFromColumns(analyzeTornadoScan(fields.water, fields.base, fields.wall, fields.curl));
+    spawnTornadoFromColumns(analyzeTornadoScan(fields.water, fields.base, fields.wall, fields.curl), iterNum);
   }
 
   // Read the horizontal wind in the cell just under the parent cloud base —
@@ -8001,11 +8028,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     refreshTornadoSteering(iterNum);
     for (const t of tornadoes) {
       t.age++;
-      const target = t.fed > 0.30 ? Math.min(1.0, 0.30 + 0.75 * t.fed) : 0.0;
+      // Natural rope-out: over the last stretch of a funnel's rolled lifespan
+      // its updraft strangles progressively, even under a feeding storm, so
+      // every tornado dies the way real ones do instead of plateauing forever.
+      const maxAge = t.maxAge || TORNADO_BASE_LIFESPAN;
+      const lifeFrac = t.age / maxAge;
+      const ropeOut = clamp((lifeFrac - 0.72) / 0.28, 0, 1); // 0 → 1 over the final 28% of life
+      let target = t.fed > 0.30 ? Math.min(1.0, 0.30 + 0.75 * t.fed) : 0.0;
+      target *= 1.0 - ropeOut;
       // angular-momentum stretching: spin-up is faster than spin-down, like the
       // real thing — a funnel can go from dust swirl to violent in minutes but
       // takes longer to rope out completely
-      const rate = target > t.strength ? 0.016 : 0.009;
+      const rate = target > t.strength ? 0.016 : (ropeOut > 0 ? 0.014 : 0.009);
       t.strength += (target - t.strength) * rate;
 
       // drift with the steering wind: wrap at the world edges like the rest of the sim
@@ -8448,8 +8482,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.11'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.11')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.12'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.12')
   ]);
 
   const [
@@ -8532,7 +8566,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.11').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.12').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9594,7 +9628,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.11');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.12');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12428,7 +12462,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.11');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.12');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

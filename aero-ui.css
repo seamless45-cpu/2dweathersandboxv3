@@ -116,34 +116,40 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
 
 
 /* ============================================================
- * Reopen chip — Aero taskbar button, bottom-right corner.
+ * Reopen chip — flat Aero command bar, docked in the top-right
+ * corner on the simulation panel's slot (it appears only while
+ * the panel is hidden, where dat.gui parks the panel). Two-stop
+ * fill, tight radius, hairline border, no elevation shadow:
+ * reads as a flattened tab on the panel, not a floating pill.
+ * It sits just below the in-sim icon strip so the icons stay
+ * clickable.
  * ============================================================ */
 #deckReopenBtn {
   align-items: center;
-  background: linear-gradient(180deg, #2e4258, #182636 45%, #0e1824 50%, #1e2e40) !important;
-  border: 1px solid rgba(170, 212, 240, .4) !important;
-  border-radius: 6px !important;
-  bottom: 16px;
-  box-shadow: inset 0 1px 0 rgba(190, 225, 250, .4), 0 6px 22px rgba(0, 0, 0, .5) !important;
+  background: linear-gradient(180deg, #26364a 0%, #141f2d 100%) !important;
+  border: 1px solid rgba(170, 212, 240, .35) !important;
+  border-radius: 3px !important;
+  box-shadow: inset 0 1px 0 rgba(190, 225, 250, .3) !important;
   color: #dceefb;
   cursor: pointer;
   display: flex;
-  gap: 9px;
-  height: 34px;
+  gap: 7px;
+  height: 24px;
   left: auto;
-  letter-spacing: .1em;
-  padding: 0 16px;
+  letter-spacing: .08em;
+  padding: 0 11px;
   position: fixed;
   right: 16px;
+  top: 74px;
   transform: none;
   z-index: 1001;
 }
 #deckReopenBtn[hidden] { display: none !important; }
-#deckReopenBtn svg { height: 15px; width: 15px; }
-#deckReopenBtn span { font-size: 11px; font-weight: 600; }
-#deckReopenBtn:hover { background: linear-gradient(180deg, rgba(64, 110, 150, .85), rgba(34, 62, 92, .9) 45%, rgba(18, 34, 52, .9) 50%, rgba(40, 72, 104, .9)) !important; box-shadow: inset 0 1px 0 rgba(210, 235, 255, .5), 0 0 14px rgba(110, 200, 255, .45) !important; }
+#deckReopenBtn svg { height: 12px; width: 12px; }
+#deckReopenBtn span { font-size: 10px; font-weight: 600; }
+#deckReopenBtn:hover { background: linear-gradient(180deg, #31465e 0%, #1b2838 100%) !important; border-color: rgba(190, 225, 250, .5) !important; }
 #deckReopenBtn:active { transform: translateY(1px); }
-#deckReopenBtn:focus-visible { outline: 1px dotted #1c3247; outline-offset: 3px; box-shadow: inset 0 1px 0 rgba(190,225,250,.4), 0 0 0 2px rgba(110, 200, 255, .7) !important; }
+#deckReopenBtn:focus-visible { outline: 1px dotted #1c3247; outline-offset: 3px; box-shadow: inset 0 1px 0 rgba(190,225,250,.3), 0 0 0 2px rgba(110, 200, 255, .7) !important; }
 
 /* ============================================================
  * HUD clock — dark volume-OSD glass, top-left

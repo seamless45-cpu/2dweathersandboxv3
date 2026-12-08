@@ -284,6 +284,7 @@ void main()
       const float updraftGain = 0.055;     // core updraft per iteration
       const float cycloGain = 0.022;       // cyclostrophic (v²/r) inward acceleration
       const float debrisRate = 0.120;      // smoke injected at the tip (dust whirl, visible from range)
+      const float debrisSmokeCap = 2.4;    // dust ceiling; >4 reads as fire in the display shader
       const float swirlGain = 0.055;       // screen-plane swirl of the base circulation
       const float condenseRate = 0.030;    // vortex pressure-deficit condensation per iteration
       for (int i = 0; i < tornadoCount; i++) {
@@ -351,11 +352,17 @@ void main()
         // (d) debris: dust lofted off the surface within the circulation,
         // carried by the existing smoke field (advection, rain-out, lighting).
         // Spread over the lowest ~22% of the column so the dust whirls visibly.
+        // A funnel is dust, not flame — but the display shader renders smoke
+        // above ~4 as fire, so the debris column is capped at the same 2.4 the
+        // wind-blown-dust path uses. The cap applies only to how much debris
+        // this pass adds, never to smoke the cell already holds: a real fire
+        // under the funnel is neither smothered nor amplified.
         float debrisHeight = max(columnCells * 0.22, 3.0);
         if (dyCells < debrisHeight) {
           float groundFactor = clamp(1.0 - dyCells / debrisHeight, 0.0, 1.0);
           float loft = vTan * (inflowH + swirlWeight * 0.6) + 0.30 * strength * groundFactor;
-          water[SMOKE] = min(water[SMOKE] + strength * debrisRate * (0.35 + loft) * groundFactor, 8.0);
+          float debrisHeadroom = max(debrisSmokeCap - water[SMOKE], 0.0);
+          water[SMOKE] += min(strength * debrisRate * (0.35 + loft) * groundFactor, debrisHeadroom);
         }
       }
     }
