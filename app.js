@@ -2808,19 +2808,19 @@ let tornadoes = [];               // active tornadoes; uploadTornadoUniforms shi
 // Tornado bookkeeping — declared at file scope so setupDatGui (which runs
 // before the tool placement functions in loadData) can render the counter.
 const MAX_TORNADOES = 4;
-const TORNADO_SCAN_INTERVAL = 360;   // formation scan runs about every 104 in-game seconds (0.288 s/iteration)
+const TORNADO_SCAN_INTERVAL = 480;   // formation scan runs about every 138 in-game seconds (0.288 s/iteration)
 const TORNADO_SCAN_LOOKAHEAD = 42;   // cells above the ground searched for cloud
 // A tornadic mesocyclone rotates coherently through the whole lowest layer of
 // the storm: the same sign of vorticity everywhere. Random turbulence does not;
 // it cancels out in the signed sum. This gate rejects noise that happens to sit
-// above the absolute-rotation bar. Scale-free (0..1); 0.3 asks for the coherent
-// part to dominate roughly a third of the absolute swirl.
-const TORNADO_COHERENCE_MIN = 0.3;
+// above the absolute-rotation bar. Scale-free (0..1); 0.38 asks for the coherent
+// part to dominate roughly two-fifths of the absolute swirl.
+const TORNADO_COHERENCE_MIN = 0.38;
 // Genesis needs a breather between auto-placed funnels. Without one, every
 // scan that sees a strong-enough storm births a new funnel almost immediately,
-// so tornadoes were carpeting the map. ~900 iterations is about 4.3 in-game
+// so tornadoes were carpeting the map. ~3000 iterations is about 14.4 in-game
 // minutes between automatic geneses (manual Tornado-tool placements are exempt).
-const TORNADO_GENESIS_COOLDOWN = 900; // iterations
+const TORNADO_GENESIS_COOLDOWN = 3000; // iterations
 // Real tornadoes are short-lived: a median of minutes, almost never an hour.
 // Each funnel rolls its own lifespan at spawn, around ~9.5 in-game minutes,
 // and ropes out over the last quarter of its life. Manual placements age too.
@@ -7815,7 +7815,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         if (cloud > 0.30) { if (cloudBase < 0) cloudBase = y; cloudCells++; }
         if (cloud > cloudMax) cloudMax = cloud;
       }
-      if (cloudBase < 0 || cloudCells < 6 || cloudMax < 0.40) continue; // no deep convection
+      if (cloudBase < 0 || cloudCells < 8 || cloudMax < 0.48) continue; // needs deep convection, not a passing fair-weather cumulus
       const surfaceWind = base[((surface + 1) * w + x) * 4];
       const shearTopWind = base[((Math.min(surface + 8, h - 1)) * w + x) * 4];
       const shear = Math.abs(shearTopWind - surfaceWind); // bulk shear over ~the lowest of the column
@@ -7892,10 +7892,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // cooldown so consecutive scans cannot pump out a funnel each time.
   function spawnTornadoFromColumns(columns, iterNum)
   {
-    // a fixed bar tuned for strong supercells: powerful rotation AND wind
-    // shear are both required
-    const shearThreshold = 0.045;
-    const rotationThreshold = 0.0016;
+    // a bar well above ordinary rotating cumulus: both powerful rotation AND
+    // wind shear, and a column deep enough to actually feed a funnel, are
+    // required before a genesis is even considered. Raised again after
+    // December's round — geneses were still firing far too often, and in
+    // near-miss configurations that barely resembled a tornadic supercell.
+    const shearThreshold = 0.052;
+    const rotationThreshold = 0.0019;
     for (const t of tornadoes) {
       const cellX = clamp(Math.floor(clamp(t.x, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
       // the funnel rides the storm, not the exact column it was born over, so
@@ -7936,8 +7939,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       updateTornadoStatus();
       return;
     }
-    if (best.stretch <= 0.0) {
+    if (best.stretch < 0.002) {
       lastTornadoScanNote = 'Watching: low-level updraft is not stretching';
+      updateTornadoStatus();
+      return;
+    }
+    if (best.feed < 0.30) {
+      lastTornadoScanNote = 'Watching: parent storm is too weak to feed a funnel';
       updateTornadoStatus();
       return;
     }
@@ -8632,8 +8640,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.19'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.19')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.20'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.20')
   ]);
 
   const [
@@ -8716,7 +8724,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.19').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.20').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9790,7 +9798,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.19');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.20');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12661,7 +12669,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.19');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.20');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

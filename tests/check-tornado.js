@@ -64,25 +64,30 @@ check('the frame loop never waits for the scan GPU work (fenced PBO batch)',
   /getBufferSubData/.test(appSource) &&
   /function readTornadoScanSync\(/.test(appSource)); // synchronous fallback kept
 check('formation is gated on BOTH shear and rotation — one ingredient is never enough',
-  /const shearThreshold = 0\.045;/.test(appSource) &&
-  /const rotationThreshold = 0\.0016;/.test(appSource) &&
+  /const shearThreshold = 0\.052;/.test(appSource) &&
+  /const rotationThreshold = 0\.0019;/.test(appSource) &&
   /best\.shear < shearThreshold \|\| best\.rotation < rotationThreshold/.test(appSource));
 check('formation also requires a coherent mesocyclone, not random swirl',
-  /const TORNADO_COHERENCE_MIN = 0\.3;/.test(appSource) &&
+  /const TORNADO_COHERENCE_MIN = 0\.38;/.test(appSource) &&
   /coherence = Math\.abs\(signedSum\) \/ absSum/.test(appSource) &&
   /best\.coherence < TORNADO_COHERENCE_MIN/.test(appSource));
 check('auto-genesis is rate-limited: a cooldown separates one funnel from the next',
-  /const TORNADO_GENESIS_COOLDOWN = 900;/.test(appSource) &&
+  /const TORNADO_GENESIS_COOLDOWN = 3000;/.test(appSource) &&
   /iterNum - lastTornadoGenesisIteration < TORNADO_GENESIS_COOLDOWN/.test(appSource) &&
   /lastTornadoGenesisIteration = Number\.isFinite\(iterNum\)/.test(appSource));
 check('formation requires low-level vortex stretching (dW/dz > 0), the actual spin-up mechanism',
   /stretch = \(wHigh \/ Math\.max\(nHigh, 1\)\) - \(wLow \/ Math\.max\(nLow, 1\)\)/.test(appSource) &&
-  /best\.stretch <= 0\.0/.test(appSource));
+  /best\.stretch < 0\.002/.test(appSource));
 check('only deep convection qualifies as a parent storm',
-  /if \(cloudBase < 0 \|\| cloudCells < 6 \|\| cloudMax < 0\.40\) continue; \/\/ no deep convection/.test(appSource));
+  /if \(cloudBase < 0 \|\| cloudCells < 8 \|\| cloudMax < 0\.48\) continue; \/\/ needs deep convection/.test(appSource));
+check('a parent storm must actually feed the funnel — feed >= 0.30 or no genesis',
+  /best\.feed < 0\.30/.test(appSource) &&
+  /parent storm is too weak to feed a funnel/.test(appSource));
+check('the genesis scan interval is widened along with the cooldown',
+  /const TORNADO_SCAN_INTERVAL = 480;/.test(appSource));
 check('the formation bar is fixed; the Formation Sensitivity knob is gone',
   !/tornadoSensitivity/.test(appSource) &&
-  /a fixed bar tuned for strong supercells/.test(appSource));
+  /a bar well above ordinary rotating cumulus/.test(appSource));
 check('the genesis toggle defaults into guiControls_default so old save files keep working',
   /tornadoFormation : true,/.test(appSource));
 check('the toggle gates the scan outright',
@@ -127,8 +132,9 @@ check('boundary-layer inflow converges on the axis and fades with height',
 check('cyclostrophic suction (v²/r) entrains air toward the axis',
   /float cyclo = vTan \* vTan \/ max\(rCells, 0\.8\) \* cycloGain/.test(boundaryShader) &&
   /base\[VX\] -= swirlSign \* min\(cyclo, 0\.06\);/.test(boundaryShader));
-check('the core updraft grows with height — vortex stretching (∂w/∂z > 0)',
-  /float stretch = mix\(0\.45, 1\.45, heightT \* heightT\);/.test(boundaryShader));
+check('the core updraft peaks low/mid and is capped near the funnel top — no runaway overshoot',
+  /float stretch = mix\(0\.42, 1\.05, heightT \* heightT\);/.test(boundaryShader) &&
+  /stretch \*= 1\.0 - smoothstep\(0\.62, 1\.0, heightT\) \* 0\.62;/.test(boundaryShader));
 check('the funnel is pressure-deficit condensation of the local water vapor',
   /float uncondensed = max\(water\[TOTAL\] - water\[CLOUD\], 0\.0\);/.test(boundaryShader) &&
   /float dryness = clamp\(water\[TOTAL\] \* 0\.30, 0\.0, 1\.0\);/.test(boundaryShader) &&

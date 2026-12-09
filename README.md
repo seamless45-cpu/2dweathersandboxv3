@@ -461,14 +461,27 @@ The GitHub Pages site has a canonical URL, indexable descriptive content and a s
 
 ### Interface theme and sounds
 
-The interface is styled as a Windows 7 Aero desktop: frosted translucent window
-frames (via `backdrop-filter`, with a static gradient underneath for browsers
-that do not support it), dark glass caption bars with a glowing white title (the
-single most recognizable Aero element), glass minimize/maximize/close caption
-buttons, Aero blue command links, a blue-wash `::selection`, a green progress
-bar, pale-yellow information tooltips, dark "volume OSD" readouts for the clock and
-diagnostics, glass scrollbars, dotted Aero focus rings and Segoe UI / Tahoma system
-typefaces (nothing Microsoft is bundled; `aero-ui.css` falls back to the system stack). The simulation controls live in the
+The interface is styled as a true Windows 7 Aero desktop: translucent glass window
+frames (the window *is* a glass sheet — a blurred, saturated border and caption over
+an almost-opaque frosted client area, via `backdrop-filter` with a static gradient
+underneath for browsers that do not support it), dark caption glass with glowing
+white title text and a soft diagonal light streak, glass caption wells with
+near-white glyphs that glow **blue** on hover for minimize/maximize and
+**molten red-orange** for close (the close button is wider, like the real shell),
+Win7 command links, a blue-wash `::selection`, a green progress bar, pale-yellow
+balloon tooltips, dark "volume OSD" readouts for the clock and diagnostics, glass
+scrollbars, dotted Aero focus rings and Segoe UI / Tahoma system typefaces
+(nothing Microsoft is bundled; `aero-ui.css` falls back to the system stack). A
+bottom-docked, 40 px Aero **taskbar** ships with the app: a glossy Start orb that
+opens a real two-pane Start menu (working actions — New Simulation, Controls Help,
+interface-sound toggle, plus project links and a **Restart** button that returns to
+the main menu), the 2D Weather Sandbox pinned as a live taskbar button whose glow
+tracks whether the control panel is open, a notification-area tray (sound toggle,
+network and Action Center status icons), a local clock with a date balloon, and a
+**Show desktop** sliver at the far right that hides every window chrome in one
+click and restores it on the next. (No taskbar appears on the loading screen, and
+none of the taskbar/start-menu chrome runs a live backdrop blur — the live WebGL
+canvas sits behind it.) The simulation controls live in the
 stock dat.gui panel in the top-right corner, re-skinned as a frosted Aero window
 without changing its control set; its built-in close button hides the whole panel and
 a small, flattened Aero reopen button appears in the **top-right** corner, docked on
@@ -476,13 +489,18 @@ the panel's own slot below the in-sim icon strip (it also toggles
 with the **H** key). The panel never grows past the viewport in either axis (its float
 wrapper carries the same inline width as the panel, so narrow phones cap it too), the
 surface is itself scrollable when its content does not fit, and the Close Controls bar
-is pinned to the panel's visible bottom edge with `position: sticky`, so it can never
-sit below the fold on a short window or after folders expand at load. UI cues are real CC0 recordings (a button chime, a confirm chime,
-a switch latch, a small click and a cancel chime — see `resources/sounds/ATTRIBUTION.md`;
-no Microsoft assets) and play only after interaction, following the existing
+is pinned to the panel's visible bottom edge in normal flow (the panel is a flex
+column: the scrolling row list flexes, the footer does not), so it can never
+sit below the fold on a short window or after folders expand at load. UI cues are **original works synthesized in-repo** by `tools/synthesize-ui-sounds.js`
+(a logon-style startup chord on INITIALIZE, a two-note notification chime, a soft
+navigation blip, a switch click, a slider tick, a low critical-stop thud, and
+down/up glides for minimize/restore — see `resources/sounds/ATTRIBUTION.md`;
+no Microsoft recordings or third-party audio, in the *spirit of* the Windows 7
+default scheme rather than reproductions of it) and play only after interaction,
+following the existing
 **Sound** setting; disabling sound also silences the interface cues. The airplane's
 engine is a real recorded rocket-engine loop (CC0), pitched and filtered by N1 and
-camera distance and cached by the service worker on first play — the previously
+camera distance and cached by the service worker on first play — the previously 
 synthesized oscillator/noise engine is gone. UI cues are precached as small
 mono 44.1 kHz WAV files, exactly as the previous cues were.
 Interface motion
