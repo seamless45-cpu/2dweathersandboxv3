@@ -3280,6 +3280,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let lastCapeHoverLeft = null;
   let lastCapeHoverTop = null;
   const capeHoverValues = new Float32Array(4);
+  // Fenced readback for the CAPE hover tooltip. The old path issued a
+  // synchronous gl.readPixels on every 150 ms refresh — a full pipeline drain
+  // that stalled every queued frame behind it. The sample now goes into one
+  // pack buffer behind a fence; the harvest runs on a later frame, and the
+  // tooltip keeps showing the previous numbers until the new column lands.
+  const capeHoverReadback = { batch : null, syncCapable : true, column : -1 };
   let measuredSimulationStepsPerSecond = 0;
   let lastPerformanceIterationNum = iterNum;
 
@@ -3476,10 +3482,66 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     currentPerformanceReadoutControllers.overall.domElement.closest('li').dataset.level = performanceLevel;
   }
 
+  // Harvest an in-flight CAPE-column sample. Never waits: when the fence has
+  // not signaled yet it returns immediately and the tooltip shows the previous
+  // column (indistinguishable — the column drifts on the seconds timescale).
+  function pollCapeHoverReadback()
+  {
+    const batch = capeHoverReadback.batch;
+    if (!batch)
+      return;
+    const status = gl.clientWaitSync(batch.sync, 0, 0);
+    if (status === gl.WAIT_FAILED) {
+      gl.deleteBuffer(batch.pbo);
+      gl.deleteSync(batch.sync);
+      capeHoverReadback.batch = null;
+      capeHoverReadback.syncCapable = false; // fence unusable: fall back to the old synchronous sample
+      return;
+    }
+    if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
+      return; // still in flight
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, batch.pbo);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, capeHoverValues);
+    gl.deleteBuffer(batch.pbo);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.deleteSync(batch.sync);
+    capeHoverReadback.batch = null;
+    capeHoverReadback.column = batch.column;
+  }
+
+  // Issue the next column sample into a pack buffer behind a fence; never a
+  // synchronous read. One sample can be in flight at a time.
+  function requestCapeHoverReadback(column)
+  {
+    const pbo = gl.createBuffer();
+    if (!pbo) {
+      capeHoverReadback.syncCapable = false;
+      return false;
+    }
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, capeColumnFBO.frameBuffer);
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    gl.readPixels(column, 0, 1, 1, gl.RGBA, gl.FLOAT, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) {
+      gl.deleteBuffer(pbo);
+      capeHoverReadback.syncCapable = false;
+      return false;
+    }
+    capeHoverReadback.batch = { pbo, sync, column };
+    gl.flush();
+    return true;
+  }
+
   function updateDiagnosticOverlays()
   {
     if (!diagnosticLegend || !capeHoverTooltip)
       return;
+
+    pollCapeHoverReadback();
 
     const capeMode = guiControls.displayMode == 'DISP_CAPE';
     const reflectivityMode = guiControls.displayMode == 'DISP_REFLECTIVITY';
@@ -3491,11 +3553,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       capeHoverTooltip.hidden = true;
       return;
     }
-
-    const now = performance.now();
-    if (now - lastCapeHoverUpdateTime < 150)
-      return; // throttle first: no layout reads or shader reads between updates
-    lastCapeHoverUpdateTime = now;
 
     const canvasBounds = getCanvasDisplayRect(); // cached rect: no forced layout
     const displayWidth = Math.max(1, canvasBounds.width);
@@ -3511,10 +3568,30 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     column = guiControls.wrapHorizontally
       ? mod(column, sim_res_x)
       : clamp(column, 0, sim_res_x - 1);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, capeColumnFBO.frameBuffer);
-    gl.readBuffer(gl.COLOR_ATTACHMENT0);
-    gl.readPixels(column, 0, 1, 1, gl.RGBA, gl.FLOAT, capeHoverValues);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    // Issue a fenced sample at most once per 150 ms; while one is in flight
+    // (or the fence has not been harvested) the tooltip rebuilds from the
+    // previous column, which is indistinguishable at the drift timescale.
+    const now2 = performance.now();
+    if (now2 - lastCapeHoverUpdateTime >= 150 && !capeHoverReadback.batch) {
+      lastCapeHoverUpdateTime = now2;
+      if (capeHoverReadback.syncCapable)
+        requestCapeHoverReadback(column);
+      else {
+        // Synchronous fallback, only when pack buffers or fences cannot allocate.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, capeColumnFBO.frameBuffer);
+        gl.readBuffer(gl.COLOR_ATTACHMENT0);
+        gl.readPixels(column, 0, 1, 1, gl.RGBA, gl.FLOAT, capeHoverValues);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        capeHoverReadback.column = column;
+      }
+    }
+    column = capeHoverReadback.column;
+    if (column < 0) {
+      // No column sample has landed yet (first hover after load) — showing
+      // placeholder zeros would be a lie, so stay hidden until one does.
+      capeHoverTooltip.hidden = true;
+      return;
+    }
 
     // The underlying CAPE column drifts slowly; rebuild the tooltip DOM only
     // when the rounded values actually change, not on every 150 ms refresh.
@@ -5527,8 +5604,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   var contextAttributes = {
     alpha : false,
-    desynchronized : false,
-    antialias : true,
+    // desynchronized lets the compositor sample the canvas without blocking on
+    // the default vsync fence (Windows Chrome/Edge); it cuts compositor latency,
+    // never changes what is drawn. Firefox ignores the hint.
+    desynchronized : true,
+    // Everything the app draws into the default framebuffer is a fullscreen
+    // triangle, and AA is done in the post pass (FXAA / optional supersampling),
+    // so MSAA on the default framebuffer is pure fill cost with no visible
+    // difference — and on tile-based GPUs it forces an extra store/resolve.
+    antialias : false,
     depth : false,
     failIfMajorPerformanceCaveat : false,
     powerPreference : 'high-performance',
@@ -8548,8 +8632,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.18'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.18')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.19'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.19')
   ]);
 
   const [
@@ -8632,7 +8716,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.18').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.19').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9706,7 +9790,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.18');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.19');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10203,9 +10287,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // every call, but an unchanged run of zero-tornado frames skips the fill
   // and upload entirely (the common case). The samplers are bound once at
   // init (boundaryProgram -> unit 11, realisticDisplayProgram -> 14).
-  // Each program only needs its tornadoCount zeroed once when there are no
-  // funnels; an unchanged run of zero-tornado frames then skips the fill and
-  // the texture upload entirely (the common case).
   const tornadoZeroApplied = new WeakSet();
   function uploadTornadoUniforms(program, unit)
   {
@@ -11221,10 +11302,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // render to canvas
     gl.useProgram(realisticDisplayProgram);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); // null is canvas
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); // null is canvas. Realistic modes rebind to the HDR target; the diagnostic display modes below draw straight into this binding, so it must stay.
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0.0, 0.0, 0.0, 1.0);        // background color
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    // No clear here: every path that reaches the canvas overwrites every
+    // fragment with a fullscreen triangle (the post pass, or the diagnostic
+    // display programs), so clearing first was one wasted full-canvas pass.
 
 
     gl.activeTexture(gl.TEXTURE0);
@@ -11397,8 +11479,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const hasLightningBloom = ensureLightningBloomTarget(false);
       const hasLightningCoverage = ensureLightningCoverageTarget(sceneHdrFBO);
       if (hasLightningCoverage) {
+        // Attachment 2 (lightning background) is written unblended by the sky
+        // pass on every fragment, so no pre-clear is needed. Attachment 3
+        // (coverage mask) is written only by the realistic pass with alpha
+        // exactly 0.0 under ONE, ONE_MINUS_SRC_ALPHA blending — i.e. an
+        // additive accumulation onto the previous content — so it MUST start
+        // from zeros every frame.
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE, gl.COLOR_ATTACHMENT2, gl.COLOR_ATTACHMENT3]);
-        gl.clearBufferfv(gl.COLOR, 2, clearLightningBloom);
         gl.clearBufferfv(gl.COLOR, 3, clearLightningBloom);
       }
       if (hasLightningBloom) {
@@ -11406,8 +11493,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.clearBufferfv(gl.COLOR, 1, clearLightningBloom);
       }
       gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-      gl.clearColor(0.0, 0.0, 0.0, 1.0); // background color
-      gl.clear(gl.COLOR_BUFFER_BIT);
+      // No attachment-0 clear: the sky pass is a fullscreen triangle without a
+      // single discard — every fragment is overwritten before the additive
+      // realistic pass blends on top of it — so clearing first was a whole
+      // extra canvas-sized FP16 pass per frame.
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, baseTexture_1);
@@ -11525,8 +11614,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.bindTexture(gl.TEXTURE_2D, sceneHdrFBO.texture);
         gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFBOs[0].frameBuffer); // brightPartsFrameBuffer
         gl.viewport(0, 0, bloomFBOs[0].width, bloomFBOs[0].height);
-        gl.clearColor(0.0, 0.0, 0.0, 1.0);                            // background color
-        gl.clear(gl.COLOR_BUFFER_BIT);
+        // No clear: the bright pass is a fullscreen triangle without discards
+        // — every fragment of the bloom base is overwritten.
 
       gl.drawBuffers([ gl.COLOR_ATTACHMENT0 ]);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // render bright parts to seperate texture
@@ -12572,7 +12661,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.18');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.19');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
