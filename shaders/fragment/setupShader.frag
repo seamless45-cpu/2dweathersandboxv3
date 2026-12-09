@@ -74,7 +74,12 @@ void main()
       wall[TYPE] = WALLTYPE_LAND;                                                                             // set walltype to land
       water[SOIL_MOISTURE] = 25.0;                                                                            // soil moisture in mm
 
-      wall[VEGETATION] = int(110.0 - fragCoord.y * 2. + noise(fragCoord.x * 0.01 + rand(seed) * 10.) * 150.); // set vegitation
+      // Clamp to the Int8 vegetation channel (0..127). The old unclamped
+      // expression could produce values above 127, and an out-of-range write to
+      // an RGBA8I target is driver-dependent (clamp on some, wrap into negatives
+      // on others) - on wrapping drivers every column with raw > 127 came out
+      // negative, no tree ever rendered there, and fire could never catch.
+      wall[VEGETATION] = int(clamp(110.0 - fragCoord.y * 2. + noise(fragCoord.x * 0.01 + rand(seed) * 10.) * 150., 0., 127.)); // set vegitation
 
       water[SNOW] = max(map_rangeC(height_m, 2000.0, 5000.0, 0.0, 100.0), 0.);                                // set snow
     }

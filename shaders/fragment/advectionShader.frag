@@ -242,8 +242,8 @@ void main()
 
     ivec4 wallX0Yp = texture(wallTex, texCoordX0Yp);
 
-    // prevent negative numbers
-    wall[VEGETATION] = max(wall[VEGETATION], 0);
+    // keep the Int8 vegetation channel in range on both ends
+    wall[VEGETATION] = min(max(wall[VEGETATION], 0), 127);
     water[SOIL_MOISTURE] = max(water[SOIL_MOISTURE], 0.0);
 
     if (wallX0Yp[DISTANCE] != 0) { // cell above is not wall, surface layer

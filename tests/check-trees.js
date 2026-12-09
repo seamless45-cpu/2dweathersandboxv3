@@ -48,7 +48,7 @@ check('the tree pass covers the two cells above the surface',
   !/if \(wall\[VERT_DISTANCE\] == 1\) \{\s*\n\s*\/\/  if \(wallX0Ym\[VERT_DISTANCE\] == 0\) \{/.test(display));
 check('the sprite stretches over the full two cells (heightNorm)',
   /float heightNorm = heightAboveGround \/ treeTexHeightNorm;/.test(display) &&
-  /float treeTexCoordY = heightNorm;/.test(display));
+  /float treeTexCoordY = 1\. - heightNorm \* treeHeightFrac \* 0\.72;/.test(display));
 check('the horizontal footprint stays the original one-cell sprite',
   /float treeTexFootprintNorm = 40\.0 \/ cellHeight;/.test(display) &&
   /float treeTexCoordX = fragCoord\.x \* texAspect \/ treeTexFootprintNorm;/.test(display));
@@ -56,8 +56,11 @@ check('height above ground counts both cells',
   /float heightAboveGround = localY \+ float\(wall\[VERT_DISTANCE\] - 1\);/.test(display));
 check('the wind lean doubles with the taller crown',
   /treeTexCoordX -= base\.x \* heightNorm \* 2\.0;/.test(display));
-check('vegetation-scaled tree height is still applied (51..127 band)',
-  /map_rangeC\(float\(wallX0Ym\[VEGETATION\]\), 127\., 50\., 0\., 1\.0\)/.test(display));
+check('vegetation-scaled tree height is anchored to the root strip (51..127 band)',
+  /float treeHeightFrac = map_rangeC\(float\(wallX0Ym\[VEGETATION\]\), 50\., 127\., 0\.45, 1\.0\);/.test(display));
+check('mid-tier vegetation samples the opaque window, not the transparent sky (51..80)',
+  /treeTexCoordY = 1\. - heightNorm \* treeHeightFrac \* 0\.72;/.test(display) &&
+  !/treeTexCoordY \+= map_rangeC/.test(display));
 check('snow caps measure against the stretched height',
   /if \(snow \* 0\.01 \/ cellHeight > heightAboveGround\)/.test(display));
 check('the 45-degree shore slopes above trees stay in the first cell only',
@@ -107,6 +110,17 @@ check('the foliage cell takes fireball heat and soot',
   /if \(treeBurst && wall\[VERT_DISTANCE\] == 2\) \{\s*\n\s*base\[TEMPERATURE\] \+= 0\.6 \* burstHeat;/.test(boundary));
 check('burst smoke stays below the display fire threshold (it is debris, not a fire)',
   /water\[SMOKE\] = min\(water\[SMOKE\] \+ 1\.2 \* burstHeat, 3\.5\);/.test(boundary));
+
+/* ------------------------------------------ vegetation channel stays in range */
+
+check('the Int8 vegetation channel is clamped at generation so trees always render',
+  /wall\[VEGETATION\] = int\(clamp\(110\.0 - fragCoord\.y \* 2\. \+ noise/.test(read('shaders/fragment/setupShader.frag')));
+check('dynamic vegetation growth stays inside the Int8 channel',
+  /wall\[VEGETATION\] = min\(wall\[VEGETATION\] \+ 1, 127\);/.test(boundary));
+check('the advection pass keeps vegetation in the Int8 channel',
+  /wall\[VEGETATION\] = min\(max\(wall\[VEGETATION\], 0\), 127\);/.test(read('shaders/fragment/advectionShader.frag')));
+check('the boundary lightning scan only runs for the near-surface cells that can be struck',
+  /if \(wall\[VERT_DISTANCE\] >= 0 && wall\[VERT_DISTANCE\] <= 2\)\s*\n\s*for \(int i = 0; i < LIGHTNING_SLOTS; i\+\+\) \{/.test(boundary));
 
 /* ------------------------------------------------------- app consistency */
 

@@ -112,14 +112,23 @@ void main()
 
   vec4 light = texture(lightTex, texCoord);
 
+  bool treeStruck = false;
+  bool treeBurst = false;
+  float burstHeat = 0.0;
+
+  bool nextToWall = false;
+
+  wall[VERT_DISTANCE] = wallX0Ym[VERT_DISTANCE] + 1; // height above ground is counted
+
   // Lightning one iteration ago (this pass runs before the slot manager in an
   // iteration, so a stroke created at iteration N is first visible here at
   // N+1 — exactly once per strike). Cloud-to-ground strokes that reached the
   // surface in THIS column set tree crowns alight; superbolts and hyperbolts
-  // (the intense, sudden bursts) blow the tree apart instead.
-  bool treeStruck = false;
-  bool treeBurst = false;
-  float burstHeat = 0.0;
+  // (the intense, sudden bursts) blow the tree apart instead. The scan only
+  // runs for the three cells that can be affected — the surface layer (the
+  // strike itself) and the two cells above it (the debris column) — so the
+  // rest of the grid never pays for it.
+  if (wall[VERT_DISTANCE] >= 0 && wall[VERT_DISTANCE] <= 2)
   for (int i = 0; i < LIGHTNING_SLOTS; i++) {
     vec4 strike = texelFetch(lightningDataTex, ivec2(i, 0), 0);
     if (strike[START_ITERNUM] < 0.5 || abs(iterNum - strike[START_ITERNUM] - 1.0) >= 0.5)
@@ -146,10 +155,6 @@ void main()
       burstHeat = max(burstHeat, meta.w >= 1.5 ? 4.0 : 2.0);
     }
   }
-
-  bool nextToWall = false;
-
-  wall[VERT_DISTANCE] = wallX0Ym[VERT_DISTANCE] + 1; // height above ground is counted
 
   if (wall[DISTANCE] != 0) {                         // is fluid, not wall
 
@@ -733,7 +738,7 @@ void main()
 
           if (vegetationGrowthRate > 0 && int(iterNum) % ((100 / vegetationGrowthRate) * 100) == 0) {      // growth interval
             if (int(map_rangeC(realTempAboveSurface, CtoK(0.0), CtoK(25.0), 0., 127.)) > wall[VEGETATION]) // limit vegetation growth at lower temperatures
-              wall[VEGETATION] += 1;
+              wall[VEGETATION] = min(wall[VEGETATION] + 1, 127); // stay inside the Int8 vegetation channel
           }
 
           int subInterval = int(iterNum) / 100;

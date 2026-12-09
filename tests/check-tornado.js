@@ -64,16 +64,21 @@ check('the frame loop never waits for the scan GPU work (fenced PBO batch)',
   /getBufferSubData/.test(appSource) &&
   /function readTornadoScanSync\(/.test(appSource)); // synchronous fallback kept
 check('formation is gated on BOTH shear and rotation — one ingredient is never enough',
-  /const shearThreshold = 0\.052;/.test(appSource) &&
-  /const rotationThreshold = 0\.0019;/.test(appSource) &&
+  /const shearThreshold = 0\.052 \/ vorticityGenesis;/.test(appSource) &&
+  /const rotationThreshold = 0\.0019 \/ vorticityGenesis;/.test(appSource) &&
   /best\.shear < shearThreshold \|\| best\.rotation < rotationThreshold/.test(appSource));
+check('the vorticity slider scales tornado formation: 0 blocks all geneses, factory 0.005 is baseline, max halves both bars and the cooldown',
+  /const TORNADO_VORTICITY_REFERENCE = 0\.005;/.test(appSource) &&
+  /const vorticityGenesis = clamp\(guiControls\.vorticity \/ TORNADO_VORTICITY_REFERENCE, 0\.0, 2\.0\);/.test(appSource) &&
+  /if \(vorticityGenesis <= 0\.05\) \{/.test(appSource) &&
+  /iterNum - lastTornadoGenesisIteration < TORNADO_GENESIS_COOLDOWN \/ vorticityGenesis/.test(appSource));
 check('formation also requires a coherent mesocyclone, not random swirl',
   /const TORNADO_COHERENCE_MIN = 0\.38;/.test(appSource) &&
   /coherence = Math\.abs\(signedSum\) \/ absSum/.test(appSource) &&
   /best\.coherence < TORNADO_COHERENCE_MIN/.test(appSource));
 check('auto-genesis is rate-limited: a cooldown separates one funnel from the next',
   /const TORNADO_GENESIS_COOLDOWN = 3000;/.test(appSource) &&
-  /iterNum - lastTornadoGenesisIteration < TORNADO_GENESIS_COOLDOWN/.test(appSource) &&
+  /iterNum - lastTornadoGenesisIteration < TORNADO_GENESIS_COOLDOWN \/ vorticityGenesis/.test(appSource) &&
   /lastTornadoGenesisIteration = Number\.isFinite\(iterNum\)/.test(appSource));
 check('formation requires low-level vortex stretching (dW/dz > 0), the actual spin-up mechanism',
   /stretch = \(wHigh \/ Math\.max\(nHigh, 1\)\) - \(wLow \/ Math\.max\(nLow, 1\)\)/.test(appSource) &&

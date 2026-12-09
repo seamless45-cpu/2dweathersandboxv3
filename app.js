@@ -2833,6 +2833,8 @@ const TORNADO_COHERENCE_MIN = 0.38;
 // so tornadoes were carpeting the map. ~3000 iterations is about 14.4 in-game
 // minutes between automatic geneses (manual Tornado-tool placements are exempt).
 const TORNADO_GENESIS_COOLDOWN = 3000; // iterations
+// Vorticity slider value at which the formation bars and cooldown sit at their published baseline; the bars scale down and the cooldown scales down as the slider rises above it.
+const TORNADO_VORTICITY_REFERENCE = 0.005;
 // Real tornadoes are short-lived: a median of minutes, almost never an hour.
 // Each funnel rolls its own lifespan at spawn, around ~9.5 in-game minutes,
 // and ropes out over the last quarter of its life. Manual placements age too.
@@ -5893,12 +5895,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     var fluidParams_folder = datGui.addFolder('Fluid');
 
-    fluidParams_folder.add(guiControls, 'vorticity', 0.0, 0.010, 0.001)
+    const vorticityController = fluidParams_folder.add(guiControls, 'vorticity', 0.0, 0.010, 0.001)
       .onChange(function() {
         gl.useProgram(boundaryProgram);
         gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'vorticity'), guiControls.vorticity);
       })
-      .name('Vorticity');
+      .name('Vorticity (Tornado Rate)');
+    if (vorticityController.domElement)
+      vorticityController.domElement.title = 'Vorticity force in the fluid solver. Also scales tornado formation: at 0 no mesocyclone can form, at the factory 0.005 the formation bars are baseline, at 0.010 both formation bars and the genesis cooldown halve - tornadoes spin up more often (and the extra vorticity changes how the funnels look and move).';
 
     fluidParams_folder.add(guiControls, 'dragMultiplier', 0.0, 1.0, 0.01)
       .onChange(function() {
@@ -7924,13 +7928,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // cooldown so consecutive scans cannot pump out a funnel each time.
   function spawnTornadoFromColumns(columns, iterNum)
   {
+    // The vorticity slider is the gameplay lever for how tornado-prone the
+    // world is: it scales every formation bar inversely and shortens the
+    // genesis cooldown. At the factory setting (vorticity = 0.005) the bars
+    // are the published baseline; at 0 no mesocyclone can form at all; at
+    // the maximum (0.010) both bars halve and the cooldown halves. Turning
+    // the slider up really does spin the world harder, which also changes
+    // how the funnels look and move - that is the accepted price of making
+    // them form more often (user request).
+    const vorticityGenesis = clamp(guiControls.vorticity / TORNADO_VORTICITY_REFERENCE, 0.0, 2.0);
+    if (vorticityGenesis <= 0.05) {
+      lastTornadoScanNote = 'Watching: vorticity is zero - no mesocyclones form';
+      updateTornadoStatus();
+      return;
+    }
     // a bar well above ordinary rotating cumulus: both powerful rotation AND
     // wind shear, and a column deep enough to actually feed a funnel, are
-    // required before a genesis is even considered. Raised again after
-    // December's round — geneses were still firing far too often, and in
-    // near-miss configurations that barely resembled a tornadic supercell.
-    const shearThreshold = 0.052;
-    const rotationThreshold = 0.0019;
+    // required before a genesis is even considered. The bars are divided by
+    // the vorticity factor so raising the slider lets weaker rotation qualify.
+    const shearThreshold = 0.052 / vorticityGenesis;
+    const rotationThreshold = 0.0019 / vorticityGenesis;
     for (const t of tornadoes) {
       const cellX = clamp(Math.floor(clamp(t.x, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
       // the funnel rides the storm, not the exact column it was born over, so
@@ -7955,7 +7972,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       updateTornadoStatus();
       return;
     }
-    if (Number.isFinite(iterNum) && iterNum - lastTornadoGenesisIteration < TORNADO_GENESIS_COOLDOWN) {
+    if (Number.isFinite(iterNum) && iterNum - lastTornadoGenesisIteration < TORNADO_GENESIS_COOLDOWN / vorticityGenesis) {
       lastTornadoScanNote = 'Watching: genesis recovery period';
       updateTornadoStatus();
       return;
@@ -8672,8 +8689,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.21'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.21')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.22'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.22')
   ]);
 
   const [
@@ -8756,7 +8773,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.21').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.22').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9831,7 +9848,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.21');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.22');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12706,7 +12723,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.21');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.22');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
