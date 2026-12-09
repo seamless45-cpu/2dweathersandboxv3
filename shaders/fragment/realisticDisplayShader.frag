@@ -1325,15 +1325,16 @@ void main()
         } else if (wallX0Ym[TYPE] == WALLTYPE_FIRE) {
           texCol = surfaceTexture(FIRE_FOREST, vec2(treeTexCoordX, treeTexCoordY));
         }
-        if (texCol.a > 0.5) { // if not transparent
-          color = texCol.rgb;
+        if (texCol.a > 0.001) { // coverage blend: a distant, minified canopy tints the ground line instead of dropping out entirely
+          float blendedOpacity = texCol.a + opacity * (1.0 - texCol.a);
+          color = (texCol.rgb * texCol.a + color * opacity * (1.0 - texCol.a)) / max(blendedOpacity, 1e-4);
+          opacity = blendedOpacity;
 
           shadowLight = minShadowLight;        // make sure trees are dark at night
 
           if (wallX0Ym[TYPE] == WALLTYPE_FIRE) // fire below
             shadowLight = 1.0;
 
-          opacity = 1. - (1. - opacity) * (1. - texCol.a); // alpha blending
           emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
           terrainOcclusion = max(terrainOcclusion, texCol.a);
         }
