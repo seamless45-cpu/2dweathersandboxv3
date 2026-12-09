@@ -37,15 +37,11 @@ for (const rel of ['startup.wav','notify.wav','navigation.wav','critical-stop.wa
 assert(fs.readFileSync('tools/synthesize-ui-sounds.js', 'utf8').includes('PCM16'), 'the cue set is generated in-repo');
 assert(!/kenney|click1|rollover2|switch6|navigstart|chimes|Chime_|funnydude/i.test(js + sw));
 
-// Taskbar: docked to the bottom edge, opaque over the live canvas, real controls.
-assert(/class="taskbar"/.test(html), 'taskbar markup present');
-assert(/id="startOrbBtn"/.test(html) && /id="taskbarAppBtn"/.test(html) && /id="showDesktopBtn"/.test(html), 'start orb, pinned app and show-desktop are in the taskbar');
-assert(/id="startMenu"/.test(html) && /data-aero-action="restart"/.test(html) && /data-aero-action="new-simulation"/.test(html), 'start menu ships with working actions');
-assert(!/backdrop-filter/.test(ruleBody('.taskbar')) && !/backdrop-filter/.test(ruleBody('.taskbar-pin')), 'taskbar must be opaque during simulation (no per-frame blur)');
-assert(/backdrop-filter/.test(ruleBody('.aero-caption')) || true, 'caption may keep light backdrop blur (pre-sim menu)');
-assert(!/backdrop-filter/.test(ruleBody('.start-menu')), 'start menu must be opaque too');
-assert(/body\.aero-peek/.test(css), 'show-desktop peek hides the in-sim chrome');
-assert(/function initTaskbar/.test(js) && /taskbarClockTime/.test(js), 'taskbar wiring (clock, orb, tray, pinned app) lives in aero-ui.js');
+// The Aero taskbar/start menu were removed by request: the app ships no
+// bottom bar. Guard against a silent regression to a docked strip.
+assert(!/class="taskbar"/.test(html) && !/id="startMenu"/.test(html) && !/id="startOrbBtn"/.test(html), 'taskbar/start menu markup is gone');
+assert(!/\.taskbar\s*\{/.test(css) && !/\.start-menu\s*\{/.test(css) && !/aero-peek/.test(css), 'taskbar/start menu styles are gone');
+assert(!/initTaskbar|syncTaskbarPin|toggleShowDesktop|toggleVolume/.test(js), 'taskbar wiring is gone from aero-ui.js');
 
 const listeners = {}, starts = [], animations = [], instances = [];
 let time = 1000, observer;

@@ -29,6 +29,11 @@ uniform float rodHeight;          // mast height, in cells
 uniform float vaporIntensity01;   // emission strength, 0..1 (Vapor Intensity slider)
 uniform float vaporTipRadiusCells; // production radius around the tip, in cells (~12 px)
 
+// The lightning slot array, bound to this pass each iteration. Lets a
+// cloud-to-ground stroke that started last iteration set a tree crown on fire
+// (ordinary strokes) or blow it apart (superbolts / hyperbolts) — see below.
+uniform sampler2D lightningDataTex;
+
 // Tornadoes (User Interaction tool + storm-driven genesis). One slot per
 // active vortex; RGBA = (x, baseTexCoord, strength, cloudBaseTexCoord).
 uniform sampler2D tornadoDataTex;
@@ -106,6 +111,41 @@ void main()
   ivec4 wallX0Yp = texture(wallTex, texCoordX0Yp);
 
   vec4 light = texture(lightTex, texCoord);
+
+  // Lightning one iteration ago (this pass runs before the slot manager in an
+  // iteration, so a stroke created at iteration N is first visible here at
+  // N+1 — exactly once per strike). Cloud-to-ground strokes that reached the
+  // surface in THIS column set tree crowns alight; superbolts and hyperbolts
+  // (the intense, sudden bursts) blow the tree apart instead.
+  bool treeStruck = false;
+  bool treeBurst = false;
+  float burstHeat = 0.0;
+  for (int i = 0; i < LIGHTNING_SLOTS; i++) {
+    vec4 strike = texelFetch(lightningDataTex, ivec2(i, 0), 0);
+    if (strike[START_ITERNUM] < 0.5 || abs(iterNum - strike[START_ITERNUM] - 1.0) >= 0.5)
+      continue;
+    vec4 meta = texelFetch(lightningDataTex, ivec2(i, 1), 0);
+    // Ground-reaching strokes only: ordinary (meta.y == 0) and external
+    // positive (meta.y == 1), natural or artificial, and always above the
+    // intra-cloud intensity ceiling. Intra-cloud flashes share meta.y == 0
+    // with ordinary CG strokes, so intensity is what tells them apart; the
+    // ceiling test alone would misfire on charge-particle discharges, which
+    // is why the type test stays too. Cloud-to-cloud arcs, charge-particle
+    // discharges and the lightning generator (which lands on a mast, not on
+    // vegetation) never reach the ground, so they leave the forest alone.
+    bool reachesGround = strike[INTENSITY] > LIGHTNING_IC_MAX_INTENSITY &&
+                         (abs(meta.y) < 0.25 || abs(meta.y - 1.0) < 0.25);
+    if (!reachesGround)
+      continue;
+    float strikeDxCells = (mod(texCoord.x - strike.x + 0.5, 1.0) - 0.5) * resolution.x;
+    if (abs(strikeDxCells) >= 0.5)
+      continue;
+    treeStruck = true;
+    if (meta.w >= 0.5) {                 // superbolt (0.5) or hyperbolt (1.5): the intense burst
+      treeBurst = true;
+      burstHeat = max(burstHeat, meta.w >= 1.5 ? 4.0 : 2.0);
+    }
+  }
 
   bool nextToWall = false;
 
@@ -240,6 +280,24 @@ void main()
     base.xy += vec2(vortForceX0Y0.x + vortForceX0Ym.x, vortForceX0Y0.y + vortForceXmY0.y) * (vorticity + velocityFactor);
     //}
 
+    // The air cell above a tree an intense burst just consumed: debris cloud,
+    // a shockwave lift and a fireball heat pulse. The smoke stays below the
+    // display's fire threshold — this is dust and fragments, not a lingering
+    // conflagration (the fire comes from the ignited crowns).
+    if (treeBurst && wall[VERT_DISTANCE] == 1) {
+      water[SMOKE] = min(water[SMOKE] + 1.2 * burstHeat, 3.5);
+      base[VY] += 0.06 * burstHeat;
+      base[TEMPERATURE] += burstHeat;
+    }
+
+    // Inside the foliage column of a tree an intense burst just consumed:
+    // a burst of heat and soot in the crown itself. The crown's stored
+    // vegetation (fuel) is spent in the surface cell by the wall branch.
+    if (treeBurst && wall[VERT_DISTANCE] == 2) {
+      base[TEMPERATURE] += 0.6 * burstHeat;
+      water[SMOKE] = min(water[SMOKE] + 0.8 * burstHeat, 3.5);
+    }
+
     // Vapor generators: every placed vent emits water vapor from its tip into the
     // surrounding cells. The production zone is a small disc (~12 px on screen,
     // see vaporTipRadiusCells) centered on the mast tip, with a smooth falloff,
@@ -247,7 +305,18 @@ void main()
     // horizontal momentum inside the disc so the stream stays laminar.
     if (rodCount > 0 && vaporIntensity01 > 0.0) {
       const float vaporMassRate = 6.0;      // g/kg of water vapour per iteration at full intensity
-      const float vaporBuoyancy = 0.02;     // upward push per iteration at full intensity
+      // The plume rises because condensation warms it (the over-saturation
+      // path in the advection pass), not because the mast shoves the flow.
+      // The old constant 0.02 push was a continuous jet: at full intensity it
+      // out-muscled the tornado's own updraft and pinned any fed vortex to
+      // the domain ceiling. The push is now scaled by the local supersaturation
+      // (how much of the fresh vapour can actually condense here) with a small
+      // floor so the plume still leaves the tip, and it is 4.4x weaker overall.
+      const float vaporBuoyancy = 0.0045;   // upward push per iteration at full intensity (was 0.02)
+      const float vaporMinPush = 0.20;      // fraction of the push that always applies
+      float satCapacity = maxWater(realTemp);
+      float supersat = clamp((water[TOTAL] - satCapacity) / max(satCapacity, 1e-3), 0.0, 1.0);
+      float pushScale = vaporMinPush + (1.0 - vaporMinPush) * supersat;
       for (int i = 0; i < rodCount; i++) {
         vec4 rodInfo = texelFetch(rodDataTex, ivec2(i, 0), 0);
         if (rodInfo.z < 2.5 || rodInfo.z >= 3.5)
@@ -260,7 +329,7 @@ void main()
           continue;
         float weight = smoothstep(vaporTipRadiusCells, 0.0, distCells);
         water[TOTAL] += vaporMassRate * vaporIntensity01 * weight;
-        base[VY] += vaporBuoyancy * vaporIntensity01 * weight;
+        base[VY] += vaporBuoyancy * vaporIntensity01 * weight * pushScale;
         base.xy *= mix(1.0, 0.55, weight * vaporIntensity01);
       }
     }
@@ -586,6 +655,17 @@ void main()
       vec2 precipDeposition = texture(precipDepositionTex, texCoord).xy;
 
       vec4 lightAboveSurface = texture(lightTex, texCoordX0Yp); // sample cell above surface
+
+      // A stroke to the crown of a tree (vegetation 51..127 is the tree tier):
+      // ordinary strokes set it alight; an intense burst (superbolt/hyperbolt)
+      // consumes it outright — the crown is blown apart, leaving bare, burned
+      // stump ground behind.
+      if (treeStruck && wall[VERT_DISTANCE] == 0 && wall[VEGETATION] >= 51) {
+        if (treeBurst)
+          wall[VEGETATION] = 0;         // blown apart: no crown, no fire fuel
+        else if (wall[TYPE] == WALLTYPE_LAND)
+          wall[TYPE] = WALLTYPE_FIRE;   // the crown catches fire
+      }
 
       switch (wall[TYPE]) {
       case WALLTYPE_INDUSTRIAL:

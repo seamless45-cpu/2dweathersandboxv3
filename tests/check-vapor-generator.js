@@ -73,7 +73,7 @@ check('vapor is emitted only inside the production disc around the tip',
 check('the disc has a smooth falloff, adds vapour, and pushes the plume up',
   /float weight = smoothstep\(vaporTipRadiusCells, 0\.0, distCells\);/.test(boundaryShader) &&
   /water\[TOTAL\] \+= vaporMassRate \* vaporIntensity01 \* weight;/.test(boundaryShader) &&
-  /base\[VY\] \+= vaporBuoyancy \* vaporIntensity01 \* weight;/.test(boundaryShader));
+  /base\[VY\] \+= vaporBuoyancy \* vaporIntensity01 \* weight \* pushScale;/.test(boundaryShader));
 check('only mast type 3 emits',
   /rodInfo\.z < 2\.5 \|\| rodInfo\.z >= 3\.5/.test(boundaryShader));
 check('zero or missing intensity emits nothing',

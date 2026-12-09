@@ -1,10 +1,8 @@
 /* Windows 7 Aero layer: original in-repo synthesized Windows-7-flavored UI cues
  * (no Microsoft recordings or third-party audio — see
  * resources/sounds/ATTRIBUTION.md), the dat.gui folder accordion, true hide/show
- * of the control panel, the bottom-docked Aero taskbar (Start orb, working Start
- * menu, pinned app button, tray, clock and Show desktop), and finite Web
- * Animations. All sounds start from user interaction and follow the simulation's
- * Sound setting. */
+ * of the control panel, and finite Web Animations. All sounds start from user
+ * interaction and follow the simulation's Sound setting. */
 (() => {
   'use strict';
   const soundFiles = {
@@ -171,14 +169,6 @@
     document.body.appendChild(chip);
     return chip;
   }
-  // The taskbar's pinned app button mirrors the deck state, like a real
-  // taskbar button pressed while its window is open.
-  function syncTaskbarPin(showing) {
-    const pin = typeof document.getElementById === 'function' ? document.getElementById('taskbarAppBtn') : null;
-    if (!pin) return;
-    pin.setAttribute('aria-pressed', showing ? 'true' : 'false');
-    pin.classList.toggle('is-window-open', !!showing);
-  }
   function hideDeck() {
     const ac = deckAc();
     if (!ac) return;
@@ -186,7 +176,6 @@
     const chip = ensureReopenChip();
     if (!chip) return;
     chip.hidden = false;
-    syncTaskbarPin(false);
     // Fade only: the chip stays pinned to its corner instead of sliding up through it.
     animate(chip, [{ opacity: 0.2 },
       { opacity: 1 }], { duration: 200, easing: 'ease-out' });
@@ -198,7 +187,6 @@
     if (ac && getComputedStyle(ac).display === 'none') ac.style.display = 'block';
     const chip = document.getElementById('deckReopenBtn');
     if (chip) chip.hidden = true;
-    syncTaskbarPin(true);
     const main = ac && ac.querySelector('.dg.main');
     if (main) {
       // Fade only: never translate the panel. A translateY entrance starts it below
@@ -258,173 +246,6 @@
     else ensureReopenChip();
   } catch (_) { /* No chip in exotic DOMs; the close button still hides the deck. */ }
 
-  /* ================= Taskbar: Start orb, Start menu, pinned app, tray, clock =================
-   * A true Windows 7 taskbar docked to the bottom edge (opaque glass gradients —
-   * the live WebGL canvas animates behind it, so no backdrop blur here). The
-   * Start orb opens a real two-pane Start menu whose entries all do something;
-   * the pinned app button toggles the control panel like a live taskbar
-   * window button; the tray carries a sound toggle, two honest status icons
-   * and a real local clock. All of it is additive chrome — the simulation is
-   * unchanged underneath. */
-  function taskbarEl(id) {
-    return typeof document.getElementById === 'function' ? document.getElementById(id) : null;
-  }
-  function hideStartMenu() {
-    const menu = taskbarEl('startMenu');
-    const orb = taskbarEl('startOrbBtn');
-    if (menu) menu.hidden = true;
-    if (orb) orb.setAttribute('aria-expanded', 'false');
-  }
-  function toggleStartMenu() {
-    const menu = taskbarEl('startMenu');
-    const orb = taskbarEl('startOrbBtn');
-    if (!menu) return;
-    const open = !menu.hidden;
-    hideStartMenu();
-    if (!open) {
-      menu.hidden = false;
-      if (orb) orb.setAttribute('aria-expanded', 'true');
-      cue('navigation');
-    }
-  }
-  function confirmRestartToMenu() {
-    // The intro screen is removed from the DOM once a session starts, so the
-    // only honest "return to main menu" from inside a session is a reload.
-    const restart = () => { try { window.location.reload(); } catch (_) { /* stay */ } };
-    const message = 'Restart 2D Weather Sandbox and return to the main menu? The current session will be lost.';
-    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      if (window.confirm(message)) restart();
-    } else {
-      restart();
-    }
-  }
-  function runStartMenuAction(action) {
-    hideStartMenu();
-    switch (action) {
-      case 'new-simulation':
-        cue('navigation');
-        if (document.getElementById('IntroScreen')) {
-          if (typeof window.showNewSimulationSetup === 'function') window.showNewSimulationSetup();
-        } else {
-          confirmRestartToMenu();
-        }
-        return;
-      case 'toggle-controls':
-        toggleDeck();
-        return;
-      case 'toggle-sound':
-        setSoundEnabled(!soundEnabled());
-        cue('toggle');
-        syncVolumeTray();
-        return;
-      case 'restart':
-        cue('minimize');
-        confirmRestartToMenu();
-        return;
-      default:
-        return;
-    }
-  }
-  function syncVolumeTray() {
-    const btn = taskbarEl('trayVolumeBtn');
-    if (!btn) return;
-    const on = soundEnabled();
-    btn.classList.toggle('is-muted', !on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    btn.setAttribute('title', on ? 'Sound: on — click to mute' : 'Sound: off — click to unmute');
-  }
-  function toggleVolume() {
-    const on = soundEnabled();
-    if (on) {
-      cue('toggle'); // hear it before it goes quiet
-      setSoundEnabled(false);
-    } else {
-      setSoundEnabled(true);
-      cue('toggle');
-    }
-    syncVolumeTray();
-  }
-  function toggleShowDesktop() {
-    const body = document.body;
-    if (!body || !body.classList) return;
-    const peek = body.classList.toggle('aero-peek');
-    const btn = taskbarEl('showDesktopBtn');
-    if (btn) {
-      btn.classList.toggle('is-active', peek);
-      btn.setAttribute('aria-pressed', peek ? 'true' : 'false');
-      btn.setAttribute('title', peek ? 'Restore windows' : 'Show desktop');
-    }
-    cue('toggle');
-  }
-  function updateTaskbarClock() {
-    const timeEl = taskbarEl('taskbarClockTime');
-    const dateEl = taskbarEl('taskbarClockDate');
-    const btn = taskbarEl('taskbarClockBtn');
-    if (!timeEl && !dateEl) return;
-    const now = new Date();
-    try {
-      if (timeEl) timeEl.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      if (dateEl) dateEl.textContent = now.toLocaleDateString([], { month: 'numeric', day: 'numeric', year: 'numeric' });
-      if (btn) btn.setAttribute('title', now.toLocaleString());
-    } catch (_) { /* locale-less environments keep the placeholder */ }
-  }
-  function toggleClockBalloon() {
-    const balloon = taskbarEl('taskbarBalloon');
-    if (!balloon) return;
-    balloon.hidden = !balloon.hidden;
-    if (!balloon.hidden) {
-      const now = new Date();
-      const stamp = taskbarEl('taskbarBalloonTime');
-      if (stamp) {
-        try { stamp.textContent = now.toLocaleString([], { dateStyle: 'full', timeStyle: 'long' }); }
-        catch (_) { stamp.textContent = now.toString(); }
-      }
-      cue('navigation');
-    }
-  }
-  function initTaskbar() {
-    const orb = taskbarEl('startOrbBtn');
-    const menu = taskbarEl('startMenu');
-    // The VM test sandbox and exotic DOMs may lack the taskbar entirely.
-    if (!orb && !menu) return;
-    if (orb && menu) {
-      orb.addEventListener('click', event => {
-        event.preventDefault();
-        toggleStartMenu();
-      });
-      menu.querySelectorAll('[data-aero-action]').forEach(node => {
-        node.addEventListener('click', () => runStartMenuAction(node.getAttribute('data-aero-action')));
-      });
-      document.addEventListener('pointerdown', event => {
-        const target = event.target instanceof Element ? event.target : null;
-        if (target && (orb.contains(target) || menu.contains(target))) return;
-        hideStartMenu();
-      }, true);
-      document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') hideStartMenu();
-      });
-    }
-    const pin = taskbarEl('taskbarAppBtn');
-    // toggleDeck() plays the minimize/restore glide itself — do not double-cue.
-    if (pin) pin.addEventListener('click', () => toggleDeck());
-    const vol = taskbarEl('trayVolumeBtn');
-    if (vol) vol.addEventListener('click', toggleVolume);
-    const desktop = taskbarEl('showDesktopBtn');
-    if (desktop) desktop.addEventListener('click', toggleShowDesktop);
-    const clockBtn = taskbarEl('taskbarClockBtn');
-    if (clockBtn) clockBtn.addEventListener('click', toggleClockBalloon);
-    updateTaskbarClock();
-    const clock = taskbarEl('taskbarClockBtn');
-    if (clock) {
-      try { setInterval(updateTaskbarClock, 15000); } catch (_) { /* no timers: static clock is fine */ }
-    }
-    syncVolumeTray();
-    syncTaskbarPin(!isDeckHidden());
-  }
-  try {
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initTaskbar, { once: true });
-    else initTaskbar();
-  } catch (_) { /* Taskbar is an enhancement; the simulation never depends on it. */ }
 
   const controlSelector = 'button, input[type="button"], a';
   document.addEventListener('click', event => {
