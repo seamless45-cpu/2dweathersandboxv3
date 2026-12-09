@@ -19,6 +19,11 @@
 //   - Intra-cloud flashes, cloud-to-cloud arcs, charge-particle discharges
 //     and the lightning generator never touch the forest (they never reach
 //     the ground).
+//   - The canopy composites as coverage (its alpha acts as the fraction of
+//     the ground line the foliage covers) rather than a hard alpha>0.5 test,
+//     and the surface map uploads with a full mip chain — at minified,
+//     sub-pixel scales the hard threshold dithered every screen pixel on
+//     both sides of the test and the distant forest rendered invisible.
 //
 // Usage: node tests/check-trees.js
 
@@ -121,6 +126,11 @@ check('the advection pass keeps vegetation in the Int8 channel',
   /wall\[VEGETATION\] = min\(max\(wall\[VEGETATION\], 0\), 127\);/.test(read('shaders/fragment/advectionShader.frag')));
 check('the boundary lightning scan only runs for the near-surface cells that can be struck',
   /if \(wall\[VERT_DISTANCE\] >= 0 && wall\[VERT_DISTANCE\] <= 2\)\s*\n\s*for \(int i = 0; i < LIGHTNING_SLOTS; i\+\+\) \{/.test(boundary));
+check('the canopy composites as coverage, not behind a hard alpha threshold',
+  /float blendedOpacity = texCol\.a \+ opacity \* \(1\.0 - texCol\.a\);/.test(display) &&
+  !/if \(texCol\.a > 0\.5\) \{[^}]*surfaceTexture\(FOREST/.test(display));
+check('the surface texture map builds a mip chain so minified canopies sample a stable footprint',
+  /gl\.generateMipmap\(gl\.TEXTURE_2D\);\s*\n\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR_MIPMAP_LINEAR\);\s*\n\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MAG_FILTER, gl\.LINEAR\);/.test(appSource));
 
 /* ------------------------------------------------------- app consistency */
 
