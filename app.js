@@ -708,6 +708,10 @@ const guiControls_default = {
   // pixels, plus a 2x coverage re-render — the lightning looks sharper but the fill cost
   // quadruples). Off by default: opt in if your GPU can take it.
   zoomSupersampleEnabled : false,
+  // Anisotropic filtering (max 4x) along oblique, heavily minified mip-mapped
+  // textures (the lightning bolt tiles and the noise texture). On by default;
+  // off falls back to the plain trilinear path. Bounded either way.
+  anisotropicFiltering : true,
   bloomQuality : '100%',
   bloomEnabled : true,
   filmicToneMapping : false,
@@ -762,6 +766,7 @@ var horizontalDisplayMult = 3.0; // 3.0 to cover srceen while zoomed out
 var guiControls;
 var windPushControlsVisibilityUpdater = function() {};
 var applySuperSharpDetail = function() {};
+var applyAnisotropicFiltering = function() {};
 
 // Vapor Generator production radius: the emitting disc around a placed vent's
 // tip, in simulation cells. Twelve CSS pixels measured on the current canvas
@@ -1760,14 +1765,21 @@ function selectZoomHdrFBO(zoom, enabled)
 
 // Sharper mip filtering along oblique lightning paths where supported.
 // No setting changes or extra texture allocations; unsupported GPUs keep the
-// existing trilinear path. This is bounded to avoid unbounded sampling cost.
-function configureLightningAnisotropy(gl)
+// existing trilinear path. Bounded to avoid unbounded sampling cost. The
+// Performance > Anisotropic Filtering toggle turns the 4x bound off entirely
+// (the parameter is then pinned back to 1.0, the plain trilinear path).
+// `enabled` defaults to the saved guiControls setting; the VM tests exercise
+// the function without either.
+function configureLightningAnisotropy(gl, enabled)
 {
   const ext = gl.getExtension('EXT_texture_filter_anisotropic');
   if (!ext) return;
+  const on = enabled === undefined
+    ? !(typeof guiControls !== 'undefined' && guiControls && guiControls.anisotropicFiltering === false)
+    : !!enabled;
   const max = gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
-  if (Number.isFinite(max) && max > 1)
-    gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(max, 4));
+  if (!Number.isFinite(max) || !(max > 1)) return;
+  gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, on ? Math.min(max, 4) : 1.0);
 }
 
 // Bolt-free HDR background and coverage planes let the display resolve
@@ -5841,6 +5853,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       guiControls[setting] = guiControls[setting] === true;
     guiControls.spatialUpscalingEnabled = guiControls.spatialUpscalingEnabled === true;
     guiControls.zoomSupersampleEnabled = guiControls.zoomSupersampleEnabled === true;
+    guiControls.anisotropicFiltering = guiControls.anisotropicFiltering !== false;
     guiControls.motionBlurIntensity = clamp(Number(guiControls.motionBlurIntensity) || 0, 0, 350);
     guiControls.fullscreenMode = isDocumentFullscreen();
     if (!['Unlocked', '30', '60', '90', '120', '144', '165', '240'].includes(guiControls.autoFpsTarget))
@@ -6561,6 +6574,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const zoomSupersampleToggleElement = zoomSupersampleController.domElement;
     if (zoomSupersampleToggleElement)
       zoomSupersampleToggleElement.title = 'Render the scene at 2x canvas size (4x the pixels, plus a 2x lightning-coverage re-render) whenever the camera is zoomed out below ~0.75. Sharper distant lightning, but a large GPU load — this was the main cause of zoomed-out lag. Off by default.';
+    performanceFolder.add(guiControls, 'anisotropicFiltering')
+      .name('Anisotropic Filtering (4x)')
+      .onChange(() => applyAnisotropicFiltering())
+      .listen();
     const bloomQualityController = performanceFolder.add(guiControls, 'bloomQuality', ['25%', '35%', '50%', '60%', '75%', '85%', '100%'])
       .name('Bloom Quality')
       .onChange(markCustomRenderQuality);
@@ -7272,6 +7289,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   applySuperSharpDetail = function() {
     resizeSimulationCanvases(true);
+  };
+
+  // Re-pin the anisotropic-filtering level on every mip-mapped texture that
+  // supports it. Called at startup (uploads already applied the current
+  // setting) and whenever the Performance > Anisotropic Filtering toggle flips.
+  applyAnisotropicFiltering = function() {
+    const enabled = !(guiControls && guiControls.anisotropicFiltering === false);
+    gl.bindTexture(gl.TEXTURE_2D, noiseTexture);
+    configureLightningAnisotropy(gl, enabled);
+    for (let i = 0; i < lightningTextures.length; i++) {
+      const tex = lightningTextures[i];
+      if (!tex) continue;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      configureLightningAnisotropy(gl, enabled);
+    }
   };
 
   window.addEventListener('resize', scheduleCanvasResize);
@@ -8640,8 +8672,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-11.20'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.20')
+    loadSourceFile('shaders/common.glsl?v=2026-12-11.21'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-11.21')
   ]);
 
   const [
@@ -8724,7 +8756,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.20').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-11.21').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9586,6 +9618,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  configureLightningAnisotropy(gl);
 
   // gl.texParameteri(
   //     gl.TEXTURE_2D, gl.TEXTURE_WRAP_S,
@@ -9798,7 +9831,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.20');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-11.21');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10516,6 +10549,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // preload uniform locations for tiny performance gain
   var uniformLocation_boundaryProgram_iterNum = gl.getUniformLocation(boundaryProgram, 'iterNum');
+  gl.useProgram(boundaryProgram);
+  gl.uniform1i(getUniformLoc(boundaryProgram, 'lightningDataTex'), 7);
 
 
   for (const station of weatherStations.slice()) // initial measurement may remove stations on solid terrain
@@ -10793,6 +10828,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             gl.bindTexture(gl.TEXTURE_2D, precipitationFeedbackTexture);
             gl.activeTexture(gl.TEXTURE6);
             gl.bindTexture(gl.TEXTURE_2D, precipitationDepositionTexture);
+            gl.activeTexture(gl.TEXTURE7); // lightning slot array: the boundary pass ignites tree crowns from CG strokes
+            gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
             gl.activeTexture(gl.TEXTURE10); // rod slot array (vapor generators emit; sampler set by uploadLightningRodUniforms)
             gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
             uploadLightningRodUniforms(boundaryProgram); // vapor generators emit at the tip (cheap no-op unless the mast list changed)
@@ -12669,7 +12706,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.20');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-11.21');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

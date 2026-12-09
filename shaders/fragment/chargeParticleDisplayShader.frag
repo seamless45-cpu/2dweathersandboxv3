@@ -35,8 +35,8 @@ void main()
   float aura = exp(-distanceFromCenter * distanceFromCenter * 5.0) * (0.35 + 0.65 * vSize);
 
   // thin four-point diffraction spikes (horizontal & vertical)
-  float streakH = exp(-pow(d.y * 26.0, 2.0)) * exp(-pow(ad.x * 2.6, 2.0));
-  float streakV = exp(-pow(d.x * 26.0, 2.0)) * exp(-pow(ad.y * 2.6, 2.0));
+  float streakH = exp(-d.y * d.y * 676.0) * exp(-ad.x * ad.x * 6.76);
+  float streakV = exp(-d.x * d.x * 676.0) * exp(-ad.y * ad.y * 6.76);
   float spikes = (streakH + streakV) * 0.55;
 
   // charge-squared energy curve: a storm about to flash visibly dominates the

@@ -247,7 +247,8 @@ float cloudChannelStage(float time, float fromSource)
 {
   float leader = dischargeLeader(time);
   float visible = 1.0 - smoothstep(leader, leader + 0.035, fromSource);
-  float pulse = exp(-pow((fromSource - clamp((time - 0.45) / 0.24, 0.0, 1.0)) / 0.12, 2.0)) * smoothstep(0.43, 0.48, time);
+  float pulseArg = (fromSource - clamp((time - 0.45) / 0.24, 0.0, 1.0)) / 0.12;
+  float pulse = exp(-pulseArg * pulseArg) * smoothstep(0.43, 0.48, time);
   return visible * (0.006 + 0.994 * smoothstep(0.40, 0.55, time) + pulse * 0.6);
 }
 
@@ -833,7 +834,13 @@ vec4 computeAirColor(vec2 bndFragCoord)
   shadowLight += fireIntensity * 2.5;                                                                                 // 1.5
 
   float opacity = 1. - (1. - smokeOpacity) * (1. - cloudOpacity);                                                     // alpha blending
-  vec3 color = (smokeOrFireCol * smokeOpacity / opacity) + (cloudCol * cloudOpacity * (1. - smokeOpacity) / opacity); // color blending
+  // With no smoke and no cloud, opacity and both terms are exactly 0 — the
+  // plain 0/0 that GLSL turns into NaN. Clear air then carries a NaN color
+  // (some engines smear it over the thresholded bright pass). Use the
+  // distributed form and keep it a real zero instead.
+  vec3 color = opacity > 1e-4
+    ? (smokeOrFireCol * smokeOpacity + cloudCol * cloudOpacity * (1. - smokeOpacity)) / opacity // color blending
+    : vec3(0.0);
 
 
 // The light a stroke throws on the clouds around it: one tight lobe and one wide
@@ -1187,7 +1194,7 @@ void main()
       float realTemp = potentialToRealT(base[TEMPERATURE]);
       float rainSnowFactor = map_rangeC(KtoC(realTemp), 0.0, 5.0, 0.0, 1.0); // only rain if above freezing
 
-      vec3 rainbowCol = spectral_zucconi(waveLength) * min(pow(lightIntensity, 2.0) * 1.9, 1.0) * min(water[PRECIPITATION] * 3.0, 1.0) * rainSnowFactor * 0.7;
+      vec3 rainbowCol = spectral_zucconi(waveLength) * min(pow(max(lightIntensity, 0.0), 2.0) * 1.9, 1.0) * min(water[PRECIPITATION] * 3.0, 1.0) * rainSnowFactor * 0.7;
 
       emittedLight += rainbowCol;
       opacity = max(opacity - length(rainbowCol), 0.); // remove some white rain to prevent overbrightening and increase color saturation
@@ -1200,7 +1207,7 @@ void main()
       bool nightTime = abs(sunAngle) > 85.0 * deg2rad; // false = day time
 
 #define texAspect 2560. / 4096. // height / width of tree texture
-#define maxTreeHeight 40.       // height in meters when vegetation max = 127
+#define maxTreeHeight 80.       // height in meters when vegetation max = 127 (2x the original 40: 2x taller trees, same footprint)
 #define maxBuildingHeight 400.  // height in meters upto wich the urban texture reaches
 
 
@@ -1267,20 +1274,32 @@ void main()
       }
 
 
-      if (wall[VERT_DISTANCE] == 1) {                                                 // 1 above surface
-                                                                                      //  if (wallX0Ym[VERT_DISTANCE] == 0) {
+      // Trees span TWO cells above the surface: twice the height of the old
+      // one-cell pass, with the horizontal footprint untouched (the sprite is
+      // magnified vertically, not horizontally), and the wind-lean lever
+      // doubles with height. The tree artwork (FOREST band of the surface
+      // map) is rooted at the band's bottom edge, so a taller column samples
+      // the same silhouette stretched over both cells.
+      if (wall[VERT_DISTANCE] >= 1 && wall[VERT_DISTANCE] <= 2) {                  // 2x taller, vegetation-sized footprint
 
-        float treeTexHeightNorm = maxTreeHeight / cellHeight;                         // example: 40 / 120 = 0.333
+        float heightAboveGround = localY + float(wall[VERT_DISTANCE] - 1);         // 0..2 cells above the ground
 
-        float treeTexCoordY = localY / treeTexHeightNorm;                             // full height trees
+        float treeTexHeightNorm = maxTreeHeight / cellHeight;                       // 80 / 40 = 2.0 cells
+
+        float heightNorm = heightAboveGround / treeTexHeightNorm;                    // 0..1 over the two cells
+
+        float treeTexCoordY = heightNorm;                                            // full height trees
 
         treeTexCoordY += map_rangeC(float(wallX0Ym[VEGETATION]), 127., 50., 0., 1.0); // apply trees height depending on vegetation
 
-        float treeTexCoordX = fragCoord.x * texAspect / treeTexHeightNorm;            // static scaled trees
+        // Horizontal scale is pinned to the ORIGINAL one-cell sprite (40 m),
+        // independent of maxTreeHeight, so the footprint stays exactly the
+        // vegetation slot's and only the height doubles.
+        float treeTexFootprintNorm = 40.0 / cellHeight;                             // the original one-cell sprite's horizontal density
 
-        float heightAboveGround = localY / treeTexHeightNorm;
+        float treeTexCoordX = fragCoord.x * texAspect / treeTexFootprintNorm;       // static scaled trees, vegetation-sized footprint
 
-        treeTexCoordX -= base.x * heightAboveGround * 1.00; // 2.5  trees waving with the wind effect
+        treeTexCoordX -= base.x * heightNorm * 2.0; // wind lean: crown displaces twice the per-unit stem rate (was 1x over one cell)
 
         treeTexCoordX *= 0.72;                              // Trees only go up to 72% of the texture height
         treeTexCoordY *= 0.72;                              // Trees only go up to 72% of the texture height
@@ -1313,11 +1332,11 @@ void main()
           terrainOcclusion = max(terrainOcclusion, texCol.a);
         }
 
-        // draw 45° slopes
+        // draw 45° slopes (first cell above ground only)
         ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
         ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
 
-        if (wallXmY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the left and below
+        if (wall[VERT_DISTANCE] == 1 && wallXmY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the left and below
           if (localX + localY < 1.0) {
             opacity = 1.0;
             water = texture(waterTex, texCoordX0Ym);
@@ -1327,7 +1346,7 @@ void main()
             terrainOcclusion = 1.0;
           }
         }
-        if (wallXpY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the right and below
+        if (wall[VERT_DISTANCE] == 1 && wallXpY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the right and below
           if (localY - localX < 0.0) {
             opacity = 1.0;
             water = texture(waterTex, texCoordX0Ym);
@@ -1477,8 +1496,13 @@ void main()
         float domeR = max(thisRodThickness * 2.9, 2.1);
         vec2 domeVec = vec2(dxCells, dyCells - thisRodHeight);
         if (length(domeVec) < domeR) {
-          float domeShade = clamp(dot(normalize(domeVec + vec2(0.0, 0.40 * domeR)),
-                                      normalize(vec2(-0.30, 1.0))), 0.0, 1.0);
+          // normalize() of a zero vector is undefined: domeVec + offset is
+          // exactly (0,0) on one scanline of the dome's interior. Guard the
+          // length so the shading can never fall over there.
+          vec2 domeLightVec = domeVec + vec2(0.0, 0.40 * domeR);
+          float domeLightLen = max(length(domeLightVec), 1e-5);
+          float domeShade = clamp(dot(domeLightVec / domeLightLen,
+                                      vec2(-0.28735, 0.95783)), 0.0, 1.0);
           vec3 domeCol = mix(vec3(0.98, 0.56, 0.24), vec3(0.30, 0.14, 0.06), pow(1.0 - domeShade, 1.7));
           domeCol += vec3(0.55, 0.34, 0.12) * pow(domeShade, 5.0);
           if (strikeGlow > 0.0)

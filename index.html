@@ -24,25 +24,25 @@
     {"@context":"https://schema.org","@type":"WebApplication","name":"2D Weather Sandbox","url":"https://seamless45-cpu.github.io/2dweathersandboxv3/","description":"An interactive 2D weather simulation for exploring clouds, precipitation, wind and lightning.","applicationCategory":"EducationalApplication","operatingSystem":"Web browser"}
     </script>
     <meta name="theme-color" content="#0e2a44" />
-    <meta name="app-version" content="2026-12-11.20" />
+    <meta name="app-version" content="2026-12-11.21" />
     <link rel="manifest" href="manifest.webmanifest" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Weather Sandbox" />
-    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-11.20" />
-    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-11.20" />
-    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-11.20"></script>
-    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-11.20"></script>
-    <script type="text/javascript" src="libraries/chart.js?v=2026-12-11.20"></script>
-    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-11.20"></script>
+    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-11.21" />
+    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-11.21" />
+    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-11.21"></script>
+    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-11.21"></script>
+    <script type="text/javascript" src="libraries/chart.js?v=2026-12-11.21"></script>
+    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-11.21"></script>
     <!-- Complex charge separation system (Physics folder). Defines window.ComplexChargeSeparation;
          inert until the Physics > Complex Charge Separation toggle is enabled (off by default). -->
-    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-12-11.20"></script>
-    <script type="text/javascript" src="app.js?v=2026-12-11.20"></script>
-    <script type="text/javascript" src="pwa.js?v=2026-12-11.20"></script>
-    <script defer src="aero-ui.js?v=2026-12-11.20"></script>
-    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-11.20">
+    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-12-11.21"></script>
+    <script type="text/javascript" src="app.js?v=2026-12-11.21"></script>
+    <script type="text/javascript" src="pwa.js?v=2026-12-11.21"></script>
+    <script defer src="aero-ui.js?v=2026-12-11.21"></script>
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-11.21">
     <style>
         :root {
             --text-color: #e8f2f8;
@@ -210,7 +210,7 @@
         .display-mode-toast.is-visible { opacity: 1; }
 
         .diagnostic-legend {
-            bottom: 52px; /* clear of the 40px taskbar docked to the bottom edge */
+            bottom: 20px;
             display: grid;
             font-size: 11px;
             gap: 5px;
@@ -641,7 +641,7 @@
             pointer-events: none !important;
         }
     </style>
-    <link rel="stylesheet" href="aero-ui.css?v=2026-12-11.20" />
+    <link rel="stylesheet" href="aero-ui.css?v=2026-12-11.21" />
 </head>
 
 <body id="body" onload="updateSetupSliders();">
@@ -1033,93 +1033,6 @@
         </div>
     </div>
 
-    </div>
-
-    <!-- ============ Windows 7 Aero taskbar (always docked, bottom edge) ============ -->
-    <div class="taskbar" role="navigation" aria-label="Taskbar">
-        <button id="startOrbBtn" class="start-orb" type="button" aria-label="Start" aria-expanded="false" aria-controls="startMenu" title="Start">
-            <svg viewBox="0 0 48 48" aria-hidden="true">
-                <defs>
-                    <radialGradient id="orbBody" cx="38%" cy="30%" r="78%">
-                        <stop offset="0" stop-color="#f2faff"/><stop offset="0.35" stop-color="#a8d4ee"/>
-                        <stop offset="0.7" stop-color="#41718f"/><stop offset="1" stop-color="#0e2839"/>
-                    </radialGradient>
-                    <linearGradient id="paneRed" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff8b5e"/><stop offset="1" stop-color="#e03a00"/></linearGradient>
-                    <linearGradient id="paneGreen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a4e257"/><stop offset="1" stop-color="#3f9b00"/></linearGradient>
-                    <linearGradient id="paneBlue" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#63d0ff"/><stop offset="1" stop-color="#0067b8"/></linearGradient>
-                    <linearGradient id="paneYellow" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe464"/><stop offset="1" stop-color="#e8a300"/></linearGradient>
-                </defs>
-                <circle cx="24" cy="24" r="21.5" fill="url(#orbBody)" stroke="#050e16" stroke-width="1.7"/>
-                <circle cx="24" cy="24" r="20.4" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="0.9"/>
-                <path fill="url(#paneRed)"    d="M12.2 16.0 Q17.9 14.3 23.1 15.6 L23.1 22.7 Q17.8 21.3 12.2 23.0 Z"/>
-                <path fill="url(#paneGreen)"  d="M24.9 15.7 Q30.3 14.2 35.8 15.7 L35.8 22.8 Q30.3 21.4 24.9 22.8 Z"/>
-                <path fill="url(#paneBlue)"   d="M12.2 24.9 Q17.8 23.4 23.1 24.6 L23.1 32.2 Q17.8 30.8 12.2 32.5 Z"/>
-                <path fill="url(#paneYellow)" d="M24.9 24.7 Q30.3 23.3 35.8 24.6 L35.8 32.3 Q30.3 30.9 24.9 32.3 Z"/>
-                <ellipse cx="24" cy="13.6" rx="12.5" ry="5.6" fill="#ffffff" opacity="0.36"/>
-            </svg>
-        </button>
-        <button id="taskbarAppBtn" class="taskbar-pin is-window-open" type="button" aria-pressed="true" title="2D Weather Sandbox — show/hide the control panel (H)" aria-label="Toggle simulation controls">
-            <img src="resources/icons/app/icon-192.png?v=2026-12-11.20" alt="" width="22" height="22" />
-            <span>2D Weather Sandbox</span>
-        </button>
-        <div class="taskbar-spacer"></div>
-        <div class="taskbar-tray">
-            <button id="trayVolumeBtn" class="tray-btn" type="button" aria-pressed="true" title="Sound: on — click to mute" aria-label="Toggle interface sounds">
-                <svg class="tray-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6.5 9H3v6h3.5L11 19V5Z" fill="currentColor" stroke="none"/><path d="M14.5 9.5a4 4 0 0 1 0 5"/><path d="M17 7a8 8 0 0 1 0 10"/></svg>
-                <svg class="tray-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6.5 9H3v6h3.5L11 19V5Z" fill="currentColor" stroke="none"/><path d="M15 9.5 20 14.5M20 9.5 15 14.5"/></svg>
-            </button>
-            <span class="tray-btn tray-static" role="img" title="Network — offline-capable (installable app)" aria-label="Network status">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 16.5 9.5 10a15 15 0 0 1 5 0L21 16.5"/><path d="M6.8 19.5 12 14.3l5.2 5.2"/><circle cx="12" cy="21.4" r="0.6" fill="currentColor" stroke="none"/></svg>
-            </span>
-            <span class="tray-btn tray-static" role="img" title="Action Center — no issues found" aria-label="Action Center">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v16"/><path d="M5 5h13l-2.4 3.6L18 12H5" fill="rgba(207, 230, 247, .25)"/></svg>
-            </span>
-            <button id="taskbarClockBtn" class="taskbar-clock" type="button" aria-label="Clock — click for full date">
-                <span id="taskbarClockTime">--:--</span>
-                <span id="taskbarClockDate">—</span>
-            </button>
-            <button id="showDesktopBtn" class="show-desktop" type="button" title="Show desktop" aria-label="Show desktop" aria-pressed="false"></button>
-        </div>
-    </div>
-
-    <div id="taskbarBalloon" class="taskbar-balloon" hidden role="status">
-        <strong>Local time</strong><br />
-        <span id="taskbarBalloonTime">—</span><br />
-        <span>The in-simulation clock in the top-left corner runs on UTC.</span>
-    </div>
-
-    <!-- ============ Start menu ============ -->
-    <div id="startMenu" class="start-menu" hidden role="menu" aria-label="Start menu">
-        <div class="start-menu-body">
-            <div class="start-menu-column start-menu-programs">
-                <div class="start-menu-heading">Programs</div>
-                <button class="start-menu-item" type="button" role="menuitem" data-aero-action="new-simulation">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="#135a9d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" fill="#e8f3fb"/><path d="M13 3v5h5"/><path d="M12 12v6M9 15h6"/></svg>
-                    <span class="start-menu-item-text"><span>New Simulation…</span><small>Start from a fresh atmospheric sounding</small></span>
-                </button>
-                <button class="start-menu-item" type="button" role="menuitem" data-aero-action="toggle-controls">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="#135a9d" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="#e8f3fb"/><circle cx="15" cy="12" r="2" fill="#e8f3fb"/><circle cx="7" cy="17" r="2" fill="#e8f3fb"/></svg>
-                    <span class="start-menu-item-text"><span>Controls Help</span><small>Show or hide the control panel (H)</small></span>
-                </button>
-                <button class="start-menu-item" type="button" role="menuitem" data-aero-action="toggle-sound">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="#135a9d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6.5 9H3v6h3.5L11 19V5Z" fill="#e8f3fb"/><path d="M14.5 9.5a4 4 0 0 1 0 5"/></svg>
-                    <span class="start-menu-item-text"><span>Interface Sounds</span><small>Toggle the Windows-7-style cues</small></span>
-                </button>
-            </div>
-            <div class="start-menu-column start-menu-places">
-                <div class="start-menu-heading">Links</div>
-                <a class="start-menu-link" href="https://github.com/seamless45-cpu/2dweathersandboxv3" target="_blank" rel="noopener noreferrer">Source Code<small>GitHub</small></a>
-                <a class="start-menu-link" href="https://patreon.com/user?u=76043935" target="_blank" rel="noopener noreferrer">Support on Patreon<small>Keep the sandbox alive</small></a>
-                <a class="start-menu-link" href="https://niels747.github.io/2D-Weather-Sandbox/" target="_blank" rel="noopener noreferrer">Original Project<small>Niels Daemen's 2D Weather Sandbox</small></a>
-            </div>
-        </div>
-        <div class="start-menu-footer">
-            <span class="start-menu-user">
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path fill="#ffd76a" stroke="#7a5b00" stroke-width="1.2" stroke-linejoin="round" d="M13 2 L5 13 h4 L8 24 L19.5 10 h-4.5 L17 2 Z"/></svg>
-                Atmosphere
-            </span>
-            <button class="start-menu-power" type="button" role="menuitem" data-aero-action="restart" title="Restart the app and return to the main menu">Restart</button>
-        </div>
     </div>
 
     <canvas id="graphCanvas"></canvas>

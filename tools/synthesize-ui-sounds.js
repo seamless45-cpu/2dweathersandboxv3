@@ -23,6 +23,21 @@ const outDir = path.join(__dirname, '..', 'resources', 'sounds', 'ui');
 
 function midiToFreq(m) { return 440.0 * Math.pow(2, (m - 69) / 12); }
 
+// Raised-cosine fade at the start and end of a cue.
+function fadeEdges(samples, fadeInSeconds, fadeOutSeconds) {
+  const fadeIn = Math.min(samples.length, Math.floor(fadeInSeconds * RATE));
+  const fadeOut = Math.min(samples.length, Math.floor(fadeOutSeconds * RATE));
+  for (let i = 0; i < fadeIn; i++) {
+    const u = i / fadeIn;
+    samples[i] *= 0.5 - 0.5 * Math.cos(Math.PI * u);
+  }
+  for (let i = 0; i < fadeOut; i++) {
+    const idx = samples.length - 1 - i;
+    const u = i / fadeOut;
+    samples[idx] *= 0.5 - 0.5 * Math.cos(Math.PI * u);
+  }
+}
+
 // One-pole lowpass over a sample array (in place).
 function lowpass(samples, cutoff) {
   const dt = 1 / RATE;
@@ -93,6 +108,12 @@ function writeWav(name, renderSeconds, fn, opts) {
     samples[i] = fn(t);
   }
   if (!opts || opts.lowpass !== false) lowpass(samples, (opts && opts.lowpassHz) || 16000);
+  // Raised-cosine edges: every cue starts and ends at exactly zero. Without
+  // these, a cue whose body stops on a non-zero sample (they all do) puts a
+  // click at the boundary on every single play — the audible "glitch" on
+  // every UI sound. ~3 ms in, ~40 ms out is inaudible as a fade but removes
+  // the discontinuity entirely.
+  fadeEdges(samples, 0.003, 0.040);
   // Normalize to a safe peak so nothing clips and nothing is inaudible.
   let peak = 0;
   for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(samples[i]));
@@ -147,7 +168,7 @@ const navNoise = noiseSource();
 writeWav('navigation.wav', 0.24, t => {
   const sweep = Math.sin(2 * Math.PI * (1500 + 900 * (t / 0.12)) * t);
   const body = sweep * env(t, 0.003, 0.055) * 0.8;
-  const click = t < 0.012 ? navNoise() * (1 - t / 0.012) * 0.35 : 0;
+  const click = t < 0.012 ? navNoise() * Math.pow(1 - t / 0.012, 2) * 0.35 : 0;
   return body + click;
 }, { lowpassHz: 5200 });
 
@@ -162,7 +183,7 @@ writeWav('notify.wav', 1.15, t => (
 // tail. ~0.1 s.
 const togNoise = noiseSource();
 writeWav('toggle.wav', 0.10, t => {
-  const click = t < 0.006 ? togNoise() * (1 - t / 0.006) * 0.9 : 0;
+  const click = t < 0.006 ? togNoise() * Math.pow(1 - t / 0.006, 2) * 0.9 : 0;
   const ring = Math.sin(2 * Math.PI * 1180 * t) * env(t, 0.002, 0.022) * 0.55;
   return click + ring;
 }, { lowpassHz: 6500 });

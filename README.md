@@ -98,6 +98,8 @@ A **lightning rod** is drawn as an air terminal with a mast, tip corona and stri
 
 **Artificial lightning variants.** The selector maps ordinary CG, IC, +IC, -CC, +CC, +CG, superbolt and hyperbolt to shader indices 0–6 and 12. Artificial metadata retains the existing sentinel and +10 target-height encoding; removed saved selections fall back to ordinary CG.
 
+**Trees.** Vegetation 51–127 renders as trees, growing out of the ground into the two cells above the surface - up to 80 m of canopy, twice the previous single-cell pass, with the horizontal sprite pinned to the original one-cell footprint, so a tree is as wide as before and only taller. The crown leans with the horizontal wind (twice the arc per unit height). A cloud-to-ground stroke whose channel lands in a tree's column sets its crown alight (the ordinary fire model then carries the spread), while superbolts and hyperbolts - the intense, sudden bursts - blow the crown apart instead, leaving bare, burned ground. Intra-cloud flashes, cloud-to-cloud arcs, charge-particle discharges and the lightning generator are excluded; only strokes that reach the ground can ignite anything.
+
 The dat.GUI **Performance** folder, below **Exclusive Features**, contains Extreme, Quality, Balanced, and Performance presets for HDR and bloom rendering scale; the factory default is full quality — **Custom** preset, 100% HDR / 100% bloom, Bloom Effects on — with Balanced and Quality one click away for weaker GPUs (saved settings always win). Extreme uses full-resolution HDR and bloom, plus cloud self-shadowing with cool cloud shadows and sun-warmed edges and a richer time-of-day sky gradient. Filmic ACES tone mapping, FXAA anti-aliasing, temporal anti-aliasing, and **Super Sharp Detail Mode** (which shows a warning prompt before enabling and increases the rendering pixel ratio by 2x across HDR, bloom, and post-processing) are **off by default** (temporal smoothing, when enabled, is clipped to current-frame neighbors and reset when the camera or display mode changes rather than motion-reprojected); each can be switched on individually. These post effects increase GPU load, especially at high window resolutions. Individual effect controls are also available. The folder additionally includes controls for precipitation-particle and weather-station overlays, simulation iterations per frame, and an Auto FPS Target that defaults to 120 FPS, with targets up to 240 FPS and an Unlocked option. Unlocked leaves the iteration count unchanged and lets `requestAnimationFrame` run at the maximum rate supported by the browser and display. Numeric targets adjust simulation iterations, which affects simulation-time throughput and may change how quickly simulated time advances. Before simulation starts, the app estimates the browser animation-frame ceiling and uses the lower of that ceiling and the selected target for Auto Adjust. This avoids collapsing to one step per frame when a 120 FPS target runs on a 60 Hz display; it does not change the saved target or manual iteration settings. The startup probe times out after 750 ms and falls back to the selected target when no usable cadence is available. Actual FPS and simulation throughput remain subject to the rendering and simulation workload. Lower display scales only soften the rendered image; hiding overlays or bloom only affects presentation, while station measurements and precipitation continue. Hover performance controls for descriptions and color-coded impact levels; actual FPS gains depend on the workload and hardware bottleneck. The **Current Performance** section reports frame rate, frame time, simulation steps per second, render quality, and a face-icon score based on measured FPS.
 
 The **Display** menu includes estimated reflectivity and surface-parcel CAPE views. Reflectivity is a radar-style visualization derived from cloud and precipitation fields, not calibrated dBZ or a radar product. CAPE is an approximate model-derived surface-parcel diagnostic; its column calculation refreshes periodically while the view is active, and hovering shows the latest CAPE, surface temperature/dew point, and LCL estimate for that column. Neither view replaces an operational weather analysis.
@@ -386,6 +388,7 @@ node tests/check-pwa.js        # manifest, icons, tags, precache completeness + 
 node tests/check-sw-offline.js # runs sw.js against a fake cache and network
 node tests/check-shaders.js    # glslangValidator on every shader
 node tests/check-lightning-occlusion.js # no lightning light over solid terrain foregrounds; the rod glow stays
+node tests/check-trees.js        # 2x taller trees, footprint pin, wind lean, lightning ignite/explode contract
 node tests/check-lightning-rods.js
 node tests/check-shared-bilerp.js # shared wall-aware sampling
 node tests/gpu-shared-bilerp.js # old/new interpolation parity at wall edges and seams
@@ -471,17 +474,7 @@ near-white glyphs that glow **blue** on hover for minimize/maximize and
 Win7 command links, a blue-wash `::selection`, a green progress bar, pale-yellow
 balloon tooltips, dark "volume OSD" readouts for the clock and diagnostics, glass
 scrollbars, dotted Aero focus rings and Segoe UI / Tahoma system typefaces
-(nothing Microsoft is bundled; `aero-ui.css` falls back to the system stack). A
-bottom-docked, 40 px Aero **taskbar** ships with the app: a glossy Start orb that
-opens a real two-pane Start menu (working actions — New Simulation, Controls Help,
-interface-sound toggle, plus project links and a **Restart** button that returns to
-the main menu), the 2D Weather Sandbox pinned as a live taskbar button whose glow
-tracks whether the control panel is open, a notification-area tray (sound toggle,
-network and Action Center status icons), a local clock with a date balloon, and a
-**Show desktop** sliver at the far right that hides every window chrome in one
-click and restores it on the next. (No taskbar appears on the loading screen, and
-none of the taskbar/start-menu chrome runs a live backdrop blur — the live WebGL
-canvas sits behind it.) The simulation controls live in the
+(nothing Microsoft is bundled; `aero-ui.css` falls back to the system stack). The simulation controls live in the
 stock dat.gui panel in the top-right corner, re-skinned as a frosted Aero window
 without changing its control set; its built-in close button hides the whole panel and
 a small, flattened Aero reopen button appears in the **top-right** corner, docked on
