@@ -1288,9 +1288,14 @@ void main()
 
         float heightNorm = heightAboveGround / treeTexHeightNorm;                    // 0..1 over the two cells
 
-        float treeTexCoordY = heightNorm;                                            // full height trees
-
-        treeTexCoordY += map_rangeC(float(wallX0Ym[VEGETATION]), 127., 50., 0., 1.0); // apply trees height depending on vegetation
+        // Tree height scales with vegetation, anchored to the root strip: every
+        // tree samples the sprite's opaque bottom rows at its base and the crown
+        // rises toward the silhouette top only at full vegetation (127). The old
+        // additive shift moved the whole sprite out of the opaque window, so
+        // mid-tier vegetation (51..~80) sampled the transparent sky area of the
+        // band and the column rendered nothing. 0.45..1.0 keeps even the 51
+        // tier a visible, proportionally shorter bush.
+        float treeHeightFrac = map_rangeC(float(wallX0Ym[VEGETATION]), 50., 127., 0.45, 1.0);
 
         // Horizontal scale is pinned to the ORIGINAL one-cell sprite (40 m),
         // independent of maxTreeHeight, so the footprint stays exactly the
@@ -1301,9 +1306,10 @@ void main()
 
         treeTexCoordX -= base.x * heightNorm * 2.0; // wind lean: crown displaces twice the per-unit stem rate (was 1x over one cell)
 
-        treeTexCoordX *= 0.72;                              // Trees only go up to 72% of the texture height
-        treeTexCoordY *= 0.72;                              // Trees only go up to 72% of the texture height
-        treeTexCoordY = 1. - treeTexCoordY;                 // texture is upside down
+        treeTexCoordX *= 0.72;                              // Trees only go up to 72% of the texture width
+        // The sprite is upside down: texture v=1 is the root strip. The crown is
+        // heightFrac of the 72% content window above the roots.
+        float treeTexCoordY = 1. - heightNorm * treeHeightFrac * 0.72;
 
         vec4 texCol = vec4(0.0);
         if (wallX0Ym[TYPE] == WALLTYPE_LAND || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
