@@ -181,6 +181,44 @@ report includes `zoom: cam.curZoom`.
   blend) plus an extra twilight atmosphere gradient in the sky pass — gone
   entirely from shader, uniform, preset and settings paths.
 
+## Update 2026-12-11 — frame-cost audit rounds (v2026-12-11.18/.19 territory)
+
+- **Redundant full-screen clears eliminated (2026-12-11)**: three pre-draw
+  clears were running ahead of fullscreen passes that overwrite every fragment
+  anyway (no discards anywhere in these pipelines): the canvas-sized clear at
+  the top of the frame (the post pass / diagnostic display programs write
+  every pixel), the attachment-0 and attachment-2 clears of the scene HDR FBO
+  (the sky pass is a fullscreen triangle with defined content — attachment 0
+  opaque, attachment 2 the lightning background — and the realistic pass
+  blends deterministically on top), and the bloom bright-pass base clear
+  (`isolateBrightPartsShader` covers every pixel). All were pure FP16/RGB8 or
+  canvas-sized wasted passes, ~4 full-screen passes per frame at default
+  1080p-ish sizes. KEEP: attachment 3 of the scene FBO (coverage mask) is
+  written only by the realistic pass with alpha exactly 0.0 under
+  ONE, ONE_MINUS_SRC_ALPHA blending — an additive accumulation that requires
+  a zeroed destination — and the ambient pyramid's base target (same
+  additive-blend reason, needed since blur round 1 reads round 0's output).
+- **Default framebuffer MSAA is gone**: `antialias: true` → `false`. Everything
+  drawn into the canvas is a fullscreen triangle (post pass or diagnostic
+  display programs) — there are no geometry edges for MSAA to smooth, and AA
+  is done by the post pass (FXAA or optional supersampling) — so the default
+  MSAA was pure fill cost plus a tile-based-GPU store/resolve for zero benefit.
+  `desynchronized: true` lets the compositor sample the canvas without
+  blocking on the vsync fence (Windows Chrome/Edge; other engines ignore it).
+- **CAPE hover tooltip readback fenced (2026-12-11)**: the 150 ms tooltip
+  refresh used to issue a synchronous `gl.readPixels` of one float4 on
+  `capeColumnFBO` — a full pipeline drain every refresh while hovering a cape
+  column, i.e. a recurring mid-frame stall on every device, flagships
+  included. It now goes into one PIXEL_PACK_BUFFER behind a `fenceSync`;
+  `pollCapeHoverReadback()` harvests it (never waits), the tooltip rebuilds
+  from the previous column until the new one lands (indistinguishable at the
+  CAPE drift timescale) and falls back to the old synchronous read only when
+  pack buffers/fences cannot allocate.
+- Unchanged on purpose: the tornado zero-funnel upload skip
+  (v2026-12-11.18), the software-WebGL detection banner, the ambient-pyramid
+  half-rate cadence, the panel stacking, all quality defaults (Custom preset,
+  100% HDR / 100% bloom, Bloom Effects on, 2000×300 grid, Auto FPS 120).
+
 ## Update 2026-12-08 — what changed since the first audit pass
 
 - **Fenced tornado formation scan + steering wind (2026-12-08)**: the genesis
