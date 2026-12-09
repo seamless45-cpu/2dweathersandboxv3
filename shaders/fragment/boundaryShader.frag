@@ -272,8 +272,10 @@ void main()
     // deficit (the integral of v²/r) pulls air inward and upward. In this
     // cross-section that renders as (a) boundary-layer inflow converging on the
     // axis, strongest at the surface, (b) an intense core updraft that grows
-    // with height (vortex stretching, ∂w/∂z > 0 — the mechanism that
-    // intensifies a real tornado), (c) the cyclostrophic suction v²/r,
+    // with height through the mid levels (vortex stretching, ∂w/∂z > 0 — the
+    // mechanism that intensifies a real tornado), rolling off near the funnel
+    // top so the core cannot catapult the whole cloud column through the
+    // domain ceiling, (c) the cyclostrophic suction v²/r,
     // (d) debris lofted off the ground inside the circulation,
     // (e) a localized screen-plane swirl at the base (the dust dance), and
     // (f) pressure-deficit condensation of the local water vapor — the funnel
@@ -281,7 +283,7 @@ void main()
     if (tornadoCount > 0) {
       const float influenceCells = 11.0;   // circulation fades out by this radius
       const float inflowGain = 0.045;      // horizontal convergence per iteration
-      const float updraftGain = 0.055;     // core updraft per iteration
+      const float updraftGain = 0.030;     // core updraft per iteration (was 0.055: fed storms lofted the whole column through the ceiling)
       const float cycloGain = 0.022;       // cyclostrophic (v²/r) inward acceleration
       const float debrisRate = 0.120;      // smoke injected at the tip (dust whirl, visible from range)
       const float debrisSmokeCap = 2.4;    // dust ceiling; >4 reads as fire in the display shader
@@ -319,11 +321,19 @@ void main()
         // above the surface layer, which is what drags debris cloud inward
         float cyclo = vTan * vTan / max(rCells, 0.8) * cycloGain * (0.35 + 0.65 * inflowH);
         base[VX] -= swirlSign * min(cyclo, 0.06);
-        // (b) core updraft with vertical stretching (∂w/∂z > 0)
+        // (b) core updraft: ∂w/∂z > 0 through the lowest ~60% of the column
+        // (the mechanism that tightens pre-existing rotation into a funnel),
+        // but bounded and rolled off near the funnel top — real updrafts
+        // detrain into the storm's outflow instead of running away through
+        // the tropopause. The old profile mixed 0.45 -> 1.45 with height, so
+        // the LIFT WAS STRONGEST EXACTLY WHERE THE OVERSHOOT HAPPENS; combined
+        // with strengths pinned near 1.0 under a fed storm this catapulted the
+        // cloud through the top of the domain in seconds.
         float core = rCells < coreRadius
           ? 1.0 - 0.55 * (rCells / coreRadius) * (rCells / coreRadius)
           : pow(coreRadius / max(rCells, 0.0001), 1.7);
-        float stretch = mix(0.45, 1.45, heightT * heightT);
+        float stretch = mix(0.42, 1.05, heightT * heightT);
+        stretch *= 1.0 - smoothstep(0.62, 1.0, heightT) * 0.62; // overshooting cap: the top of the funnel lifts slowest, not fastest
         base[VY] += strength * updraftGain * core * stretch;
         // (e) localized swirl: a screen-plane vortex rooted at the base of the
         // column — the dust dance at a tornado's base. Tangential velocity

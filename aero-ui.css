@@ -1,10 +1,14 @@
-/* Windows 7 Aero theme. System fonts only (Segoe UI / Tahoma) — nothing Microsoft is bundled,
- * and all artwork is generated CSS gradients drawn in-repo. The look follows the classic Windows 7 shell:
- * frosted light window frames pre-simulation
- * (menu + loading, over static art), and opaque frosted gradients during simulation
- * (over the live WebGL canvas, where per-frame backdrop blur is far too expensive)
- * with dark navy text, blue selection glow, pale-yellow tooltips, green progress bars, and
- * dark "volume OSD" glass for heads-up readouts. Ambient motion is finite JS (aero-ui.js). */
+/* Windows 7 Aero, faithfully: translucent glass window frames (blurred desktop
+ * showing through the border and caption), a nearly-opaque frosted client area,
+ * dark caption glass with glowing white title text and glowing caption glyphs
+ * (blue for minimize/maximize, red for close), pale-yellow balloon tooltips,
+ * green chunky progress bars with an animated light sweep, blue command links,
+ * dotted focus rects and a glass taskbar with a Start orb docked to the bottom
+ * edge. System fonts only (Segoe UI / Tahoma) — nothing Microsoft is bundled,
+ * and all artwork is generated CSS gradients and SVG drawn in-repo. During
+ * simulation (over the live WebGL canvas) the chrome stays opaque; only the
+ * pre-simulation menu keeps live backdrop blur. All sounds are original
+ * in-repo syntheses (see resources/sounds/ATTRIBUTION.md). */
 
 :root {
   --aero-ink: #16283a;          /* primary dark text on light glass */
@@ -32,20 +36,25 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
  * Reusable glass frames
  * ============================================================ */
 .aero-window {
+  /* True Aero frame: the window IS a sheet of glass. The translucent
+   * blue-gray body (backdrop-blurred) forms the frame; the .aero-body client
+   * area sits inset and nearly opaque, exactly like a real Aero window. The
+   * caption runs full-width along the top of the glass. */
   background:
-    linear-gradient(168deg, rgba(var(--aero-glass-hi), .88) 0%, rgba(205, 220, 236, .78) 42%, rgba(176, 196, 218, .8) 58%, rgba(196, 213, 232, .82) 100%) !important;
-  backdrop-filter: blur(18px) saturate(1.25);
-  -webkit-backdrop-filter: blur(18px) saturate(1.25);
-  border: 1px solid rgba(255, 255, 255, .72) !important;
+    linear-gradient(168deg, rgba(223, 238, 250, .72) 0%, rgba(168, 193, 216, .62) 42%, rgba(128, 156, 183, .64) 58%, rgba(158, 184, 208, .66) 100%) !important;
+  backdrop-filter: blur(22px) saturate(1.45) brightness(1.02);
+  -webkit-backdrop-filter: blur(22px) saturate(1.45) brightness(1.02);
+  border: 1px solid rgba(8, 20, 32, .72) !important;
   border-radius: 8px !important;
+  padding: 0 7px 7px;   /* the 8px glass border; the caption owns the top edge */
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, .95),
-    inset 0 0 0 1px rgba(74, 96, 120, .45),
-    inset 0 -14px 30px rgba(90, 120, 150, .18),
-    0 0 0 1px rgba(2, 10, 18, .55),
-    0 18px 50px rgba(2, 10, 20, .55),
-    0 3px 10px rgba(2, 10, 20, .4),
-    0 0 44px rgba(96, 172, 224, .16) !important;
+    inset 0 1px 0 rgba(255, 255, 255, .82),
+    inset 0 0 0 1px rgba(255, 255, 255, .34),
+    0 0 0 1px rgba(255, 255, 255, .18),
+    0 0 0 2px rgba(6, 14, 22, .55),
+    0 24px 64px rgba(2, 10, 20, .6),
+    0 4px 12px rgba(2, 10, 20, .45),
+    0 0 44px rgba(96, 172, 224, .14) !important;
   color: var(--aero-ink);
   overflow: hidden;
 }
@@ -68,50 +77,79 @@ html body, html body * { font-family: 'Segoe UI', Tahoma, Verdana, sans-serif !i
   position: sticky;
   top: 0;
   z-index: 3;
-  background: linear-gradient(180deg, rgba(74, 94, 116, .92) 0%, rgba(38, 54, 73, .9) 40%, rgba(18, 29, 43, .92) 46%, rgba(46, 64, 84, .9) 52%, rgba(88, 108, 130, .9) 100%);
-  border-bottom: 1px solid rgba(8, 16, 26, .8);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .38), inset 0 -1px 0 rgba(255, 255, 255, .14);
+  /* The caption is the top of the same glass sheet — translucent dark, not an
+   * opaque bar — with a soft diagonal light streak like sun on the pane. */
+  background:
+    linear-gradient(115deg, transparent 0%, rgba(255, 255, 255, .30) 18%, rgba(255, 255, 255, .05) 34%, transparent 52%),
+    linear-gradient(180deg, rgba(56, 74, 94, .82) 0%, rgba(28, 41, 58, .78) 45%, rgba(12, 20, 30, .82) 50%, rgba(34, 48, 66, .78) 56%, rgba(70, 90, 112, .8) 100%) !important;
+  backdrop-filter: blur(4px) brightness(.92);
+  -webkit-backdrop-filter: blur(4px) brightness(.92);
+  border-bottom: 1px solid rgba(4, 10, 16, .8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .38), inset 0 -1px 0 rgba(255, 255, 255, .12);
   display: flex;
   gap: 8px;
-  padding: 5px 8px 5px 10px;
+  margin-left: -1px;   /* slide under the window's 1px border so the glass joins seamlessly */
+  margin-right: -1px;
+  padding: 5px 7px 5px 10px;
   user-select: none;
 }
-.aero-caption::before { /* gloss band across the caption */
-  background: linear-gradient(180deg, rgba(255,255,255,.55), rgba(255,255,255,0));
+.aero-caption::before { /* the diagonal glass sheen across the caption */
+  background: linear-gradient(105deg, transparent 15%, rgba(255, 255, 255, .38) 26%, rgba(255, 255, 255, .10) 33%, transparent 45%, transparent 68%, rgba(255, 255, 255, .22) 78%, rgba(255, 255, 255, .06) 84%, transparent 96%);
   content: '';
-  height: 46%;
+  height: 100%;
   left: 0; right: 0; top: 0;
   pointer-events: none;
   position: absolute;
 }
-.aero-caption-icon { align-items: center; display: inline-flex; height: 16px; width: 16px; }
-.aero-caption-icon svg { height: 16px; width: 16px; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .6)); }
+.aero-caption-icon { align-items: center; display: inline-flex; height: 16px; width: 16px; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .7)); }
+.aero-caption-icon svg { height: 16px; width: 16px; }
 .aero-caption-text {
-  color: #f2f8ff;
+  color: #f4f9ff;
   flex: 1 1 auto;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  letter-spacing: .01em;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, .9), 0 0 12px rgba(156, 214, 255, .35);
+  letter-spacing: .012em;
+  text-shadow: 0 0 10px rgba(190, 225, 255, .85), 0 1px 2px rgba(0, 0, 0, .95), 0 0 2px rgba(0, 0, 0, .9) !important;
 }
-.aero-caption-buttons { align-items: center; display: inline-flex; gap: 4px; }
+.aero-caption-buttons { align-items: center; display: inline-flex; gap: 2px; }
 .aero-caption-btn {
+  /* Win7 caption glyphs ride on the dark glass: translucent dark well,
+   * near-white glyph, soft white inner glow; blue hover for min/max,
+   * molten red-orange hover for close — exactly the shell's behavior. */
   align-items: center;
-  background: linear-gradient(180deg, rgba(255,255,255,.92), rgba(206, 224, 238, .85) 45%, rgba(164, 190, 212, .85) 50%, rgba(196, 215, 232, .88));
-  border: 1px solid rgba(6, 14, 22, .85);
+  background: linear-gradient(180deg, rgba(16, 24, 34, .55) 0%, rgba(32, 44, 58, .62) 45%, rgba(10, 16, 24, .66) 52%, rgba(40, 54, 70, .62) 100%) !important;
+  border: 1px solid rgba(4, 8, 13, .85);
   border-radius: 3px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.95), 0 1px 1px rgba(0,0,0,.45);
-  color: #16283a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), inset 0 0 6px rgba(255, 255, 255, .08), 0 1px 1px rgba(0, 0, 0, .4);
+  color: #eef6ff !important;
   display: inline-flex;
   height: 19px;
   justify-content: center;
   width: 28px;
 }
-.aero-caption-btn:active { filter: brightness(.88); transform: translateY(1px); }
-.aero-caption-btn svg { height: 10px; width: 10px; stroke: currentColor; }
-.aero-caption-btn:hover { background: linear-gradient(180deg, #eef7ff, #bfe3fb 45%, #8fcdf4 50%, #b6e0fa); box-shadow: inset 0 1px 0 #fff, 0 0 8px rgba(120, 210, 255, .8); }
-.aero-caption-btn.is-close:hover { background: linear-gradient(180deg, #f0a08e, #d84a28 45%, #b21f07 50%, #e05a32); border-color: #5f1703; color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 10px rgba(255, 90, 40, .8); }
-.aero-body { padding: 18px clamp(18px, 4vw, 30px) 20px; }
+.aero-caption-btn.is-close { width: 43px; }   /* the close button is wider on the real shell */
+.aero-caption-btn svg { height: 10px; width: 10px; stroke: currentColor; filter: drop-shadow(0 0 2px rgba(220, 240, 255, .9)) drop-shadow(0 1px 1px rgba(0, 0, 0, .8)); }
+.aero-caption-btn:active { filter: brightness(.72); transform: translateY(1px); }
+.aero-caption-btn:hover {
+  background: linear-gradient(180deg, rgba(196, 231, 255, .92) 0%, rgba(126, 196, 240, .9) 45%, rgba(58, 152, 214, .92) 52%, rgba(148, 214, 250, .92) 100%) !important;
+  border-color: rgba(14, 66, 108, .9);
+  color: #0b2f47 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .95), inset 0 0 10px rgba(255, 255, 255, .55), 0 0 12px rgba(110, 205, 255, .85), 0 0 3px rgba(255, 255, 255, .8) !important;
+}
+.aero-caption-btn:hover svg { filter: drop-shadow(0 0 2px rgba(255, 255, 255, .95)) drop-shadow(0 1px 1px rgba(0, 30, 55, .6)); }
+.aero-caption-btn.is-close:hover {
+  background: linear-gradient(180deg, rgba(255, 205, 188, .96) 0%, rgba(240, 116, 74, .95) 42%, rgba(196, 48, 8, .96) 51%, rgba(238, 124, 72, .96) 58%, rgba(255, 186, 150, .96) 100%) !important;
+  border-color: #571302 !important;
+  color: #fff !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .75), inset 0 0 10px rgba(255, 220, 200, .6), 0 0 14px rgba(255, 96, 40, .9), 0 0 4px rgba(255, 170, 130, .8) !important;
+}
+.aero-caption-btn.is-close:hover svg { filter: drop-shadow(0 0 2px rgba(255, 230, 220, .95)) drop-shadow(0 1px 1px rgba(60, 8, 0, .8)); }
+.aero-body {
+  /* The client area: frosted, nearly opaque — glass is the frame's job. */
+  background: linear-gradient(180deg, #fdfeff 0%, #f0f4f9 55%, #e6ecf3 100%);
+  border-top: 1px solid rgba(255, 255, 255, .5);
+  padding: 18px clamp(18px, 4vw, 30px) 20px;
+}
 
 
 
@@ -555,6 +593,8 @@ input[type="button"]:hover {
   background: linear-gradient(180deg, #a2f2b5 0%, #35d369 30%, #0ea84d 48%, #088a3c 55%, #4ede85 100%) !important;
   border-radius: 3px !important;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.75), inset 0 -1px 0 rgba(0,60,25,.4) !important;
+  overflow: hidden;
+  position: relative;
 }
 .loading-screen.has-error .loading-bar-fill { background: linear-gradient(180deg, #ffb3a6, #e0533a 45%, #b3261e 55%, #f0856c) !important; }
 .loading-screen.has-error .loading-percentage, .loading-screen.has-error .loading-task { color: #b3261e !important; }
@@ -612,4 +652,270 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 /* Reduced motion: honor the media query for Aero-specific loops. */
 @media (prefers-reduced-motion: reduce) {
   .loading-bar-fill { animation: none !important; }
+  .start-orb { transition: none !important; }
+  .start-orb svg { transition: none !important; }
 }
+
+/* ============================================================
+ * Taskbar — 40px of bottom-docked Aero glass (opaque: the WebGL
+ * canvas animates behind it). Start orb on the far left, the pinned
+ * app as a live "window open" taskbar button, notification-area
+ * tray and a local clock on the right, and the show-desktop sliver
+ * at the very edge. No blur anywhere on this strip.
+ * ============================================================ */
+.taskbar {
+  align-items: stretch;
+  background:
+    linear-gradient(180deg, rgba(59, 84, 110, .96) 0%, rgba(30, 46, 63, .97) 12%, rgba(16, 27, 40, .97) 48%, rgba(10, 17, 26, .98) 52%, rgba(24, 36, 51, .97) 88%, rgba(47, 66, 88, .96) 100%);
+  border-top: 1px solid rgba(148, 190, 224, .45);
+  box-shadow: inset 0 1px 0 rgba(190, 222, 248, .35), 0 -2px 12px rgba(0, 0, 0, .45);
+  bottom: 0;
+  display: flex;
+  height: 40px;
+  left: 0;
+  position: fixed;
+  right: 0;
+  user-select: none;
+  z-index: 8500;
+}
+.taskbar-spacer { flex: 1 1 auto; }
+
+/* --- Start orb: the pearl. Original SVG art, glossy sphere with the
+ * classic four-color wave, blue glow on hover, brighter on press. --- */
+.start-orb {
+  align-items: center;
+  background:
+    radial-gradient(circle at 34% 30%, rgba(214, 238, 255, .5), rgba(214, 238, 255, 0) 46%),
+    radial-gradient(circle at 68% 74%, rgba(9, 24, 38, .55), transparent 60%),
+    linear-gradient(180deg, rgba(43, 62, 84, .9), rgba(15, 25, 38, .95));
+  border: 0;
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  outline-offset: -2px;
+  padding: 0;
+  transition: filter .18s ease;
+  width: 54px;
+}
+.start-orb svg {
+  filter: drop-shadow(0 0 4px rgba(84, 180, 250, .55)) drop-shadow(0 1px 1px rgba(0, 0, 0, .6));
+  height: 34px;
+  transition: filter .18s ease, transform .18s ease;
+  width: 34px;
+}
+.start-orb:hover svg { filter: drop-shadow(0 0 11px rgba(110, 205, 255, .95)) drop-shadow(0 0 3px rgba(255, 255, 255, .7)); transform: scale(1.06); }
+.start-orb[aria-expanded="true"] svg,
+.start-orb:active svg { filter: drop-shadow(0 0 14px rgba(140, 220, 255, 1)) drop-shadow(0 0 4px rgba(255, 255, 255, .85)) brightness(1.12); }
+.start-orb:focus-visible { outline: 1px dotted #bfe2ff; outline-offset: -3px; }
+
+/* --- Pinned app button: pressed while its "window" (the control panel) is open --- */
+.taskbar-pin {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-right: 1px solid rgba(9, 15, 23, .6);
+  border-left: 1px solid rgba(190, 224, 252, .18);
+  box-shadow: inset 1px 0 0 rgba(190, 224, 252, .16);
+  color: #dceefb;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 8px;
+  margin: 3px 0;
+  max-width: 220px;
+  min-width: 132px;
+  padding: 0 12px 0 8px;
+}
+.taskbar-pin img { border-radius: 3px; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .6)); }
+.taskbar-pin span { font-size: 11px; font-weight: 600; letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.taskbar-pin:hover { background: linear-gradient(180deg, rgba(126, 196, 240, .34), rgba(64, 130, 184, .3) 48%, rgba(30, 70, 110, .34) 52%, rgba(84, 156, 210, .32)); }
+.taskbar-pin.is-window-open {
+  background: linear-gradient(180deg, rgba(150, 216, 252, .5) 0%, rgba(84, 160, 214, .44) 45%, rgba(36, 92, 138, .48) 52%, rgba(108, 186, 236, .46) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), inset 0 -1px 0 rgba(4, 18, 30, .5), inset 0 0 12px rgba(160, 220, 255, .5), 0 0 10px rgba(110, 205, 255, .35);
+  color: #ffffff;
+  text-shadow: 0 0 6px rgba(180, 230, 255, .9);
+}
+.taskbar-pin.is-window-open:hover { background: linear-gradient(180deg, rgba(178, 228, 255, .56) 0%, rgba(102, 180, 228, .5) 45%, rgba(46, 108, 154, .52) 52%, rgba(124, 202, 248, .5) 100%); }
+.taskbar-pin:focus-visible { outline: 1px dotted #bfe2ff; outline-offset: -3px; }
+
+/* --- Notification area (tray) --- */
+.taskbar-tray { align-items: center; display: flex; flex: 0 0 auto; gap: 2px; padding: 0 6px 0 2px; }
+.tray-btn {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  color: #cfe6f7;
+  cursor: pointer;
+  display: inline-flex;
+  height: 28px;
+  justify-content: center;
+  padding: 0 4px;
+}
+.tray-btn svg { height: 15px; width: 15px; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .6)); }
+.tray-btn:hover { background: rgba(126, 196, 240, .28); box-shadow: inset 0 1px 0 rgba(210, 238, 255, .4); }
+.tray-btn:focus-visible { outline: 1px dotted #bfe2ff; outline-offset: -2px; }
+.tray-btn.tray-static { cursor: default; }
+.tray-btn.tray-static:hover { background: transparent; box-shadow: none; }
+.tray-btn.is-muted { color: #7d94a8; }
+.tray-btn.is-muted .tray-icon-on { display: none; }
+.tray-btn:not(.is-muted) .tray-icon-off { display: none; }
+
+/* --- Clock --- */
+.taskbar-clock {
+  background: transparent;
+  border: 0;
+  border-left: 1px solid rgba(9, 15, 23, .6);
+  box-shadow: inset 1px 0 0 rgba(190, 224, 252, .14);
+  color: #eef6ff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  justify-content: center;
+  line-height: 1.25;
+  margin-left: 2px;
+  min-width: 66px;
+  padding: 0 10px;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, .75);
+}
+.taskbar-clock:hover { background: rgba(126, 196, 240, .22); }
+.taskbar-clock:focus-visible { outline: 1px dotted #bfe2ff; outline-offset: -3px; }
+.taskbar-clock span:first-child { font-size: 12px; font-weight: 600; letter-spacing: .03em; }
+.taskbar-clock span:last-child { font-size: 10px; opacity: .88; }
+
+/* --- Clock balloon (pale-yellow Aero tooltip styling) --- */
+.taskbar-balloon {
+  background: #ffffe1 !important;
+  border: 1px solid #6f6c51;
+  border-radius: 3px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .45);
+  bottom: 46px;
+  color: #1c1c10;
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 7px 10px;
+  position: fixed;
+  right: 6px;
+  width: max-content;
+  z-index: 8600;
+}
+.taskbar-balloon strong { color: #101008; }
+.taskbar-balloon span { color: #37371f; }
+
+/* --- Show-desktop sliver at the very edge --- */
+.show-desktop {
+  background: linear-gradient(180deg, rgba(208, 232, 250, .55), rgba(148, 190, 222, .4) 45%, rgba(84, 128, 168, .45) 55%, rgba(170, 208, 238, .5));
+  border: 0;
+  border-left: 1px solid rgba(9, 15, 23, .55);
+  box-shadow: inset 1px 0 0 rgba(216, 240, 255, .4);
+  cursor: pointer;
+  flex: 0 0 14px;
+  padding: 0;
+}
+.show-desktop:hover { background: linear-gradient(180deg, rgba(226, 246, 255, .75), rgba(170, 214, 248, .6) 45%, rgba(104, 158, 205, .6) 55%, rgba(196, 230, 255, .7)); box-shadow: inset 1px 0 0 rgba(230, 250, 255, .6), 0 0 10px rgba(140, 214, 255, .6); }
+.show-desktop.is-active { background: linear-gradient(180deg, rgba(255, 255, 255, .8), rgba(186, 228, 255, .65) 45%, rgba(120, 178, 225, .65) 55%, rgba(214, 244, 255, .75)); box-shadow: inset 0 0 8px rgba(255, 255, 255, .8); }
+.show-desktop:focus-visible { outline: 1px dotted #bfe2ff; outline-offset: -2px; }
+
+/* --- Start menu: two panes over the taskbar --- */
+.start-menu {
+  background: linear-gradient(170deg, rgba(240, 248, 253, .97) 0%, rgba(214, 228, 242, .97) 45%, rgba(190, 207, 226, .97) 55%, rgba(222, 235, 247, .97) 100%);
+  border: 1px solid rgba(8, 18, 28, .8);
+  border-radius: 8px 8px 6px 6px;
+  bottom: 40px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .9), inset 0 0 0 1px rgba(255, 255, 255, .35), 0 0 0 1px rgba(255, 255, 255, .22), 0 18px 48px rgba(2, 10, 20, .6), 0 4px 10px rgba(2, 10, 20, .45);
+  color: #16283a;
+  left: 6px;
+  overflow: hidden;
+  position: fixed;
+  width: 392px;
+  z-index: 8700;
+}
+.start-menu[hidden] { display: none !important; }
+.start-menu-body { display: flex; }
+.start-menu-column { display: flex; flex-direction: column; padding: 10px 8px; }
+.start-menu-programs { background: linear-gradient(180deg, rgba(255, 255, 255, .75), rgba(255, 255, 255, .35)); flex: 1.25 1 0; gap: 2px; }
+.start-menu-places { border-left: 1px solid rgba(40, 62, 85, .25); flex: 1 1 0; gap: 2px; }
+.start-menu-heading {
+  color: #3c5a74;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .18em;
+  padding: 2px 8px 6px;
+  text-transform: uppercase;
+}
+.start-menu-item, .start-menu-link {
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: #12324a;
+  cursor: pointer;
+  display: flex;
+  font-size: 12px;
+  gap: 9px;
+  padding: 6px 8px;
+  text-align: left;
+  text-decoration: none;
+}
+.start-menu-item svg { flex: 0 0 auto; height: 26px; width: 26px; }
+.start-menu-item .start-menu-item-text { display: flex; flex-direction: column; line-height: 1.25; }
+.start-menu-item small, .start-menu-link small { color: #3c5a74; font-size: 10px; font-weight: 400; }
+.start-menu-item span:first-of-type, .start-menu-link { font-weight: 600; }
+.start-menu-link { flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 8px; }
+.start-menu-item:hover, .start-menu-link:hover {
+  background: linear-gradient(180deg, rgba(219, 240, 255, .95), rgba(166, 209, 240, .85) 48%, rgba(118, 178, 220, .85) 52%, rgba(190, 227, 252, .9));
+  border-color: rgba(59, 106, 143, .65);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .9), inset 0 0 10px rgba(160, 215, 255, .55), 0 0 10px rgba(120, 200, 255, .4);
+}
+.start-menu-item:focus-visible, .start-menu-link:focus-visible { outline: 1px dotted #10243a; outline-offset: -2px; }
+.start-menu-item:active, .start-menu-link:active { transform: translateY(1px); }
+
+/* --- Start menu footer: user tile + restart button --- */
+.start-menu-footer {
+  align-items: center;
+  background: linear-gradient(180deg, rgba(84, 112, 140, .9) 0%, rgba(43, 62, 84, .92) 45%, rgba(22, 34, 49, .94) 55%, rgba(56, 76, 100, .92) 100%);
+  border-top: 1px solid rgba(6, 12, 19, .7);
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 7px 10px;
+}
+.start-menu-user { align-items: center; color: #f2f9ff; display: inline-flex; font-size: 12.5px; font-weight: 600; gap: 8px; letter-spacing: .02em; text-shadow: 0 1px 2px rgba(0, 0, 0, .8), 0 0 10px rgba(150, 210, 250, .4); }
+.start-menu-user svg { height: 18px; width: 18px; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .6)); }
+.start-menu-power {
+  background: linear-gradient(180deg, rgba(255, 214, 190, .95) 0%, rgba(232, 129, 74, .95) 42%, rgba(192, 62, 10, .96) 51%, rgba(240, 141, 84, .96) 58%, rgba(255, 205, 170, .95) 100%);
+  border: 1px solid #4e1503;
+  border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .75), 0 0 12px rgba(255, 110, 50, .5);
+  color: #fff;
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: .03em;
+  padding: 5px 16px;
+  text-shadow: 0 1px 1px rgba(70, 14, 0, .85);
+}
+.start-menu-power:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8), 0 0 16px rgba(255, 120, 60, .75); filter: brightness(1.06); }
+.start-menu-power:active { transform: translateY(1px); }
+.start-menu-power:focus-visible { outline: 1px dotted #ffd9c4; outline-offset: 2px; }
+
+/* --- Show desktop: everything yields except the taskbar --- */
+body.aero-peek .dg.ac,
+body.aero-peek #deckReopenBtn,
+body.aero-peek .simulation-clock,
+body.aero-peek .diagnostic-legend,
+body.aero-peek .display-mode-toast,
+body.aero-peek .cape-hover-tooltip,
+body.aero-peek .performance-tooltip,
+body.aero-peek .main-nav,
+body.aero-peek .aero-window,
+body.aero-peek .start-menu { visibility: hidden !important; }
+
+@media (max-width: 560px) {
+  .taskbar-pin span { display: none; }
+  .taskbar-pin { min-width: 0; padding: 0 8px; }
+  .tray-btn.tray-static { display: none; }
+  .start-menu { width: min(392px, calc(100vw - 12px)); }
+}
+
