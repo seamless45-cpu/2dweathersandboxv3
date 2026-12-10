@@ -1,24 +1,40 @@
 'use strict';
+// Flat UI contract (December 2026 redesign): the interface is solid fills,
+// hairline borders and one accent colour. No gradients, blur, shadows, text
+// shadows, drop shadows, transitions or @keyframes are allowed anywhere the
+// UI is styled — the inline style block in index.html, the theme stylesheet,
+// or JavaScript-driven Web Animations. Everything appears/disappears
+// instantly; nothing sweeps, fades, pulses or slides.
 const fs = require('fs');
 const vm = require('vm');
 const html = fs.readFileSync('index.html', 'utf8');
 const app = fs.readFileSync('app.js', 'utf8');
 const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
 const theme = fs.readFileSync('aero-ui.css', 'utf8');
+const ui = fs.readFileSync('aero-ui.js', 'utf8');
 let failed = 0;
 function check(name, ok) { console.log((ok ? 'PASS ' : 'FAIL ') + name); if (!ok) failed++; }
-check('inline styles carry no glass (all backdrop blur lives in aero-ui.css)',
-  !/backdrop-filter|drop-shadow\s*\(/.test(css));
-check('Aero depth ships layered soft shadows in the theme file',
-  (theme.match(/box-shadow/g) || []).length >= 10);
-check('menu keyboard focus retains a visible outline', /\.main-menu-action:focus-visible/.test(theme + css));
-check('Aero interaction motion uses finite JavaScript animations',
-  /element\.animate\(keyframes, options\)/.test(fs.readFileSync('aero-ui.js', 'utf8')) &&
-  /prefers-reduced-motion/.test(theme) &&
-  !/@keyframes|animation[^;]*infinite/.test(theme));
-check('true Aero glass ships with backdrop-filter and a static-gradient fallback',
-  /backdrop-filter: blur\(/.test(theme) && /-webkit-backdrop-filter: blur\(/.test(theme) &&
-  (theme.match(/linear-gradient/g) || []).length >= 20);
+// gradient/shadow/blur/transition patterns that must never appear
+// The diagnostic legend color scales are data graphics, not chrome paint:
+// they stay. Everything else in the inline block must be flat.
+const cssWithoutLegendScales = css
+  .replace(/\.diagnostic-legend-reflectivity-scale \{[^}]*\}/, '')
+  .replace(/\.diagnostic-legend-cape-scale \{[^}]*\}/, '');
+// The theme's global reset names `transition: none !important` on purpose;
+// strip that one declaration before scanning for real transitions.
+const themeWithoutReset = theme.replace(/transition:\s*none\s*!important;?/g, '');
+const forbiddenPaint = /linear-gradient|radial-gradient|conic-gradient|backdrop-filter|-webkit-backdrop-filter|blur\(|box-shadow|text-shadow|drop-shadow|@keyframes/;
+check('inline styles carry no glass, shadow, gradient, blur or animation',
+  !forbiddenPaint.test(cssWithoutLegendScales) && !/transition(-[a-z]+)*\s*:/.test(css));
+check('theme stylesheet ships flat paint only (no gradients, blur, shadows, keyframes)',
+  !forbiddenPaint.test(theme));
+check('no transition property anywhere in the theme stylesheet',
+  !/transition(-[a-z]+)*\s*:/.test(themeWithoutReset));
+check('the theme disables all animation and transition globally',
+  /\*,\s*\*::before,\s*\*::after\s*\{\s*animation:\s*none\s*!important;\s*transition:\s*none\s*!important;\s*\}/.test(theme));
+check('aero-ui.js schedules no Web Animations at all',
+  !/\.animate\s*\(/.test(ui) && !/staggerChildren|panelEntrance|controlFeedback|denyFeedback/.test(ui));
+check('menu keyboard focus retains a visible outline', /:focus-visible[^{]*\{[^}]*outline:\s*2px solid/.test(theme + css));
 check('display-mode announcement remains statically visible and is cleaned up',
   /\.display-mode-toast\.is-visible\s*\{\s*opacity: 1/.test(css) && /aria-live', 'polite'/.test(app) && /\}, 850\);/.test(app));
 check('loading has no transition wait and station pages switch without interpolating',

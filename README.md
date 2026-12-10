@@ -20,7 +20,7 @@ Choose **Lightning Rod** or **Super Lightning Rod** from the Tool menu and click
 
 The in-simulation Tool, Display, and other option controls use stock dat.GUI dropdowns in the control panel, which now renders with the stock look and feel (the folders and control set are unchanged). Setup-screen selections are unchanged. Note: native browser dropdowns do not open while the page is in browser fullscreen; exit fullscreen to use them.
 
-Interface controls change state immediately without UI animations or transitions. Interface shadows are sharp or removed; glass backdrop blur and simulation lighting remain independent.
+Interface controls change state immediately — the UI is flat and minimal (solid fills, hairline borders, one accent colour) with no animations, transitions, gradients, blur or shadows. The renderer and its lighting are unchanged.
 
 Choose **Precipitation** and paint with the brush to rain (or snow, where the painted air is below 0 °C) directly into the sky — no cloud is required. Painting injects into the precipitation field, which falls with the flow, feeds the radar/reflectivity display and the realistic display, and the same stroke releases real droplets from the brush, so painted rain wets the soil and builds snow on the ground exactly like cloud rain. Hold Ctrl to paint the precipitation field back out (no droplets spawn while erasing). The circular brush diameter, intensity and whole-width mode behave as everywhere else.
 
@@ -466,43 +466,40 @@ The GitHub Pages site has a canonical URL, indexable descriptive content and a s
 
 ### Interface theme and sounds
 
-The interface is styled as a true Windows 7 Aero desktop: translucent glass window
-frames (the window *is* a glass sheet — a blurred, saturated border and caption over
-an almost-opaque frosted client area, via `backdrop-filter` with a static gradient
-underneath for browsers that do not support it), dark caption glass with glowing
-white title text and a soft diagonal light streak, glass caption wells with
-near-white glyphs that glow **blue** on hover for minimize/maximize and
-**molten red-orange** for close (the close button is wider, like the real shell),
-Win7 command links, a blue-wash `::selection`, a green progress bar, pale-yellow
-balloon tooltips, dark "volume OSD" readouts for the clock and diagnostics, glass
-scrollbars, dotted Aero focus rings and Segoe UI / Tahoma system typefaces
-(nothing Microsoft is bundled; `aero-ui.css` falls back to the system stack). The simulation controls live in the
-stock dat.gui panel in the top-right corner, re-skinned as a frosted Aero window
-without changing its control set; its built-in close button hides the whole panel and
-a small, flattened Aero reopen button appears in the **top-right** corner, docked on
-the panel's own slot below the in-sim icon strip (it also toggles
-with the **H** key). The panel never grows past the viewport in either axis (its float
-wrapper carries the same inline width as the panel, so narrow phones cap it too), the
-surface is itself scrollable when its content does not fit, and the Close Controls bar
-is pinned to the panel's visible bottom edge in normal flow (the panel is a flex
-column: the scrolling row list flexes, the footer does not), so it can never
-sit below the fold on a short window or after folders expand at load. UI cues are **original works synthesized in-repo** by `tools/synthesize-ui-sounds.js`
-(a logon-style startup chord on INITIALIZE, a two-note notification chime, a soft
-navigation blip, a switch click, a slider tick, a low critical-stop thud, and
-down/up glides for minimize/restore — see `resources/sounds/ATTRIBUTION.md`;
-no Microsoft recordings or third-party audio, in the *spirit of* the Windows 7
-default scheme rather than reproductions of it) and play only after interaction,
-following the existing
-**Sound** setting; disabling sound also silences the interface cues. The airplane's
-engine is a real recorded rocket-engine loop (CC0), pitched and filtered by N1 and
-camera distance and cached by the service worker on first play — the previously 
-synthesized oscillator/noise engine is gone. UI cues are precached as small
-mono 44.1 kHz WAV files, exactly as the previous cues were.
-Interface motion
-uses finite JavaScript effects (staggered reveals, click glow, deny glow);
-`prefers-reduced-motion` disables ambient animation. Backdrop filters are still
-compositor work and do not establish that the simulation or lightning rendering meets a
-particular frame rate.
+The interface is flat and minimal: solid fills, hairline borders, one accent
+colour (`#1a6fb4`), and system fonts (Segoe UI / Tahoma, nothing Microsoft is
+bundled; `aero-ui.css` falls back to the system stack). There are **no
+animations or transitions of any kind** — a global `animation: none !important;
+transition: none !important` reset backstops the stylesheet, the inline styles
+ship no transitions, and the UI layer (`aero-ui.js`) schedules no Web
+Animations. No gradients, no `backdrop-filter`, no `box-shadow`, no text
+shadows: every surface is a cheap solid fill. The pre-simulation menu reads as a
+flat light panel on a dark stage, the loading screen is a flat dark stage with a
+flat accent progress bar, the in-simulation chrome (clock, legend, top nav,
+reopen chip) is a flat dark panel, and the stock dat.gui controls live in the
+top-right corner re-skinned as a flat light window **without changing its
+control set**; its built-in close button hides the whole panel and a small,
+flat reopen button appears in the **top-right** corner, docked on the panel's
+own slot below the in-sim icon strip (it also toggles with the **H** key). The
+panel never grows past the viewport in either axis (its float wrapper carries
+the same inline width as the panel), the surface itself is scrollable when its
+content does not fit, and the Close Controls bar is pinned to the panel's
+visible bottom edge in normal flow (the panel is a flex column: the scrolling
+row list flexes, the footer does not). UI cues are **original works synthesized
+in-repo** by `tools/synthesize-ui-sounds.js` (a logon-style startup chord on
+INITIALIZE, a two-note notification chime, a soft navigation blip, a switch
+click, a slider tick, a low critical-stop thud, and down/up glides for
+minimize/restore — see `resources/sounds/ATTRIBUTION.md`; no Microsoft recordings
+or third-party audio, in the *spirit of* the Windows 7 default scheme rather
+than reproductions of it) and play only after interaction, following the
+existing **Sound** setting; disabling sound also silences the interface cues.
+The airplane's engine is a real recorded rocket-engine loop (CC0), pitched and
+filtered by N1 and camera distance and cached by the service worker on first
+play — the previously synthesized oscillator/noise engine is gone. UI cues are
+precached as small mono 44.1 kHz WAV files. Flat paint typically costs a
+fraction of what the previous glass did to composite on low-end devices; no
+frame-rate claim is made without a device run — `?gpuProfile=1` remains the
+arbiter.
 
 ### What the realistic pass spends, and what was removed
 

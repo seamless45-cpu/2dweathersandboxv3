@@ -1,8 +1,10 @@
-/* Windows 7 Aero layer: original in-repo synthesized Windows-7-flavored UI cues
- * (no Microsoft recordings or third-party audio — see
- * resources/sounds/ATTRIBUTION.md), the dat.gui folder accordion, true hide/show
- * of the control panel, and finite Web Animations. All sounds start from user
- * interaction and follow the simulation's Sound setting. */
+/* Flat UI layer (December 2026 redesign, supersedes the Aero motion layer):
+ * original in-repo synthesized UI cues (no Microsoft recordings or third-party
+ * audio — see resources/sounds/ATTRIBUTION.md), the dat.gui folder accordion,
+ * and true hide/show of the control panel. There is no visual motion of any
+ * kind — menus, panels and the reopen chip change state instantly; sounds
+ * remain because they are audio feedback, not animation. All sounds start
+ * from user interaction and follow the simulation's Sound setting. */
 (() => {
   'use strict';
   const soundFiles = {
@@ -26,10 +28,6 @@
       (typeof guiControls_default === 'undefined' || guiControls_default.sound !== false) :
       guiControls.sound !== false;
   }
-  function setSoundEnabled(next) {
-    if (typeof guiControls !== 'undefined' && guiControls) guiControls.sound = !!next;
-    else if (typeof guiControls_default !== 'undefined' && guiControls_default) guiControls_default.sound = !!next;
-  }
 
   function stopSounds() {
     Object.values(sounds).forEach(sound => { sound.pause(); sound.currentTime = 0; });
@@ -46,26 +44,6 @@
     } catch (_) { /* Blocked or unsupported audio never interrupts controls. */ }
   }
 
-  function animate(element, keyframes, options) {
-    if (!element || !element.animate) return;
-    try { element.animate(keyframes, options); } catch (_) { /* Optional visual enhancement. */ }
-  }
-  function panelEntrance(element) {
-    // Fade only: the panel holds its exact slot instead of settling in from below it.
-    animate(element, [{ opacity: 0 },
-      { opacity: 1 }], { duration: 220, easing: 'ease-out' });
-  }
-  function controlFeedback(element) {
-    animate(element, [{ filter: 'brightness(1)' }, { filter: 'brightness(1.18)', offset: 0.4 },
-      { filter: 'brightness(1)' }], { duration: 180, easing: 'ease-out' });
-  }
-  function denyFeedback(element) {
-    /* Win7-style "critical stop" flourish: a red focus glow that blooms then fades. */
-    animate(element, [{ boxShadow: '0 0 0 0 rgba(179, 38, 30, 0)' },
-      { boxShadow: '0 0 0 3px rgba(179, 38, 30, 0.8)', offset: 0.35 },
-      { boxShadow: '0 0 0 0 rgba(179, 38, 30, 0)' }],
-      { duration: 420, easing: 'ease-out' });
-  }
   /* Accordion: opening a top-level category tab closes the others, so the
    * panel always shows exactly one focused group instead of stacking every
    * opened category. Nested tabs (Wind Push Extras, Current Performance)
@@ -98,51 +76,12 @@
     return control.disabled || control.getAttribute('aria-disabled') === 'true' ||
       (control.disabled === undefined && control.classList && control.classList.contains('disabled'));
   }
-  /* Menu content settles in with a short stagger — a calm window appearing,
-   * not a aero scan. Decorative; skipped under reduced motion by CSS-priming. */
-  function staggerChildren(panel) {
-    if (!panel) return;
-    const children = [...(panel.children || [])].slice(0, 12);
-    children.forEach((child, i) => {
-      // Fade only: rows hold their slots instead of sliding up into place.
-      animate(child, [{ opacity: 0 },
-        { opacity: 1 }],
-        { duration: 240, delay: 40 + i * 40, easing: 'ease-out' });
-    });
-  }
-  function startMotion() {
-    const menu = document.getElementById('mainMenuContent');
-    const choice = document.getElementById('mainMenuChoice');
-    const setup = document.getElementById('mainMenuSetup');
-    panelEntrance(choice);
-    staggerChildren(choice);
-    if (menu && typeof MutationObserver !== 'undefined') {
-      let configuring = menu.classList.contains('is-configuring');
-      new MutationObserver(() => {
-        const next = menu.classList.contains('is-configuring');
-        if (next !== configuring) {
-          configuring = next;
-          panelEntrance(document.getElementById(next ? 'mainMenuSetup' : 'mainMenuChoice'));
-          if (next) {
-            // Configuring view: everything below the choice screen settles in.
-            const items = Array.from(menu.children || []).filter(el => el.id !== 'mainMenuChoice');
-            staggerChildren({ children: items });
-          } else {
-            staggerChildren(document.getElementById('mainMenuChoice'));
-          }
-        }
-      }).observe(menu, { attributes: true, attributeFilter: ['class'] });
-    }
-  }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startMotion, { once: true });
-  else startMotion();
 
   /* ================= Control panel: true hide / show =================
    * dat.gui's built-in close button only collapses the rows (ul.closed).
    * The close path hides the whole control panel completely and a small
-   * Aero reopen button appears in the top-right corner, on the
-   * panel's own slot.
-   * The dat.gui "H" shortcut is intercepted so both paths stay in sync. */
+   * reopen button appears in the top-right corner, on the panel's own
+   * slot. The dat.gui "H" shortcut is intercepted so both paths stay in sync. */
   function deckAc() {
     if (typeof document.querySelector !== 'function') return null;
     return document.querySelector('.dg.ac');
@@ -174,11 +113,7 @@
     if (!ac) return;
     ac.style.display = 'none';
     const chip = ensureReopenChip();
-    if (!chip) return;
-    chip.hidden = false;
-    // Fade only: the chip stays pinned to its corner instead of sliding up through it.
-    animate(chip, [{ opacity: 0.2 },
-      { opacity: 1 }], { duration: 200, easing: 'ease-out' });
+    if (chip) chip.hidden = false;
   }
   function showDeck() {
     const ac = deckAc();
@@ -187,14 +122,6 @@
     if (ac && getComputedStyle(ac).display === 'none') ac.style.display = 'block';
     const chip = document.getElementById('deckReopenBtn');
     if (chip) chip.hidden = true;
-    const main = ac && ac.querySelector('.dg.main');
-    if (main) {
-      // Fade only: never translate the panel. A translateY entrance starts it below
-      // its slot — off the bottom edge entirely on short windows — and sticks there
-      // whenever animations don't tick. The panel always occupies its exact position.
-      animate(main, [{ opacity: 0.35 },
-        { opacity: 1 }], { duration: 200, easing: 'ease-out' });
-    }
   }
   function toggleDeck() {
     const showing = isDeckHidden();
@@ -267,15 +194,13 @@
     const commandLink = target.closest('.main-menu-action');
     if (commandLink && !isDisabled(commandLink)) {
       cue('notify');
-      controlFeedback(commandLink);
       return;
     }
     const control = target.closest(controlSelector);
     if (!control) return;
-    if (isDisabled(control)) { cue('denied'); denyFeedback(control); return; }
-    if (control.matches('.main-menu-submit')) { cue('startup'); controlFeedback(control); return; }
+    if (isDisabled(control)) { cue('denied'); return; }
+    if (control.matches('.main-menu-submit')) { cue('startup'); return; }
     cue('navigation');
-    controlFeedback(control);
   });
   document.addEventListener('change', event => {
     const target = event.target;
@@ -293,13 +218,5 @@
   document.addEventListener('pointerdown', event => {
     const target = event.target instanceof Element ? event.target : null;
     if (target && target.closest('.dg .slider')) cue('slider');
-  });
-  document.addEventListener('pointerover', event => {
-    if (event.pointerType === 'touch') return;
-    const target = event.target instanceof Element ? event.target : null;
-    const control = target && target.closest('.main-menu-action, .main-menu-submit');
-    if (!control || (event.relatedTarget && control.contains(event.relatedTarget))) return;
-    animate(control, [{ filter: 'brightness(1)' }, { filter: 'brightness(1.25)' },
-      { filter: 'brightness(1)' }], { duration: 230, easing: 'ease-out' });
   });
 })();

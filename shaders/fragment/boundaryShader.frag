@@ -362,7 +362,7 @@ void main()
       const float debrisRate = 0.120;      // smoke injected at the tip (dust whirl, visible from range)
       const float debrisSmokeCap = 2.4;    // dust ceiling; >4 reads as fire in the display shader
       const float swirlGain = 0.055;       // screen-plane swirl of the base circulation
-      const float condenseRate = 0.030;    // vortex pressure-deficit condensation per iteration
+      const float condenseRate = 0.010;    // vortex pressure-deficit condensation per iteration (a small multiple of the background over-saturation path; the funnel feeds the cloud, it does not pump it)
       for (int i = 0; i < tornadoCount; i++) {
         vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
         float strength = tornado.z;
@@ -428,9 +428,17 @@ void main()
         // the local humidity — THIS is why the funnel is visible. The vapor the
         // Vapor Generator (and ordinary clouds) put into the air becomes the
         // funnel's wall cloud; when the feed is cut the cloud rains out and the
-        // funnel vanishes on its own. Capped by the uncondensed water available.
+        // funnel vanishes on its own. The humidity weight ramps from dry air to
+        // above-saturation relative to the local saturation capacity (dry cells
+        // condense nothing, a saturated core condenses at half weight, and a
+        // supersaturated fed storm at full weight) instead of pinning to full
+        // strength in any moist cell — the old curve maxed out at 3.33 g/kg of
+        // total water, so every ordinary storm condensed at 0.030 per iteration
+        // and swelled the cloud with water it had not earned. Capped by the
+        // uncondensed water actually present, exactly as before.
         float uncondensed = max(water[TOTAL] - water[CLOUD], 0.0);
-        float dryness = clamp(water[TOTAL] * 0.30, 0.0, 1.0); // dry cells condense nothing
+        float satCapacity = maxWater(realTemp);
+        float dryness = clamp((water[TOTAL] - 0.30 * satCapacity) / max(0.70 * satCapacity, 1e-3), 0.0, 1.0);
         float condense = min(strength * core * dryness * condenseRate, uncondensed);
         water[CLOUD] += condense;
         // (d) debris: dust lofted off the surface within the circulation,
