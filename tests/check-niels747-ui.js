@@ -23,6 +23,8 @@ const exists = p => fs.existsSync(path.join(ROOT, p));
 const html = read('index.html');
 const app = read('app.js');
 const sw = read('sw.js');
+const displayFrag = read('shaders/fragment/chargeParticleDisplayShader.frag');
+const displayVert = read('shaders/vertex/chargeParticleDisplayShader.vert');
 const cssMatch = html.match(/<style>([\s\S]*?)<\/style>/);
 const css = cssMatch ? cssMatch[1] : '';
 
@@ -98,9 +100,27 @@ check('the GPU performance estimate is still wired and sits in the form',
 check('Install App stays hidden until the browser offers it (pwa.js hooks intact)',
   /id="installAppWrap"[^>]*hidden/.test(html) && /id="installAppButton"/.test(html) &&
   /getElementById\('installAppWrap'\)/.test(read('pwa.js')));
-check('the simulation-clock chip survives, restyled translucent dark',
-  /\.simulation-clock\s*\{[^}]*background:\s*rgba\(0, 0, 0, 0\.45\)/.test(css) &&
+check('the simulation clock is the niels747 panel (translucent white, radius, fadeIn — no dark chip)',
+  /\.simulation-clock\s*\{[^}]*background:\s*rgba\(255, 255, 255, 0\.1\)/.test(css) &&
+  /\.simulation-clock\s*\{[^}]*border-radius:\s*var\(--border-radius\)/.test(css) &&
+  /\.simulation-clock\s*\{[^}]*animation:\s*fadeIn/.test(css) &&
+  !/\.simulation-clock\s*\{[^}]*backdrop-filter/.test(css) &&
   /\.simulation-clock-primary/.test(css));
+check('the loading bar is the upstream niels747 original (green strip, black caption, no panel chrome)',
+  app.indexOf("this.#screen.id = 'loadingScreen'") > 0 &&
+  app.indexOf("backgroundColor: 'green'") > 0 &&
+  app.indexOf("backgroundColor: 'black'") > 0 &&
+  app.indexOf("backgroundColor: 'gray'") > 0 &&
+  app.indexOf("marginTop: '400px'") > 0 &&
+  app.indexOf('ls-window') === -1 && app.indexOf('loading-bolt') === -1 &&
+  app.indexOf('loading-bar-fill') === -1);
+check('the Exclusive Features folder is gone; the LAN share lives in Advanced',
+  !/addFolder\('Exclusive Features'\)/.test(app) &&
+  /var advanced_folder = datGui\.addFolder\('Advanced'\);[\s\S]*?advanced_folder\.add\(guiControls, 'shareWeatherDataToLan'\)/.test(app));
+check('charge particles render as +/- charge signs',
+  /float signDistance = horizontal;/.test(displayFrag) &&
+  /min\(horizontal, vertical\)/.test(displayFrag) &&
+  !/streakH/.test(displayFrag));
 check('the reflectivity and CAPE legend scales keep their gradient (data graphics, not chrome)',
   /diagnostic-legend-reflectivity-scale \{\s*background: linear-gradient/.test(css) &&
   /diagnostic-legend-cape-scale \{\s*background: linear-gradient/.test(css));
@@ -115,12 +135,11 @@ check('the wheel-over-UI-chrome camera guard is intact',
   /event\.target !== canvas\) \{/.test(app) && /A wheel over UI chrome/.test(app));
 check('dat.gui keeps its stock width of 400',
   /datGui\.width = 400;/.test(app));
-check('the loading screen is created by app.js and cleans itself up',
+check('the loading bar cleans itself up (id, is-loading class removed with it)',
   app.indexOf("this.#screen.id = 'loadingScreen'") > 0 &&
   /classList\.remove\('is-loading'\)/.test(app) &&
-  !/aero-window|aero-caption|aero-body/.test(app));
-check('the loading panel markup matches the niels747 family (no caption chrome)',
-  app.indexOf('ls-window') > 0 && app.indexOf('loading-bolt') > 0 && app.indexOf('ls-caption') === -1);
+  !/aero-window|aero-caption|aero-body/.test(app) &&
+  /parentNode\.removeChild\(element\)/.test(app));
 
 /* ------------------------------------------------- service worker shell */
 

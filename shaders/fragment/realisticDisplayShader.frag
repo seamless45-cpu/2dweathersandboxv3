@@ -1295,6 +1295,16 @@ void main()
         // mid-tier vegetation (51..~80) sampled the transparent sky area of the
         // band and the column rendered nothing. 0.45..1.0 keeps even the 51
         // tier a visible, proportionally shorter bush.
+        //
+        // The stretch itself is pinned to the sprite's silhouette boundary:
+        // the band's transparent sky rows end at sub-texture pos.y ~= 0.31
+        // (FOREST rows 1024-1183 transparent, SNOW_FOREST rows 1536-1693), so
+        // the crown at vegetation 127 samples exactly the treeline tips row and
+        // nothing above it — the old 0.72 factor sampled 0.02 into sky at full
+        // stretch and the upper crown faded to invisibility at high vegetation.
+        // The spire-tip ramp (0.31..~0.64) is sparse by art and renders at its
+        // natural alpha; no sky row of the band is ever sampled.
+        const float treeTipsPos = 0.31;                  // where the band's silhouette starts (measured)
         float treeHeightFrac = map_rangeC(float(wallX0Ym[VEGETATION]), 50., 127., 0.45, 1.0);
 
         // Horizontal scale is pinned to the ORIGINAL one-cell sprite (40 m),
@@ -1307,9 +1317,10 @@ void main()
         treeTexCoordX -= base.x * heightNorm * 2.0; // wind lean: crown displaces twice the per-unit stem rate (was 1x over one cell)
 
         treeTexCoordX *= 0.72;                              // Trees only go up to 72% of the texture width
-        // The sprite is upside down: texture v=1 is the root strip. The crown is
-        // heightFrac of the 72% content window above the roots.
-        float treeTexCoordY = 1. - heightNorm * treeHeightFrac * 0.72;
+        // The sprite is anchored at the opaque root strip (sub-texture pos.y
+        // near 1); the crown rises toward the treeline tips, never past them
+        // into the transparent sky rows of the band.
+        float treeTexCoordY = 1. - heightNorm * treeHeightFrac * (1.0 - treeTipsPos);
 
         vec4 texCol = vec4(0.0);
         if (wallX0Ym[TYPE] == WALLTYPE_LAND || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
