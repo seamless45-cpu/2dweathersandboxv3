@@ -123,7 +123,7 @@ The Radiation folder has a **Real Time Cycle** toggle next to Day/Night Cycle. W
 
 The Performance folder has **Motion Blur** (default off) and **Motion Blur Strength %** (0–350). It combines a velocity-based shutter for camera and fluid motion with a two-frame integration of unblurred scene captures, so changing scene content also contributes with a stationary camera. Camera and fluid motion are reprojected to the previous frame's world position, so zooming out or panning past the edge no longer drags stale pixels across the view; panning past the world border skips the history blend entirely. This is an approximation, not full per-object motion vectors or optical-flow reconstruction: lightning and other changes may ghost, and precipitation drawn after the post pass is not included. Still images are not blurred. Enabling it adds an extra full-screen render and history texture and may reduce FPS. Existing settings are preserved.
 
-**Spatial Upscaling (67%)** is an opt-in Performance toggle: it renders the HDR scene at two thirds of the selected HDR scale in each dimension and reconstructs the full canvas using bounded spatial sharpening. It does not change the saved HDR scale. Fine detail may be lost, and it is not AI upscaling; zoomed-out lightning supersampling (opt-in **Zoomed-Out 2x HDR** toggle) takes priority when active. Actual performance depends on the device and scene.
+**Spatial Upscaling (67%)** is an opt-in Performance toggle: it renders the HDR scene at two thirds of the selected HDR scale in each dimension and reconstructs the full canvas with a bounded, contrast-adaptive sharpen — flat neighbourhoods (smooth gradients, clear sky) receive no sharpening at all, and only genuinely detailed neighbourhoods (lightning edges, cloud tops) are pushed, never past the local min/max so HDR cores cannot ring. It does not change the saved HDR scale. Fine detail may be lost, and it is not AI upscaling; zoomed-out lightning supersampling (opt-in **Zoomed-Out 2x HDR** toggle) takes priority when active. Actual performance depends on the device and scene.
 
 ## Clouds and precipitation
 Simulating clouds and precipitation are the main objectives of this project.
@@ -489,10 +489,11 @@ black caption underneath carrying the current task — it dismisses the intro
 page up front and paints the body black while it runs. No panel, blur, glow
 or window chrome of any kind.
 
-The simulation clock is styled as a **niels747 panel** — the same translucent
-white panel the menu uses (radius, shadow, Arial, `fadeIn` on entrance) —
-not a HUD chip. The remaining in-simulation chrome (legend, hover tooltips,
-display-mode toast, top nav) stays translucent **dark** chips
+The simulation clock is styled as the upstream niels747 **fixed top nav** is —
+the translucent dark bar (`rgba(0, 0, 0, 0.13)`) with a 10 px backdrop blur and a
+soft dark shadow, white Arial text, `fadeIn` on entrance — not a HUD chip and no
+radius, matching the nav itself. The remaining in-simulation chrome (legend, hover tooltips,
+display-mode toast) stays translucent **dark** chips
 (`rgba(0, 0, 0, 0.45)` + blur), dark enough to read against bright cloud tops.
 The
 control panel is **stock dat.gui** (the upstream original look, without any

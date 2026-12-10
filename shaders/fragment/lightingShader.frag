@@ -29,6 +29,11 @@ uniform float greenhouseGases;
 uniform float waterGreenHouseEffect;
 
 layout(location = 0) out vec4 light;
+// Attached to the emitted-light FBO (attachment 1 of the light ping-pong
+// framebuffers) and accumulated across iterations without a blend unit:
+// without a defined start value the leftover content of the attachment wins
+// and stale lightning glow persists in the ambient pyramid — undefined out
+// variables may legally keep whatever the previous fragment wrote there.
 layout(location = 1) out vec4 reflectedLight;
 
 uniform float dryLapse;
@@ -37,6 +42,10 @@ uniform float dryLapse;
 
 void main()
 {
+  // Never read an out variable before writing it: start from zeros so the
+  // emitted light is exactly what this pass computes, every fragment.
+  reflectedLight = vec4(0.0);
+
   if (fragCoord.y >= resolution.y - 1.)
     light = vec4(sunIntensity, 0, 0, 0); // at top: full sun, no IR
   else {

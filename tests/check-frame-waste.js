@@ -38,4 +38,11 @@ assert.match(app, /capeHoverReadback\.batch/);
 const tooltipSyncFallback = app.match(/Synchronous fallback[\s\S]{0,400}?gl\.readPixels/);
 assert(tooltipSyncFallback, 'sync fallback keeps the tooltip working when fences are unavailable');
 
-console.log('Frame-waste elimination: antialias off, no pre-fullscreen clears, fenced CAPE hover sample');
+// 4. The lighting pass writes the emitted-light attachment (light quad
+//    attachment 1) without a blend unit: the shader must start its output
+//    from defined zeros, or the previous attachment contents leak into the
+//    ambient pyramid as stale glow (undefined out variable).
+const lightingSrc = fs.readFileSync(path.join(__dirname, '..', 'shaders/fragment/lightingShader.frag'), 'utf8');
+assert.match(lightingSrc, /reflectedLight = vec4\(0\.0\);/);
+
+console.log('Frame-waste elimination: antialias off, no pre-fullscreen clears, fenced CAPE hover sample, defined emitted-light output');
