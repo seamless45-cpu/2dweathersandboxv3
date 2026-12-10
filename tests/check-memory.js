@@ -155,7 +155,7 @@ check('the vertical resolution stays at the tuned 300',
 /* The read side of the low-memory flag, run for real against stubs: the note the
  * setup screen shows, the halving, and the vertical resolution it must not touch. */
 const bootstrap = app.slice(app.indexOf('function simulationGraphicsMemoryMB'),
-                            app.indexOf('function showNewSimulationSetup'));
+                            app.indexOf('var FPS = 60.0;'));
 
 function runBootstrap(stored)
 {

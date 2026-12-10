@@ -143,13 +143,16 @@ check('the core updraft peaks low/mid and is capped near the funnel top — no r
 check('the funnel is pressure-deficit condensation of the local water vapor',
   /float uncondensed = max\(water\[TOTAL\] - water\[CLOUD\], 0\.0\);/.test(boundaryShader) &&
   /float satCapacity = maxWater\(realTemp\);/.test(boundaryShader) &&
-  /float dryness = clamp\(\(water\[TOTAL\] - 0\.30 \* satCapacity\) \/ max\(0\.70 \* satCapacity, 1e-3\), 0\.0, 1\.0\);/.test(boundaryShader) &&
+  /float dryness = clamp\(\(water\[TOTAL\] - 0\.90 \* satCapacity\) \/ max\(0\.60 \* satCapacity, 1e-3\), 0\.0, 1\.0\);/.test(boundaryShader) &&
   /float condense = min\(strength \* core \* dryness \* condenseRate, uncondensed\);/.test(boundaryShader) &&
   /water\[CLOUD\] \+= condense;/.test(boundaryShader));
-check('the vortex condensation rate is a small multiple of the background over-saturation path (no cloud pump-up)',
-  /const float condenseRate = 0\.010;/.test(boundaryShader) &&
+check('the vortex condensation is a small fraction of the background over-saturation path (no cloud pump-up)',
+  /const float condenseRate = 0\.004;/.test(boundaryShader) &&
+  !/condenseRate = 0\.010/.test(boundaryShader) &&
   !/condenseRate = 0\.030/.test(boundaryShader) &&
-  !/water\[TOTAL\] \* 0\.30/.test(boundaryShader));
+  !/water\[TOTAL\] \* 0\.30/.test(boundaryShader) &&
+  !/0\.30 \* satCapacity/.test(boundaryShader) &&
+  !/0\.70 \* satCapacity/.test(boundaryShader));
 check('the funnel actually swirls: screen-plane tangential wind rooted at the base',
   /float swirlWeight = max\(0\.0, 1\.0 - dyCells \/ max\(columnCells \* 0\.45, 3\.0\)\);/.test(boundaryShader) &&
   /vec2 tangent = vec2\(-radial\.y, radial\.x\) \/ radLen;/.test(boundaryShader) &&

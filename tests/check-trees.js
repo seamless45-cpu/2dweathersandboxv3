@@ -11,11 +11,13 @@
 //     the original one-cell sprite, so only the silhouette stretches.
 //   - The wind lean doubles with the extra height, so a crown in a gale
 //     sweeps twice the original arc per unit of height.
-//   - A cloud-to-ground stroke whose channel lands in the tree's column sets
-//     ordinary land alight (the crown catches fire). A superbolt or
-//     hyperbolt — the intense, sudden energy bursts — blows the tree apart
-//     instead: the crown is destroyed, vegetation zeroed, and the cells at
-//     and above the stump take a debris/heat burst.
+//   - A cloud-to-ground stroke whose channel lands in the tree's column ALWAYS
+//     consumes the crown (vegetation zeroed — a direct strike destroys the
+//     tree). Only about 1 strike in 10 also sets the cell alight, via a stable
+//     per-strike hash lottery (ordinary land only); a superbolt or hyperbolt —
+//     the intense, sudden energy bursts — NEVER ignites: it blows the tree
+//     apart, vegetation zeroed, and the cells at and above the stump take a
+//     debris/heat burst.
 //   - Intra-cloud flashes, cloud-to-cloud arcs, charge-particle discharges
 //     and the lightning generator never touch the forest (they never reach
 //     the ground).
@@ -101,14 +103,20 @@ check('superbolts and hyperbolts are classified by the meta.w class field',
 check('the strike x matches the column it lands in (wrapped cell distance)',
   /mod\(texCoord\.x - strike\.x \+ 0\.5, 1\.0\) - 0\.5/.test(boundary) &&
   /if \(abs\(strikeDxCells\) >= 0\.5\)/.test(boundary));
-check('ordinary strokes set a land tree crown alight (WALLTYPE_FIRE)',
-  /else if \(wall\[TYPE\] == WALLTYPE_LAND\)\s*\n\s*wall\[TYPE\] = WALLTYPE_FIRE;/.test(boundary));
+check('the fire lottery hashes the strike itself, stably (no frame-order flicker)',
+  /strikeFireHash = random2d\(strike\.xy \* 3\.317 \+ vec2\(0\.13, 0\.71\)\);/.test(boundary));
+check('a direct strike only rarely also sets a land tree crown alight (about 1 in 10)',
+  /if \(!treeBurst && wall\[TYPE\] == WALLTYPE_LAND && strikeFireHash < 0\.1\)\s*\n\s*wall\[TYPE\] = WALLTYPE_FIRE;/.test(boundary));
+check('a direct strike destroys the crown by default — no fire',
+  /else\s*\n\s*wall\[VEGETATION\] = 0;\s*\/\/ the crown is consumed outright/.test(boundary));
+check('an intense burst never ignites — the only fire branch is guarded by !treeBurst',
+  !/if \(treeBurst\)[\s\S]{0,300}WALLTYPE_FIRE/.test(boundary));
 check('intense bursts destroy the crown outright (vegetation zeroed)',
-  /if \(treeBurst\)\s*\n\s*wall\[VEGETATION\] = 0;/.test(boundary));
+  /treeStruck && wall\[VERT_DISTANCE\] == 0 && wall\[VEGETATION\] >= 51/.test(boundary));
 check('only the tree tier ignites or explodes (vegetation >= 51)',
   /wall\[VERT_DISTANCE\] == 0 && wall\[VEGETATION\] >= 51/.test(boundary));
 check('the surface cell keeps the stump/bare-ground bookkeeping',
-  /wall\[VEGETATION\] = 0;\s*\/\/ blown apart: no crown, no fire fuel/.test(boundary));
+  /wall\[VEGETATION\] = 0;\s*\/\/ the crown is consumed outright — no crown, no fire/.test(boundary));
 check('the cell above a consumed tree takes a debris, heat and shockwave burst',
   /if \(treeBurst && wall\[VERT_DISTANCE\] == 1\) \{\s*\n\s*water\[SMOKE\] = min\(water\[SMOKE\] \+ 1\.2 \* burstHeat, 3\.5\);\s*\n\s*base\[VY\] \+= 0\.06 \* burstHeat;\s*\n\s*base\[TEMPERATURE\] \+= burstHeat;/.test(boundary));
 check('the foliage cell takes fireball heat and soot',

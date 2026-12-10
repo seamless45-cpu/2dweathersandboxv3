@@ -20,7 +20,7 @@ Choose **Lightning Rod** or **Super Lightning Rod** from the Tool menu and click
 
 The in-simulation Tool, Display, and other option controls use stock dat.GUI dropdowns in the control panel, which now renders with the stock look and feel (the folders and control set are unchanged). Setup-screen selections are unchanged. Note: native browser dropdowns do not open while the page is in browser fullscreen; exit fullscreen to use them.
 
-Interface controls change state immediately — the UI is flat and minimal (solid fills, hairline borders, one accent colour) with no animations, transitions, gradients, blur or shadows. The renderer and its lighting are unchanged.
+Interface controls change state instantly — the UI is the niels747 single-page interface (translucent dark nav, one scrolling page) with the original small transitions and shadows; there is no Windows chrome of any kind. The renderer and its lighting are unchanged.
 
 Choose **Precipitation** and paint with the brush to rain (or snow, where the painted air is below 0 °C) directly into the sky — no cloud is required. Painting injects into the precipitation field, which falls with the flow, feeds the radar/reflectivity display and the realistic display, and the same stroke releases real droplets from the brush, so painted rain wets the soil and builds snow on the ground exactly like cloud rain. Hold Ctrl to paint the precipitation field back out (no droplets spawn while erasing). The circular brush diameter, intensity and whole-width mode behave as everywhere else.
 
@@ -466,38 +466,40 @@ The GitHub Pages site has a canonical URL, indexable descriptive content and a s
 
 ### Interface theme and sounds
 
-The interface is flat and minimal: solid fills, hairline borders, one accent
-colour (`#1a6fb4`), and system fonts (Segoe UI / Tahoma, nothing Microsoft is
-bundled; `aero-ui.css` falls back to the system stack). There are **no
-animations or transitions of any kind** — a global `animation: none !important;
-transition: none !important` reset backstops the stylesheet, the inline styles
-ship no transitions, and the UI layer (`aero-ui.js`) schedules no Web
-Animations. No gradients, no `backdrop-filter`, no `box-shadow`, no text
-shadows: every surface is a cheap solid fill. The pre-simulation menu reads as a
-flat light panel on a dark stage, the loading screen is a flat dark stage with a
-flat accent progress bar, the in-simulation chrome (clock, legend, top nav,
-reopen chip) is a flat dark panel, and the stock dat.gui controls live in the
-top-right corner re-skinned as a flat light window **without changing its
-control set**; its built-in close button hides the whole panel and a small,
-flat reopen button appears in the **top-right** corner, docked on the panel's
-own slot below the in-sim icon strip (it also toggles with the **H** key). The
-panel never grows past the viewport in either axis (its float wrapper carries
-the same inline width as the panel), the surface itself is scrollable when its
-content does not fit, and the Close Controls bar is pinned to the panel's
-visible bottom edge in normal flow (the panel is a flex column: the scrolling
-row list flexes, the footer does not). UI cues are **original works synthesized
-in-repo** by `tools/synthesize-ui-sounds.js` (a logon-style startup chord on
-INITIALIZE, a two-note notification chime, a soft navigation blip, a switch
-click, a slider tick, a low critical-stop thud, and down/up glides for
-minimize/restore — see `resources/sounds/ATTRIBUTION.md`; no Microsoft recordings
-or third-party audio, in the *spirit of* the Windows 7 default scheme rather
-than reproductions of it) and play only after interaction, following the
-existing **Sound** setting; disabling sound also silences the interface cues.
-The airplane's engine is a real recorded rocket-engine loop (CC0), pitched and
-filtered by N1 and camera distance and cached by the service worker on first
-play — the previously synthesized oscillator/noise engine is gone. UI cues are
-precached as small mono 44.1 kHz WAV files. Flat paint typically costs a
-fraction of what the previous glass did to composite on low-end devices; no
+The interface is the **niels747 upstream interface** this fork descends from —
+the Windows-7/Aero chrome and the later flat layer are both gone. One scrolling
+page: a fixed translucent dark nav with the original four icon links (GitHub,
+Patreon, YouTube, Discord), a sounding picker at the top, resolution sliders
+with their warnings, a **Create New Simulation** button, a **Load Save File**
+row, example saves, tips, controls and support — Arial, translucent white
+panels (`rgba(255, 255, 255, 0.1)`) with 12 px radii and real shadows, `fadeIn`
+and 0.3 s transitions, and the upstream `#007bff` primary button. No Windows
+chrome of any kind remains: no taskbar, no Start orb, no caption bars, no
+reopen chip. The pre-simulation page is upstream's single-page layout (there is
+no intermediate “choice → settings” step); the fork's extras are folded into
+the same visual family: the GPU performance estimate panel, the Install App
+button (hidden until the browser offers it), the extended tool notes, the
+legend scales (reflectivity/CAPE — functional data graphics, kept) and the
+weather-station overlay UI. The loading screen is the same family: a dimmed
+blurred stage with one translucent panel and a blue progress bar.
+
+The in-simulation chrome (clock, legend, hover tooltips, display-mode toast,
+top nav) is rendered as translucent **dark** chips (`rgba(0, 0, 0, 0.45)` +
+blur) from the same family, dark enough to read against bright cloud tops. The
+control panel is **stock dat.gui** (the upstream original look, without any
+re-skin) in the top-right corner; its built-in close button collapses the rows
+as usual and the **H** key toggles the panel, both exactly as upstream behaves;
+the panel's z-index is pinned above every in-sim overlay. The interface
+intentionally ships **no UI sounds at all** (like upstream) — only the
+simulation's own ambience/thunder/engine sounds (plain `<audio>`, following the
+**Sound** setting) remain audible. The airplane's engine is a real recorded
+rocket-engine loop (CC0), pitched and filtered by N1 and camera distance and
+cached by the service worker on first play.
+
+One honest trade-off, made deliberately on the niels747 brief: this interface
+restores `backdrop-filter`, real shadows and small transitions that the flat
+layer had removed for paint cost, so the pre-simulation page composites more
+than the flat build did. The simulation canvas itself is unchanged; no
 frame-rate claim is made without a device run — `?gpuProfile=1` remains the
 arbiter.
 

@@ -20,7 +20,6 @@ const boundaryShader = read('shaders/fragment/boundaryShader.frag');
 const displayShader = read('shaders/fragment/realisticDisplayShader.frag');
 const locationShader = read('shaders/fragment/lightningLocationShader.frag');
 const commonDisplay = read('shaders/commonDisplay.glsl');
-const uiSource = read('aero-ui.js');
 
 let passed = 0, failed = 0;
 function check(name, condition, detail) {
