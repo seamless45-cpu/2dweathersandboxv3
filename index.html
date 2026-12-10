@@ -24,25 +24,25 @@
     {"@context":"https://schema.org","@type":"WebApplication","name":"2D Weather Sandbox","url":"https://seamless45-cpu.github.io/2dweathersandboxv3/","description":"An interactive 2D weather simulation for exploring clouds, precipitation, wind and lightning.","applicationCategory":"EducationalApplication","operatingSystem":"Web browser"}
     </script>
     <meta name="theme-color" content="#0e2a44" />
-    <meta name="app-version" content="2026-12-11.23" />
+    <meta name="app-version" content="2026-12-12.24" />
     <link rel="manifest" href="manifest.webmanifest" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Weather Sandbox" />
-    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-11.23" />
-    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-11.23" />
-    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-11.23"></script>
-    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-11.23"></script>
-    <script type="text/javascript" src="libraries/chart.js?v=2026-12-11.23"></script>
-    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-11.23"></script>
+    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-12.24" />
+    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-12.24" />
+    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-12.24"></script>
+    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-12.24"></script>
+    <script type="text/javascript" src="libraries/chart.js?v=2026-12-12.24"></script>
+    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-12.24"></script>
     <!-- Complex charge separation system (Physics folder). Defines window.ComplexChargeSeparation;
          inert until the Physics > Complex Charge Separation toggle is enabled (off by default). -->
-    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-12-11.23"></script>
-    <script type="text/javascript" src="app.js?v=2026-12-11.23"></script>
-    <script type="text/javascript" src="pwa.js?v=2026-12-11.23"></script>
-    <script defer src="aero-ui.js?v=2026-12-11.23"></script>
-    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-11.23">
+    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-12-12.24"></script>
+    <script type="text/javascript" src="app.js?v=2026-12-12.24"></script>
+    <script type="text/javascript" src="pwa.js?v=2026-12-12.24"></script>
+    <script defer src="aero-ui.js?v=2026-12-12.24"></script>
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-12.24">
     <style>
         :root {
             --text-color: #e8f2f8;
@@ -78,7 +78,6 @@
             position: absolute;
             top: -55px;
             transform: translateX(-50%);
-            transition: opacity .18s ease, width .18s ease, padding .18s ease;
             white-space: nowrap;
             width: 0;
             z-index: 3;
@@ -93,7 +92,6 @@
             left: 50%;
             pointer-events: none;
             position: absolute;
-            text-shadow: 0 1px 2px rgba(0, 0, 0, .8);
             top: -3px;
             transform: translate(-50%, 0);
             z-index: 2;
@@ -202,7 +200,6 @@
             text-align: center;
             top: 50%;
             transform: translate(-50%, -50%);
-            transition: opacity .3s ease;
             width: min(90vw, 900px);
             z-index: 9998;
         }
@@ -272,13 +269,11 @@
             padding: 11px 13px;
             pointer-events: none;
             position: fixed;
-            transform: translateY(4px);
-            transition: opacity .18s ease, transform .18s ease;
             width: 250px;
             z-index: 10000;
         }
 
-        .performance-tooltip.is-visible { opacity: 1; transform: translateY(0); }
+        .performance-tooltip.is-visible { opacity: 1; }
         .performance-tooltip-impact { font-weight: 700; margin-top: 7px; }
 
         .performance-score-face { height: 16px; margin-left: 5px; vertical-align: middle; width: 16px; }
@@ -306,7 +301,6 @@
             padding: 24px;
             pointer-events: none;
             position: fixed;
-            transition: opacity .35s ease;
             z-index: 10000;
         }
 
@@ -351,7 +345,6 @@
 
         .loading-bar-fill {
             height: 100%;
-            transition: width .18s ease-out;
             width: 0%;
         }
 
@@ -422,7 +415,6 @@
         .main-menu-choice,
         .main-menu-setup {
             grid-area: 1 / 1;
-            transition: opacity .25s ease, transform .25s ease, visibility .25s ease;
             width: 100%;
         }
 
@@ -432,11 +424,10 @@
         .main-menu-content.is-configuring .main-menu-choice {
             opacity: 0;
             pointer-events: none;
-            transform: translateX(-14px);
             visibility: hidden;
         }
 
-        .main-menu-setup { opacity: 0; pointer-events: none; transform: translateX(14px); visibility: hidden; }
+        .main-menu-setup { opacity: 0; pointer-events: none; visibility: hidden; }
 
         .main-menu-content.is-configuring .main-menu-setup {
             opacity: 1;
@@ -505,7 +496,6 @@
             pointer-events: none;
             position: absolute;
             transform: translateX(-50%);
-            transition: opacity .18s ease, visibility .18s ease;
             visibility: hidden;
             white-space: nowrap;
             z-index: 2;
@@ -641,7 +631,7 @@
             pointer-events: none !important;
         }
     </style>
-    <link rel="stylesheet" href="aero-ui.css?v=2026-12-11.23" />
+    <link rel="stylesheet" href="aero-ui.css?v=2026-12-12.24" />
 </head>
 
 <body id="body" onload="updateSetupSliders();">

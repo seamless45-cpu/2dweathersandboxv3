@@ -35,7 +35,7 @@ draw calls is separately bounded (see "CPU-side" below).
 | 12 | CAPE column (`capeColumnProgram`) | `capeColumnFBO` | every 30 frames when `DISP_CAPE` | sim grid column integration |
 | 13 | Display-mode alternates (reflectivity / IR / universal / …) | canvas | only in their mode | cheaper than 6 in most cases |
 
-The simulation — not the display — dominates frame time at the default grid.
+Which side dominates is machine-dependent — grid size pushes the simulation, canvas area and HDR/bloom scale push display-side fill. This environment has no GPU, so the balance has not been measured here; `?gpuProfile=1` is the arbiter.
 
 ## The simulation core (per iteration, so ×10 by default)
 
@@ -267,3 +267,131 @@ report includes `zoom: cam.curZoom`.
   stay null, every use is skipped and the Physics toggles refuse to engage.
 - Keep the query-stripped cache-key design of the service worker in mind: freshness
   comes from the `VERSION` lifecycle, never from the HTTP layer.
+
+## Update 2026-12-12 — lag audit round (v2026-12-12.24): flat UI, vortex condensation, landscape notes
+
+**Tornado vortex condensation no longer pumps the cloud full of its fuel.**
+The boundary pass condensed local humidity into cloud at
+`condenseRate = 0.030` per iteration (15× the background over-saturation path's
+0.002) with `dryness = clamp(water[TOTAL] * 0.30, 0.0, 1.0)` — a curve that
+saturates at 3.33 g/kg of total water, i.e. it pinned to **full strength in
+almost every moist storm cell**. A fed supercell therefore converted its entire
+uncondensed vapour inventory into visible cloud across the ~11-cell core in a
+fraction of a second every frame, ballooning the wall cloud far past its fuel.
+Now: `condenseRate = 0.010` (5× background) and
+`dryness = clamp((water[TOTAL] - 0.30·satCapacity) / (0.70·satCapacity), 0, 1)`,
+ramped against the local saturation capacity — dry cells condense nothing, a
+saturated core condenses at half weight, only a supersaturated core at full
+weight, and the existing `min(..., uncondensed)` cap still bounds the transfer
+by the vapour actually present. The funnel stays visible exactly where it
+belongs (at and above the saturation threshold); it can no longer manufacture
+cloud from marginal air. tests/check-tornado.js re-pinned accordingly.
+
+**The UI is flat and minimal; all UI motion is gone.** New `aero-ui.css`
+(solid fills, hairline borders, one accent #1a6fb4, no gradients, no
+backdrop-filter, no box-shadow/text-shadow/drop-shadow, a global
+`animation: none !important; transition: none !important` backstop), flat
+rewrite of the inline `<style>` block in index.html (7 transitions and a
+station-marker text-shadow removed), and `aero-ui.js` no longer schedules any
+Web Animations (menu entrance fades, staggered row reveals, hover/click
+brightness pulses, deny glow — all deleted). Sounds, the folder accordion,
+true hide/show of the panel and the H shortcut remain. tests/
+check-aero-motion-shadows.js, check-aero-ui.js and check-aero-window.js
+re-pinned to the flat contract. Note the thing this *removes*: pre-simulation
+menu chrome used `backdrop-filter: blur(22px) saturate(1.45)` plus a 4 px
+caption blur and multi-layer gradient frames — on every repaint of the menu
+that re-blurs the live backdrop behind it, and hover/click animations on
+controls forced style/paint work per interaction on devices that were already
+fill-limited.
+
+**Exhaustive lag-culprit inventory (as of this round).** Grouped by where the
+cost lives; "canvas-pixel scaled" entries are the ones that grow with
+landscape width/height on a phone. No GPU/browser exists in this environment —
+none of this has been measured on a device; `?gpuProfile=1` +
+`weatherPerformanceReport()` is the arbiter. Factory default is unchanged by
+user decision (Custom preset, 100% HDR / 100% bloom, Bloom Effects on).
+
+*Display-side fill (canvas-pixel scaled):*
+1. Realistic scene pass at the selected HDR scale (default 100%) —
+   `realisticDisplayShader.frag`, bilerp walls + terrain blend + cloud
+   shading + rainbow + cursor; the heaviest per-pixel pass after the sim core.
+2. Bloom pyramid at the selected bloom scale (default 100%) — bright pass +
+   ~10-level downsample + ~9 additive upsample draws at FP16, canvas-area
+   scaled; ≈2× the bloom-resolution pixels of traffic per frame.
+3. Post pass to canvas (1 mappedColor; FXAA opt-in ≈6–10 mappedColors; ACES
+   off by default; motion blur opt-in adds a full extra capture pass).
+4. Ambient-light pyramid — sim-res FP16, two down/up rounds (~34 draws),
+   every second frame, on `ambientLightDirty`; already halved 2026-12-06.
+5. Sky background pass per frame (cheap taps, full-screen).
+6. Zoom supersample 2× HDR (opt-in, default off) and Super Sharp Detail 2×
+   pixel ratio (opt-in, default off) — 4× the display-side pixels when on.
+7. Precipitation/charge-particle display passes — off by default
+   (`showDrops`, `showChargeParticles`).
+8. MRT lightning coverage path — extra attachment traffic only while a strike
+   is animating.
+
+*Simulation core (grid × IterPerFrame; Auto FPS Target 120 steers it):*
+9. velocity / curl / vorticity / boundary / advection / pressure / lighting
+   passes (~7 full-grid passes × IterPerFrame; 600k cells at 2000×300).
+10. Precipitation transform feedback — 600k particles processed **per
+    iteration** regardless of `showDrops` (the display toggle only gates the
+    point draw, not the physics step).
+11. Charge-particle transform feedback — 10k particles per iteration.
+12. Airplane smoke/logic, sounding forcing, global drying — skipped when
+    inactive; not free otherwise.
+
+*CPU / JS / DOM:*
+13. Weather-station cards — marker style writes are cached; the ~12-fillText
+    canvas repaint is throttled to 10 Hz per station; contrast sampling is
+    fenced and async (1 Hz per station). Cost scales with visible stations.
+14. Clock + FPS text — writes only on change (≈1 Hz); `updateClockDisplay()`
+    itself runs per frame but early-returns on an unchanged key.
+15. `updateDiagnosticOverlays()` — every frame: two `classList.toggle`s and a
+    cached-rect check; the CAPE hover readback is PBO+fence (≤150 ms cadence).
+16. dat.gui — DOM panel; `listen()` readouts update at 1 Hz; negligible.
+17. `setBrushCursor` + camera shake — a few uniform writes per frame.
+18. Lightning artwork worker — 2500×5000 canvas tiles, off-thread, at most one
+    every ~400 iterations; saturates a core while a tile draws (can nudge
+    frame pacing on weak CPUs, it is never on the render path).
+19. Tornado genesis scan every 480 iterations + steering every 12 iterations —
+    fenced PBO batches; the CPU analysis is a column sweep (never blocks).
+20. `requestAnimationFrame` loop itself — ~0.5 ms JS per frame measured
+    upstream; GPU-bound in practice.
+
+*UI paint/compositing (before this round; all addressed by the flat redesign):*
+21. `backdrop-filter: blur(22px) saturate(1.45)` on `.aero-window` + 4 px caption
+    blur — every repaint re-blurs the backdrop.
+22. Multi-layer gradient window frames, caption wells and folder titles
+    (several hundred gradient layers), multi-layer `box-shadow`s, glowing
+    text/glyph `text-shadow`s and `drop-shadow` filters.
+23. Infinite `loading-bar-fill` sweep; entrance fades/staggers on every menu
+    open; `brightness` pulses on every control hover/click; deny-glow on
+    disabled buttons; 7 inline `transition` rules; `.weather-station-marker`
+    `text-shadow`.
+24. `.dg.ac` / clock / legend / nav `zoom: 0.88` — kept (user-requested sizes);
+    triggers re-layout of those subtrees on change, which is ≤1 Hz.
+25. Menu focus `outline` dotted glow — replaced by flat 2 px accent outline.
+
+*Landscape on a phone — what the code does and does not say:*
+26. There is **no orientation-dependent branch anywhere** in the app; canvas
+    size is `100vw × 100vh × getRenderPixelRatio()` (1 unless Super Sharp
+    Detail, then 2), and a landscape viewport carries only a few percent more
+    or fewer pixels than portrait on the same device. The perceived
+    "worse in landscape" is consistent with canvas-area fill-rate being the
+    binding constraint on that phone plus the browser chrome collapse growing
+    the viewport — and on rotation, `resizeSimulationCanvases()` re-creates the
+    HDR target and the whole bloom pyramid every resize (a one-frame hitch per
+    rotation, more if the rotation is scrubbed). Nothing in this repo can or
+    should "detect landscape"; the levers are the same as any fill-bound
+    device: Balanced/Performance preset, HDR Render Scale, Bloom Effects off,
+    Auto FPS Target 60. The software-renderer banner
+    (SwiftShader/llvmpipe detection) remains the one cause that lags equally
+    everywhere — check for it first.
+
+**Housekeeping flag (no action without approval):** `2dweathersandboxv3.zip`
+(~21 MB) is tracked in this repository. It bloats every fresh clone; untracking
+it is a reasonable move but was not done without the owner's go-ahead.
+
+The 2026-12-08 note below cites TORNADO_SCAN_INTERVAL = 360 and a 900-iteration
+cooldown; both were widened 2026-12-11 (480 and 3000) — the values in the code
+and `tests/check-tornado.js` are authoritative.
