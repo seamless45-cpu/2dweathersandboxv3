@@ -2,7 +2,7 @@
  * leader intensity. Both come from Niels747's artwork; no unused second bolt
  * is generated. The legacy network API remains for offline compatibility. */
 if (typeof importScripts === 'function')
-  importScripts('./upstreamLightningGenerator.js?v=2026-12-12.25');
+  importScripts('./upstreamLightningGenerator.js?v=2026-12-12.26');
 
 onmessage = (event) => {
   const msg = event.data || {};

@@ -99,11 +99,16 @@ check('breakdown consumes the carrier and resets its rime',
 check('display vertex carries the shimmer phase and breakdown excitation',
   /uniform float uTime;/.test(displayVert) && /vPhase/.test(displayVert) && /vExcited/.test(displayVert) &&
   /smoothstep\(0\.72, 1\.0, magnitude\)/.test(displayVert));
-check('display vertex reads the rime size for glint scaling',
+check('display vertex reads the rime size for sign scaling',
   /layout\(location = 5\) in float size;/.test(displayVert) && /out float vSize;/.test(displayVert) &&
-  /\(0\.75 \+ 0\.5 \* size\)/.test(displayVert));
-check('display fragment draws spikes and per-particle shimmer',
-  /spikes/.test(displayFrag) && /shimmer/.test(displayFrag) && /vExcited/.test(displayFrag));
+  /glyphSize = \(6\.5 \+ magnitude \* 3\.0\) \* \(0\.8 \+ 0\.5 \* size\)/.test(displayVert));
+check('display fragment draws charge signs (+ for ice, - for graupel), not anonymous glints',
+  /float horizontal = max\(abs\(d\.y\) - bar, abs\(d\.x\) - arm\);/.test(displayFrag) &&
+  /float vertical = max\(abs\(d\.x\) - bar, abs\(d\.y\) - arm\);/.test(displayFrag) &&
+  /signDistance = min\(horizontal, vertical\);/.test(displayFrag) &&
+  !/streakH|spikes/.test(displayFrag));
+check('display fragment keeps per-particle shimmer and breakdown excitation',
+  /shimmer/.test(displayFrag) && /vExcited/.test(displayFrag));
 check('display fragment charge-squared energy curve and rimed aura',
   /magnitudeN \* magnitudeN/.test(displayFrag) && /aura/.test(displayFrag));
 check('uTime is fed at draw time',

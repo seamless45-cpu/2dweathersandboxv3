@@ -55,7 +55,7 @@ check('the tree pass covers the two cells above the surface',
   !/if \(wall\[VERT_DISTANCE\] == 1\) \{\s*\n\s*\/\/  if \(wallX0Ym\[VERT_DISTANCE\] == 0\) \{/.test(display));
 check('the sprite stretches over the full two cells (heightNorm)',
   /float heightNorm = heightAboveGround \/ treeTexHeightNorm;/.test(display) &&
-  /float treeTexCoordY = 1\. - heightNorm \* treeHeightFrac \* 0\.72;/.test(display));
+  /float treeTexCoordY = 1\. - heightNorm \* treeHeightFrac \* \(1\.0 - treeTipsPos\);/.test(display));
 check('the horizontal footprint stays the original one-cell sprite',
   /float treeTexFootprintNorm = 40\.0 \/ cellHeight;/.test(display) &&
   /float treeTexCoordX = fragCoord\.x \* texAspect \/ treeTexFootprintNorm;/.test(display));
@@ -65,8 +65,8 @@ check('the wind lean doubles with the taller crown',
   /treeTexCoordX -= base\.x \* heightNorm \* 2\.0;/.test(display));
 check('vegetation-scaled tree height is anchored to the root strip (51..127 band)',
   /float treeHeightFrac = map_rangeC\(float\(wallX0Ym\[VEGETATION\]\), 50\., 127\., 0\.45, 1\.0\);/.test(display));
-check('mid-tier vegetation samples the opaque window, not the transparent sky (51..80)',
-  /treeTexCoordY = 1\. - heightNorm \* treeHeightFrac \* 0\.72;/.test(display) &&
+check('the crown never samples the transparent sky rows (silhouette boundary anchor)',
+  /treeTexCoordY = 1\. - heightNorm \* treeHeightFrac \* \(1\.0 - treeTipsPos\);/.test(display) &&
   !/treeTexCoordY \+= map_rangeC/.test(display));
 check('snow caps measure against the stretched height',
   /if \(snow \* 0\.01 \/ cellHeight > heightAboveGround\)/.test(display));

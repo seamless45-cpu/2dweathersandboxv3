@@ -3088,12 +3088,18 @@ async function loadImage(url)
   throw lastError;
 }
 
+// The upstream niels747 loading bar, restored verbatim in look: a full-width
+// gray strip with a green fill that shows the percentage on the strip itself and
+// a black caption underneath with the current task — no window chrome, no
+// panel, no progress track. It sits absolutely 400px from the top of the page
+// over the black body the intro leaves behind (the intro is removed up front,
+// as upstream does). Kept from the fork: an id/class for tests and cleanup, an
+// aria-progressbar role, clamped percentages, and the error state (red strip).
 class LoadingBar
 {
   #screen;
-  #progress;
-  #task;
   #bar;
+  #underBar;
 
   constructor(percentIn)
   {
@@ -3108,28 +3114,34 @@ class LoadingBar
     this.#screen.setAttribute('aria-label', 'Simulation loading progress');
     this.#screen.setAttribute('aria-valuemin', '0');
     this.#screen.setAttribute('aria-valuemax', '100');
-    this.#screen.innerHTML = `
-      <div class="ls-window" role="presentation">
-        <div class="ls-body">
-          <div class="loading-brand">
-            <svg class="loading-bolt" viewBox="0 0 24 24" aria-hidden="true">
-              <path fill="#ffd76a" stroke="#7a5b00" stroke-width="0.8" stroke-linejoin="round" d="M13 2 L5 13 h4 L8 24 L19.5 10 h-4.5 L17 2 Z"></path>
-            </svg>
-            <div class="loading-title">2D Weather <span>Sandbox</span></div>
-            <div class="loading-tagline">Particle microphysics · cloud dynamics · emergent lightning</div>
-          </div>
-          <div class="loading-progress">
-            <span class="loading-percentage"></span>
-            <span class="loading-complete">Complete</span>
-          </div>
-          <div class="loading-bar-track"><div class="loading-bar-fill"></div></div>
-          <div class="loading-task"></div>
-        </div>
-      </div>
-    `;
-    this.#progress = this.#screen.querySelector('.loading-percentage');
-    this.#task = this.#screen.querySelector('.loading-task');
-    this.#bar = this.#screen.querySelector('.loading-bar-fill');
+
+    this.#bar = document.createElement('div');
+    this.#underBar = document.createElement('div');
+    this.#screen.appendChild(this.#bar);
+    this.#screen.appendChild(this.#underBar);
+
+    Object.assign(this.#screen.style, {
+      width: '100%',
+      height: '100px',
+      color: 'white',
+      textAlign: 'center',
+      lineHeight: '50px',
+      backgroundColor: 'gray',
+      marginTop: '400px',
+      position: 'absolute',
+      zIndex: '2',
+    });
+    Object.assign(this.#bar.style, {
+      height: '50px',
+      backgroundColor: 'green',
+      fontSize: '20px',
+    });
+    Object.assign(this.#underBar.style, {
+      width: '100%',
+      height: '50px',
+      backgroundColor: 'black',
+    });
+
     document.body.appendChild(this.#screen);
     this.#update();
   }
@@ -3148,7 +3160,7 @@ class LoadingBar
 
   async showError(error)
   {
-    this.#screen.classList.add('has-error');
+    this.#bar.style.backgroundColor = 'red';
     this.description = error;
     this.#update();
   }
@@ -3156,11 +3168,10 @@ class LoadingBar
   #update()
   {
     const percent = Math.round(this.percent);
-    this.#progress.textContent = percent + '%';
+    this.#bar.style.width = percent + '%';
+    this.#bar.textContent = percent + ' %';
+    this.#underBar.textContent = this.description || '';
     this.#screen.setAttribute('aria-valuenow', String(percent));
-    this.#task.textContent = this.description || '';
-    if (this.#bar)
-      this.#bar.style.width = percent + '%';
   }
 
   async remove(completed = false)
@@ -3179,6 +3190,10 @@ class LoadingBar
 async function setLoadingBar(task)
 {
   if (!loadingBar) {
+    var element = document.getElementById('IntroScreen');
+    if (element && element.parentNode)
+      element.parentNode.removeChild(element); // the intro page is dismissed, like upstream
+    document.body.style.backgroundColor = 'black';
     loadingBar = new LoadingBar(0);
     document.body.classList.add('is-loading');
   }
@@ -6361,7 +6376,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         }
       });
     if (showChargeParticlesController.domElement)
-      showChargeParticlesController.domElement.title = 'Shows or hides the charged-particle glints drifting through the mixed-phase layer. Hiding them skips their display draw; the carriers still drift, charge and discharge on their own field lines. Every charge toggle in this folder is off by default.';
+      showChargeParticlesController.domElement.title = 'Shows or hides the charged-particle symbols (+ on ice crystals, - on graupel) drifting through the mixed-phase layer. Hiding them skips their display draw; the carriers still drift, charge and discharge on their own field lines. Every charge toggle in this folder is off by default.';
 
     const chargeSeparationStatusController = physics_folder.add(chargeSeparationStatus, 'text').name('Lightning Source').listen();
     const chargeSeparationStatusInput = chargeSeparationStatusController.domElement.querySelector('input');
@@ -6432,29 +6447,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     display_folder.add(guiControls, 'showGraph').onChange(hideOrShowGraph).name('Show Sounding Graph').listen();
     display_folder.add(guiControls, 'realDewPoint').name('Show Real Dew Point');
-
-    const exclusiveFeaturesFolder = datGui.addFolder('Exclusive Features');
-    exclusiveFeaturesFolder.add(guiControls, 'shareWeatherDataToLan')
-      .name('Share Weather Data to LAN')
-      .onChange(function(enabled) {
-        nextWeatherShareAttemptTime = 0;
-        weatherShareRetryDelayMs = 1000;
-        if (enabled) {
-          updateWeatherShareStatus('Connecting to local server...');
-          publishWeatherDataIfEnabled();
-        } else {
-          updateWeatherShareStatus('Off');
-          void sendWeatherDataSharingState(false);
-        }
-      })
-      .listen();
-    weatherShareStatusController = exclusiveFeaturesFolder.add(weatherShareStatus, 'status')
-      .name('LAN Share Status');
-    const weatherShareStatusInput = weatherShareStatusController.domElement.querySelector('input');
-    if (weatherShareStatusInput)
-      weatherShareStatusInput.readOnly = true;
-    weatherShareStatusController.domElement.title =
-      'Run lan_weather_server.py, then fetch /api/weather-stations from a device on your LAN.';
 
     const performanceFolder = datGui.addFolder('Performance');
     const performancePresets = {
@@ -6648,7 +6640,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       'Temporal Anti-Aliasing': ['Blends a small amount of the previous frame into the current frame to reduce flicker and jagged edges. History is neighborhood-clamped and reset on camera or display-mode changes; this is screen-space smoothing, not motion-reprojected TAA.', 'Low to medium', 'medium'],
       'Super Sharp Detail Mode': ['Increases the rendering pixel ratio by 2x (4x total rendered pixels across HDR, bloom, and post-processing) for razor-sharp details. Shows a warning before turning on.', 'Very high (4x pixel load & VRAM)', 'high'],
       'Render Precipitation Particles': ['Shows or hides individual falling-particle markers. Hiding them skips their display draw; precipitation simulation and deposition continue.', 'Low to medium', 'medium'],
-      'Render Charge Particles': ['Shows or hides the charged-particle glints drifting through the mixed-phase layer. Hiding them skips their display draw; the carriers still drift, charge and discharge on their own field lines.', 'Low', 'low'],
+      'Render Charge Particles': ['Shows or hides the charged-particle symbols (+ on ice crystals, - on graupel) drifting through the mixed-phase layer. Hiding them skips their display draw; the carriers still drift, charge and discharge on their own field lines.', 'Low', 'low'],
       'Weather Station Overlays': ['Hides or updates station cards and charts. Hiding them can reduce browser rendering overhead; weather station measurements continue.', 'Low to medium', 'low'],
       'Iterations / Frame': ['Controls how many weather simulation steps run per rendered frame. Fewer steps reduce GPU work per frame but slow simulated-time progress; higher values can reduce frame rate.', 'High, with simulation-speed tradeoff', 'high'],
       'Auto Adjust': ['Automatically changes simulation steps per frame to meet the selected Auto FPS Target. This changes simulation-time throughput, not the result of an individual step. Unlocked leaves the iteration count unchanged and lets the browser run at the display refresh rate.', 'Medium, with simulation-speed tradeoff', 'medium'],
@@ -6731,6 +6723,31 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
 
     var advanced_folder = datGui.addFolder('Advanced');
+
+    // The LAN share lives with the other advanced switches; the old
+    // 'Exclusive Features' folder is gone.
+    advanced_folder.add(guiControls, 'shareWeatherDataToLan')
+      .name('Share Weather Data to LAN')
+      .onChange(function(enabled) {
+        nextWeatherShareAttemptTime = 0;
+        weatherShareRetryDelayMs = 1000;
+        if (enabled) {
+          updateWeatherShareStatus('Connecting to local server...');
+          publishWeatherDataIfEnabled();
+        } else {
+          updateWeatherShareStatus('Off');
+          void sendWeatherDataSharingState(false);
+        }
+      })
+      .listen();
+    weatherShareStatusController = advanced_folder.add(weatherShareStatus, 'status')
+      .name('LAN Share Status');
+    const weatherShareStatusInput = weatherShareStatusController.domElement.querySelector('input');
+    if (weatherShareStatusInput)
+      weatherShareStatusInput.readOnly = true;
+    weatherShareStatusController.domElement.title =
+      'Run lan_weather_server.py, then fetch /api/weather-stations from a device on your LAN.';
+
 
     advanced_folder.add(guiControls, 'enablePrecipitation')
       .onChange(function() {
@@ -8660,8 +8677,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-12.25'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-12.25')
+    loadSourceFile('shaders/common.glsl?v=2026-12-12.26'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-12.26')
   ]);
 
   const [
@@ -8744,7 +8761,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-12.25').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-12.26').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9825,7 +9842,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-12.25');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-12.26');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11832,7 +11849,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       if (guiControls.showChargeParticles && chargeParticleDisplayProgram) {
         gl.enable(gl.BLEND);
-        // additive: the glints are tiny emitters, not surfaces
+        // additive: the charge signs are tiny emitters, not surfaces
         gl.blendFunc(gl.ONE, gl.ONE);
         gl.useProgram(chargeParticleDisplayProgram);
         gl.uniform1f(getUniformLoc(chargeParticleDisplayProgram, 'uTime'), (performance.now() * 0.001) % 3600.0);
@@ -12700,7 +12717,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-12.25');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-12.26');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
