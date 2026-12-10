@@ -136,6 +136,50 @@ void main()
   } else {
     outputCol = mappedColor(texCoord);
   }
+  // World-space reprojection of the previous frame, shared by TAA and the
+  // motion-blur shutter. Unproject the current fragment into an absolute
+  // world position, backtrace it by the fluid advection that acted since the
+  // previous frame, then project through the previous view. With a stationary
+  // view and no fluid motion previousNdc == ndc, so historyUV == texCoord and
+  // stationary frames blend exactly as before. Without reprojection the same
+  // screen UV is a different part of the world — blending that in froze the
+  // old camera view onto the new one as a ghost.
+  bool historyValid = false;
+  vec2 historyUV = texCoord;
+  vec2 ndc = vec2(0.0);
+  vec2 previousNdc = vec2(0.0);
+  if ((temporalAAEnabled && temporalHistoryValid) || (motionBlurEnabled && motionBlurHistoryValid)) {
+    ndc = texCoord * 2.0 - 1.0;
+    float sa = motionBlurAspects.x;
+    float ca = motionBlurAspects.y;
+    float zoom = max(motionBlurView.z, 0.0001);
+    vec2 worldUV = vec2((ndc.x / zoom - motionBlurView.x) * 0.5 + 0.5,
+                   (ndc.y * sa / (zoom * ca) - motionBlurView.y * sa) * 0.5 + 0.5);
+    vec2 sampleUV = worldUV;
+    if (motionBlurWrap)
+      sampleUV.x = fract(sampleUV.x);
+    bool inWorld = sampleUV.x >= 0.0 && sampleUV.x <= 1.0 &&
+                   sampleUV.y >= 0.0 && sampleUV.y <= 1.0;
+    vec2 velocity = vec2(0.0);
+    if (inWorld && motionBlurIterPerFrame > 0.0) {
+      ivec2 cell = clamp(ivec2(sampleUV * motionBlurResolution), ivec2(0), ivec2(motionBlurResolution) - 1);
+      if (texelFetch(motionBlurWallTex, cell, 0).y != 0)
+        velocity = texture(velocityTex, sampleUV).xy;
+    }
+    vec2 previousWorld = worldUV - velocity * motionBlurIterPerFrame / max(motionBlurResolution, vec2(1.0));
+    // Choose the closest periodic camera image only for wrapped worlds.
+    if (motionBlurWrap) {
+      float viewDelta = motionBlurPrevView.x - motionBlurView.x;
+      previousWorld.x -= floor(viewDelta * 0.5 + 0.5);
+    }
+    previousNdc = vec2((previousWorld.x * 2.0 - 1.0 + motionBlurPrevView.x) * motionBlurPrevView.z,
+                       (previousWorld.y * 2.0 - 1.0 + motionBlurPrevView.y * sa) * motionBlurPrevView.z * ca / sa);
+    historyUV = previousNdc * 0.5 + 0.5;
+    if (motionBlurWrap)
+      historyUV.x = fract(historyUV.x);
+    historyValid = all(greaterThanEqual(historyUV, vec2(0.0))) && all(lessThanEqual(historyUV, vec2(1.0)));
+  }
+
   // Only TAA needs a five-tap neighborhood to clamp its history.
   bool needsNeighborhood = temporalAAEnabled && temporalHistoryValid;
   vec3 neighborhoodMin = outputCol;
@@ -155,8 +199,8 @@ void main()
     neighborhoodMax = max(neighborhoodMax, up);
   }
 
-  if (temporalAAEnabled && temporalHistoryValid) {
-    vec3 historyColor = clamp(texture(historyTex, texCoord).rgb, neighborhoodMin, neighborhoodMax);
+  if (temporalAAEnabled && temporalHistoryValid && historyValid) {
+    vec3 historyColor = clamp(texture(historyTex, historyUV).rgb, neighborhoodMin, neighborhoodMax);
     float historyDifference = max(max(abs(outputCol.r - historyColor.r), abs(outputCol.g - historyColor.g)),
                                   abs(outputCol.b - historyColor.b));
     float historyWeight = 0.12 * (1.0 - smoothstep(0.025, 0.12, historyDifference));
@@ -195,35 +239,6 @@ void main()
   }
 
   if (motionBlurEnabled && motionBlurHistoryValid) {
-    // Reproject a material point, not the difference of two world-space
-    // coordinates. Invert the current display vertex transform, backtrace
-    // actual fluid advection, then project through the previous view. Both
-    // camera pan and zoom therefore produce a displacement in screen UV.
-    vec2 ndc = texCoord * 2.0 - 1.0;
-    float sa = motionBlurAspects.x;
-    float ca = motionBlurAspects.y;
-    float zoom = max(motionBlurView.z, 0.0001);
-    vec2 worldUV = vec2((ndc.x / zoom - motionBlurView.x) * 0.5 + 0.5,
-                        (ndc.y * sa / (zoom * ca) - motionBlurView.y * sa) * 0.5 + 0.5);
-    vec2 sampleUV = worldUV;
-    if (motionBlurWrap)
-      sampleUV.x = fract(sampleUV.x);
-    bool inWorld = sampleUV.x >= 0.0 && sampleUV.x <= 1.0 &&
-                   sampleUV.y >= 0.0 && sampleUV.y <= 1.0;
-    vec2 velocity = vec2(0.0);
-    if (inWorld && motionBlurIterPerFrame > 0.0) {
-      ivec2 cell = clamp(ivec2(sampleUV * motionBlurResolution), ivec2(0), ivec2(motionBlurResolution) - 1);
-      if (texelFetch(motionBlurWallTex, cell, 0).y != 0)
-        velocity = texture(velocityTex, sampleUV).xy;
-    }
-    vec2 previousWorld = worldUV - velocity * motionBlurIterPerFrame / max(motionBlurResolution, vec2(1.0));
-    // Choose the closest periodic camera image only for wrapped worlds.
-    if (motionBlurWrap) {
-      float viewDelta = motionBlurPrevView.x - motionBlurView.x;
-      previousWorld.x -= floor(viewDelta * 0.5 + 0.5);
-    }
-    vec2 previousNdc = vec2((previousWorld.x * 2.0 - 1.0 + motionBlurPrevView.x) * motionBlurPrevView.z,
-                            (previousWorld.y * 2.0 - 1.0 + motionBlurPrevView.y * sa) * motionBlurPrevView.z * ca / sa);
     vec2 flow = (previousNdc - ndc) * 0.5;
 
     // A shutter gathers the current, unblurred frame along the measured motion
@@ -260,7 +275,13 @@ void main()
     // Integrate a second unblurred exposure even with a stationary camera.
     // This captures changing scene content, but is not per-object optical flow.
     float temporalShutter = strength * 0.5;
-    outputCol = mix(outputCol, texture(historyTex, texCoord).rgb, temporalShutter);
+    // Sample the previous frame at the PREVIOUS frame's position of this same
+    // world point. The same screen UV holds a different part of the world once
+    // the camera has moved — blending that in froze the old view onto the new
+    // one as a ghost. Out-of-range samples (panned past the world edge) are
+    // skipped entirely.
+    if (historyValid && temporalShutter > 0.0)
+      outputCol = mix(outputCol, texture(historyTex, historyUV).rgb, temporalShutter);
   }
 
   /*

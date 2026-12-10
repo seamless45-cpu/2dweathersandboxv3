@@ -29,6 +29,6 @@ assert(Math.max(...emit([250,500,1000])) * .02 > 1);
 assert.match(post, /const int TAPS = 16;/);
 assert.match(post, /vec2 sampleUV = texCoord - trail \* t/);
 assert.match(post, /acc \+= mappedColor\(sampleUV\)/);
-assert.match(post.slice(post.indexOf('if (motionBlurEnabled && motionBlurHistoryValid)')), /texture\(historyTex, texCoord\)/);
+assert.match(post.slice(post.indexOf('if (motionBlurEnabled && motionBlurHistoryValid)')), /texture\(historyTex, historyUV\)/);
 assert.match(fs.readFileSync(path.join(root, 'app.js'), 'utf8'), /temporalHistoryTexture, motionBlurCaptureTexture/);
 console.log('Bloom, highlight hue and shutter sampling regressions passed');
