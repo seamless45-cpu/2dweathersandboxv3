@@ -62,7 +62,7 @@ class — the GPU does this 10× per frame.
 
 ## Display-side heavyweights
 
-### HDR scene pass — `realisticDisplayShader.frag` (1,589 lines)
+### HDR scene pass — `realisticDisplayShader.frag` (1,668 lines)
 Per scene-HDR pixel (canvas × `hdrRenderScale`): bilerp walls (4 taps), terrain
 blend tree (grass/sand/rock/snow/ice/water + WDL vegetation masks), cloud shading
 (density profile, optical depth, silver-lining, precipitation darkening), rainbow
@@ -458,3 +458,80 @@ executed on any device; the tornado/tree/fire changes are static review +
 glslang validator + suite only. jsdom verifies markup/CSS/loading-screen
 behavior, not paint. `?gpuProfile=1` and the user's device remain the arbiter;
 factory Full Quality defaults are unchanged by explicit user decision.
+
+## Update 2026-12-13 — measured profile: a phone in portrait (v2026-12-12.27)
+
+First full on-device `?gpuProfile=1` report (user-submitted; real hardware, real
+scene, ~30 s capture, 60 frame samples). Device class: **phone in portrait** —
+canvas 360×769, zoomed 1.0001, 2000×300-class setups were already abandoned for
+400×300, and `IterPerFrame` had auto-ratcheted to the floor (1). Settings in
+effect: Full Quality defaults (HDR 100%, Bloom 100%, Bloom Effects on, "Custom"
+preset), no zoom supersample, no spatial upscaling, Super Sharp off, FXAA/TAA/motion
+blur off, precipitation on, sound on, no stations, no rods, charge separation off
+(`charge separation: null`).
+
+| stage | median | notes |
+|---|---|---|
+| scene | **30.39 ms** (max 30.55) | ~74% of the display-side time; ~59% of the whole measured frame |
+| post | 4.97 ms | the lean path (no FXAA/TAA/motion blur); HDR+bloom fetch + gamma |
+| ambient blur | 2.78 ms | already every second frame |
+| bloom | 1.90 ms | the pyramid at 100% |
+| sky | 0.93 ms | |
+| sim batch (400×300, ×1) | ≈ 10.3 ms | velocity .44 / curl .27 / vorticity .21 / boundary 3.62 / advection 4.01 / pressure .44 / lighting 1.05 / precipitation .25 |
+| lightning slots / render state | ~0.006 ms each | the 1×1 quiet-sky flag is doing its job |
+| lightning buffer download | median 4.4 ms, **max 74.2 ms** | fence is ALREADY_SIGNALED when it downloads; the spike lands inside the driver call itself |
+
+Frame statistics: `frameInterval.medianMs` **18.0** (≈55 FPS), `maxMs` **256.2**;
+`cpuFrame.medianMs` 3.3, `maxMs` 16.1; `gpuTimerSupported: true`,
+`gpuDisjointSamples: 0`, `charge separation: null`. The CPU is not the bottleneck;
+the display side is. Note the timer stages are sampled draws (one timer per
+rotating slot per N frames) and on tile-based mobile GPUs a fenced readback can
+force a tile flush, so the per-stage sum can exceed the wall-clock frame interval —
+the **ratio** between stages is the actionable part, not the absolute sum.
+
+**Diagnosis.** This frame is display-fill-bound on a weak/shared-memory phone GPU,
+not simulation-bound. The simulation is already at its floor (1 iteration; lowering
+grid resolution further would change almost nothing). The scene pass at 100% HDR on
+276k pixels is ~30 ms of ALU/SFU work (per-pixel lightning/canopy/surface math),
+so Full Quality here means ~30 ms of scene work every frame by design — hence the
+"very laggy" report at what is otherwise a modest-resolution, tiny canvas.
+
+**Honest caveats.** (1) No paint/frame-rate verification beyond the user's own
+report; this environment still has no GPU/browser. (2) The 74 ms lightning-download
+max is driver-level behaviour we cannot fix from JS — the poll never waits
+(`clientWaitSync(..., 0, 0)`), the download path is fenced and tiny; the flush is
+inside the driver. It coincides with the 256 ms frame spikes. Reducing the readback
+request cadence would reduce the flush frequency but changes thunder/superbolt-shake
+latency — offered to the user, not done without approval. (3) Timer-query support is
+device-stated by the app itself (EXT_disjoint_timer_query_webgl2 present, zero
+disjoint samples) so the stage medians are as trustworthy as that API gets.
+
+**Levers, in order of value for this device (factory defaults unchanged per user
+decision; saved settings always win over presets):**
+1. **HDR Render Scale 100% → 75%** (scene pass pixels ×0.56; the HDR chain and
+   bloom FBO sizing follow) or **→ 50%** (×0.25). This is the single biggest lever;
+   the scene target scales with it.
+2. **Balanced preset** (75% HDR / 50% bloom) — covers #1 and scales the pyramid.
+3. **Bloom Quality 100% → 50% / 25%**, or Bloom Effects off — removes the ~20-draw
+   pyramid entirely (~1.9 ms → ~0.5 ms) and its FP16 traffic.
+4. **Spatial Upscaling 67%** — source at 2/3 scale (scene pass ×0.44), but the post
+   pass then evaluates `sourceMappedColor` 5× per pixel (center + 4 neighbours for
+   the bounded reconstruction); on this phone that may eat much of the saving and
+   must be judged by an on-device A/B, not assumed. Offered, not enabled.
+5. **Auto FPS Target 60** instead of 120 — on faster moments the sim stops ramping
+   iterations upward (this device is already pinned at 1).
+6. Nothing else: `sim` at 1 iteration, sky 0.93 ms, ambient blur half-rate — leave.
+
+The earlier "zoomed-out is the lag" finding stands: this capture is at zoom 1.0001
+and still display-bound, so the diagnosis is not zoom-specific — Full Quality on a
+phone portrait panel is simply beyond the fill rate, exactly what the Balanced/
+Performance presets exist for. Factory Full Quality remains the default by explicit
+user decision; these levers remain one click away in the Performance folder.
+
+**2026-12-13 follow-up (this session): no shader or JS changes.** The scene pass
+is intentionally dense (lightning bolt evaluation, canopy, surface shading) and
+cannot be cut blind without paint verification; the lightning-readback flush is
+driver-side; remaining cuts either change factory defaults (user decision) or
+saved settings (not ours to flip). The only code change shipped this session is the
+temporal-history ghost fix merged as PR #202 (v2026-12-12.27). This section records
+the device evidence for the next round.
