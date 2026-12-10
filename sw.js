@@ -48,7 +48,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-12.24';
+const VERSION = '2026-12-12.25';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -69,16 +69,6 @@ const PRECACHE = [
   './favicon.ico',
   './app.js',
   './pwa.js',
-  './aero-ui.css',
-  './aero-ui.js',
-  './resources/sounds/ui/critical-stop.wav',
-  './resources/sounds/ui/minimize.wav',
-  './resources/sounds/ui/navigation.wav',
-  './resources/sounds/ui/notify.wav',
-  './resources/sounds/ui/restore.wav',
-  './resources/sounds/ui/startup.wav',
-  './resources/sounds/ui/toggle.wav',
-  './resources/sounds/ui/slider.wav',
   './lightningGenerator.js',
   './upstreamLightningGenerator.js',
   './physics/chargeSeparation.js',
@@ -169,7 +159,7 @@ const SHELL_PATHS = new Set(
 );
 
 /**
- * Cache keys are query-stripped: the page requests `app.js?v=2026-12-12.24`
+ * Cache keys are query-stripped: the page requests `app.js?v=2026-12-12.25`
  * while the cache holds the plain `app.js` URL. Freshness for unversioned
  * assets comes from VERSION alone (the precache installs clean bytes and the
  * old shell is purged at activation); ?v=-versioned assets are additionally

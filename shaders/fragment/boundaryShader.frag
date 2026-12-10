@@ -115,6 +115,7 @@ void main()
   bool treeStruck = false;
   bool treeBurst = false;
   float burstHeat = 0.0;
+  float strikeFireHash = 0.0;
 
   bool nextToWall = false;
 
@@ -123,11 +124,12 @@ void main()
   // Lightning one iteration ago (this pass runs before the slot manager in an
   // iteration, so a stroke created at iteration N is first visible here at
   // N+1 — exactly once per strike). Cloud-to-ground strokes that reached the
-  // surface in THIS column set tree crowns alight; superbolts and hyperbolts
-  // (the intense, sudden bursts) blow the tree apart instead. The scan only
-  // runs for the three cells that can be affected — the surface layer (the
-  // strike itself) and the two cells above it (the debris column) — so the
-  // rest of the grid never pays for it.
+  // surface in THIS column consume the tree crown in it; superbolts and
+  // hyperbolts (the intense, sudden bursts) blow the tree apart instead. The
+  // scan only runs for the three cells that can be affected — the surface
+  // layer (the strike itself) and the two cells above it (the debris column) —
+  // so the rest of the grid never pays for it. A strike hashes stably here so
+  // the surface layer can run a stable fire lottery on it below.
   if (wall[VERT_DISTANCE] >= 0 && wall[VERT_DISTANCE] <= 2)
   for (int i = 0; i < LIGHTNING_SLOTS; i++) {
     vec4 strike = texelFetch(lightningDataTex, ivec2(i, 0), 0);
@@ -150,6 +152,9 @@ void main()
     if (abs(strikeDxCells) >= 0.5)
       continue;
     treeStruck = true;
+    // stable per-strike hash for the fire lottery below — the same strike
+    // always draws the same number, so the outcome cannot flicker frame to frame
+    strikeFireHash = random2d(strike.xy * 3.317 + vec2(0.13, 0.71));
     if (meta.w >= 0.5) {                 // superbolt (0.5) or hyperbolt (1.5): the intense burst
       treeBurst = true;
       burstHeat = max(burstHeat, meta.w >= 1.5 ? 4.0 : 2.0);
@@ -362,7 +367,7 @@ void main()
       const float debrisRate = 0.120;      // smoke injected at the tip (dust whirl, visible from range)
       const float debrisSmokeCap = 2.4;    // dust ceiling; >4 reads as fire in the display shader
       const float swirlGain = 0.055;       // screen-plane swirl of the base circulation
-      const float condenseRate = 0.010;    // vortex pressure-deficit condensation per iteration (a small multiple of the background over-saturation path; the funnel feeds the cloud, it does not pump it)
+      const float condenseRate = 0.004;    // vortex pressure-deficit condensation per iteration (well under the 0.010 of the last cut, and far under the old 0.030 — a quarter of the background over-saturation weight; the funnel feeds the cloud, it does not pump it)
       for (int i = 0; i < tornadoCount; i++) {
         vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
         float strength = tornado.z;
@@ -428,17 +433,16 @@ void main()
         // the local humidity — THIS is why the funnel is visible. The vapor the
         // Vapor Generator (and ordinary clouds) put into the air becomes the
         // funnel's wall cloud; when the feed is cut the cloud rains out and the
-        // funnel vanishes on its own. The humidity weight ramps from dry air to
-        // above-saturation relative to the local saturation capacity (dry cells
-        // condense nothing, a saturated core condenses at half weight, and a
-        // supersaturated fed storm at full weight) instead of pinning to full
-        // strength in any moist cell — the old curve maxed out at 3.33 g/kg of
-        // total water, so every ordinary storm condensed at 0.030 per iteration
-        // and swelled the cloud with water it had not earned. Capped by the
-        // uncondensed water actually present, exactly as before.
+        // funnel vanishes on its own. Even a distinctly moist core only
+        // condenses when it is actually SUPERSATURATED: the humidity weight is
+        // zero below 90% of the local saturation capacity, half at 120%, and
+        // only reaches full weight at 150% — a merely saturated cell condenses
+        // a sixth of the full rate, far below the first two cuts (0.030, then
+        // 0.010 with a 30%-capacity ramp). Capped by the uncondensed water
+        // actually present, exactly as before.
         float uncondensed = max(water[TOTAL] - water[CLOUD], 0.0);
         float satCapacity = maxWater(realTemp);
-        float dryness = clamp((water[TOTAL] - 0.30 * satCapacity) / max(0.70 * satCapacity, 1e-3), 0.0, 1.0);
+        float dryness = clamp((water[TOTAL] - 0.90 * satCapacity) / max(0.60 * satCapacity, 1e-3), 0.0, 1.0);
         float condense = min(strength * core * dryness * condenseRate, uncondensed);
         water[CLOUD] += condense;
         // (d) debris: dust lofted off the surface within the circulation,
@@ -670,14 +674,17 @@ void main()
       vec4 lightAboveSurface = texture(lightTex, texCoordX0Yp); // sample cell above surface
 
       // A stroke to the crown of a tree (vegetation 51..127 is the tree tier):
-      // ordinary strokes set it alight; an intense burst (superbolt/hyperbolt)
-      // consumes it outright — the crown is blown apart, leaving bare, burned
-      // stump ground behind.
+      // a direct strike ALWAYS consumes the crown. Only about one strike in ten
+      // also sets the cell alight — and an intense burst (superbolt/hyperbolt)
+      // NEVER ignites at all: it blows the crown apart outright. The fire
+      // lottery hashes the strike itself, so the outcome is stable and the
+      // same whether the cell is visited before or after the strike's other
+      // frames. Fires that do start then run the ordinary fire mechanics.
       if (treeStruck && wall[VERT_DISTANCE] == 0 && wall[VEGETATION] >= 51) {
-        if (treeBurst)
-          wall[VEGETATION] = 0;         // blown apart: no crown, no fire fuel
-        else if (wall[TYPE] == WALLTYPE_LAND)
-          wall[TYPE] = WALLTYPE_FIRE;   // the crown catches fire
+        if (!treeBurst && wall[TYPE] == WALLTYPE_LAND && strikeFireHash < 0.1)
+          wall[TYPE] = WALLTYPE_FIRE;   // 1-in-10 direct strikes also ignite the crown
+        else
+          wall[VEGETATION] = 0;         // the crown is consumed outright — no crown, no fire
       }
 
       switch (wall[TYPE]) {

@@ -24,46 +24,493 @@
     {"@context":"https://schema.org","@type":"WebApplication","name":"2D Weather Sandbox","url":"https://seamless45-cpu.github.io/2dweathersandboxv3/","description":"An interactive 2D weather simulation for exploring clouds, precipitation, wind and lightning.","applicationCategory":"EducationalApplication","operatingSystem":"Web browser"}
     </script>
     <meta name="theme-color" content="#0e2a44" />
-    <meta name="app-version" content="2026-12-12.24" />
+    <meta name="app-version" content="2026-12-12.25" />
     <link rel="manifest" href="manifest.webmanifest" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Weather Sandbox" />
-    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-12.24" />
-    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-12.24" />
-    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-12.24"></script>
-    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-12.24"></script>
-    <script type="text/javascript" src="libraries/chart.js?v=2026-12-12.24"></script>
-    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-12.24"></script>
+    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-12.25" />
+    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-12.25" />
+    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-12.25"></script>
+    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-12.25"></script>
+    <script type="text/javascript" src="libraries/chart.js?v=2026-12-12.25"></script>
+    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-12.25"></script>
     <!-- Complex charge separation system (Physics folder). Defines window.ComplexChargeSeparation;
          inert until the Physics > Complex Charge Separation toggle is enabled (off by default). -->
-    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-12-12.24"></script>
-    <script type="text/javascript" src="app.js?v=2026-12-12.24"></script>
-    <script type="text/javascript" src="pwa.js?v=2026-12-12.24"></script>
-    <script defer src="aero-ui.js?v=2026-12-12.24"></script>
-    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-12.24">
+    <script type="text/javascript" src="physics/chargeSeparation.js?v=2026-12-12.25"></script>
+    <script type="text/javascript" src="app.js?v=2026-12-12.25"></script>
+    <script type="text/javascript" src="pwa.js?v=2026-12-12.25"></script>
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-12.25">
     <style>
         :root {
-            --text-color: #e8f2f8;
-            --accent-color: #3a8ed4;
-            --hover-color: #2f7cc4;
-            --border-radius: 8px;
+            --text-color: #ffffff;
+            --accent-color: #4a90e2;
+            --hover-color: #007bff;
+            --border-radius: 12px;
+            --transition-speed: 0.3s;
+            --shadow: 0 4px 6px rgba(15, 5, 5, 0.1);
+            --soft-gradient: linear-gradient(135deg, rgba(74, 144, 226, 0.1), rgba(0, 123, 255, 0.1));
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(12px); }
+            to { opacity: 1; transform: none; }
+        }
+
+        ::selection { background: rgba(74, 144, 226, 0.4); color: #ffffff; }
+
+        body {
+            margin: 0;
+            font-family: 'Arial', sans-serif;
+            background: url('resources/img/background.png') bottom left no-repeat;
+            background-size: cover;
+            background-attachment: fixed;
+            background-color: #051222;
+            color: var(--text-color);
+            line-height: 1.6;
+            overflow-x: hidden;
         }
 
         /* ============================================================
-           Aero structural styles. Colors, gradients, glass and type live
-           in aero-ui.css (loaded after this block).
+           The niels747 interface (the upstream UI this fork replaced its
+           Aero/flat layers with): a fixed translucent dark nav with the
+           original four icon links, and one scrolling page — sounding
+           picker, resolution sliders with the red warnings, Create New
+           Simulation, save-file loading, examples, tips, controls and
+           support. Translucent white panels, 12px radii, real shadows,
+           small 0.3s transitions. No Windows chrome anywhere.
            ============================================================ */
 
-        .simulation-clock {
-            left: 18px;
-            line-height: 1.5;
-            position: absolute;
-            top: 12px;
-            z-index: 10;
+        .main-nav {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0rem 2rem;
+            background: rgba(0, 0, 0, 0.13);
+            backdrop-filter: blur(10px);
+            z-index: 0;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
         }
 
+        .nav-title h1 {
+            margin: 0;
+            font-size: 2.0rem;
+            color: var(--text-color);
+            font-weight: 600;
+            letter-spacing: 0.5px;
+        }
+
+        .nav-icons {
+            display: flex;
+            padding-top: 1rem;
+            gap: 1.5rem;
+            align-items: center;
+        }
+
+        .nav-icons img {
+            height: 50px;
+            width: auto;
+            transition: all 0.3s ease;
+            opacity: 0.9;
+        }
+
+        .nav-icons a:hover img {
+            transform: scale(1.1);
+            opacity: 1;
+        }
+
+        .resolution-warning {
+            margin-top: 4rem;
+            max-width: 1200px;
+            padding: 1rem 2rem;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: var(--border-radius);
+        }
+
+        .resolution-warning p {
+            margin: 0;
+            font-size: 1.1rem;
+            color: rgba(255, 255, 255, 0.9);
+            line-height: 1.5;
+        }
+
+        #IntroScreen {
+            padding: 20px;
+            max-width: 1200px;
+            margin: 20px;
+            border-radius: var(--border-radius);
+            animation: fadeIn 1s ease-in-out;
+        }
+
+        #IntroScreen a { color: #8ec3ff; }
+        #IntroScreen a:hover { color: #ffffff; }
+
+        .sounding-picker { position: relative; }
+        .sounding-picker::after { content: ""; display: block; clear: both; }
+        .sounding-picker > div { float: left; margin-right: 100px; }
+        .sounding-picker img { float: left; height: 500px; max-width: 100%; }
+
+        .intro-lede {
+            color: rgba(255, 255, 255, 0.85);
+            font-size: 1.05rem;
+            margin: 0 0 18px;
+            max-width: 900px;
+        }
+
+        .load-save-row { margin-top: 70px; }
+        .load-save-row input[type="file"] { color: rgba(255, 255, 255, 0.85); }
+
+        .install-row { margin-top: 24px; }
+
+        .example-files a { color: #ffffff; text-decoration: underline; }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+        }
+
+        table td {
+            padding: 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        input[type="range"] {
+            width: 100%;
+            max-width: 800px;
+            margin: 10px 0;
+            height: 8px;
+            accent-color: var(--accent-color);
+        }
+
+        output { font-size: 0.95rem; }
+
+        select,
+        input[type="date"] {
+            font-family: inherit;
+            font-size: 0.95rem;
+            padding: 2px 6px;
+        }
+
+        input[type="button"].main-menu-submit {
+            background: #007bff;
+            border: none;
+            padding: 12px 24px;
+            color: var(--text-color);
+            border-radius: var(--border-radius);
+            cursor: pointer;
+            font-size: 1rem;
+            font-family: inherit;
+            transition: transform var(--transition-speed) ease, box-shadow var(--transition-speed) ease, background-color var(--transition-speed) ease;
+            box-shadow: var(--shadow);
+        }
+
+        input[type="button"].main-menu-submit:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 12px rgba(0, 0, 0, 0.2);
+            background-color: #004a9a;
+        }
+
+        input[type="button"].main-menu-submit:disabled {
+            cursor: default;
+            opacity: 0.65;
+            transform: none;
+        }
+
+        #installAppButton {
+            background: #007bff;
+            border: none;
+            padding: 12px 24px;
+            color: var(--text-color);
+            border-radius: var(--border-radius);
+            cursor: pointer;
+            font-size: 1rem;
+            font-family: inherit;
+            transition: transform var(--transition-speed) ease, box-shadow var(--transition-speed) ease, background-color var(--transition-speed) ease;
+            box-shadow: var(--shadow);
+        }
+
+        #installAppButton:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 12px rgba(0, 0, 0, 0.2);
+            background-color: #004a9a;
+        }
+
+        #help {
+            margin: 20px 0;
+            padding: 20px;
+            background: var(--soft-gradient);
+            border-radius: var(--border-radius);
+            box-shadow: var(--shadow);
+            animation: fadeIn 1s ease-in-out;
+        }
+
+        .tips,
+        .controls,
+        .example-files {
+            margin: 20px 0;
+            padding: 15px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: var(--border-radius);
+            box-shadow: var(--shadow);
+        }
+
+        .support {
+            margin: 20px 0;
+            padding: 15px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: var(--border-radius);
+            box-shadow: var(--shadow);
+            text-align: center;
+        }
+
+        .performance-estimate {
+            display: grid;
+            gap: 4px;
+            margin: 18px 0;
+            padding: 12px 16px;
+            max-width: 720px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: var(--border-radius);
+            box-shadow: var(--shadow);
+            text-align: center;
+        }
+
+        .performance-estimate-label { font-weight: 700; }
+        .performance-estimate[data-level="good"] .performance-estimate-label { color: #4ade80; }
+        .performance-estimate[data-level="moderate"] .performance-estimate-label { color: #facc15; }
+        .performance-estimate[data-level="challenging"] .performance-estimate-label { color: #fb923c; }
+        .performance-estimate[data-level="demanding"] .performance-estimate-label { color: #f87171; }
+        .performance-estimate-details { font-size: 0.9rem; color: rgba(255, 255, 255, 0.85); }
+        .performance-estimate-note { font-size: 0.8rem; color: rgba(255, 255, 255, 0.65); }
+
+        #simResYWarning, #simHeightWarning { color: #ff8a8a; }
+
+        #mainCanvas { display: none; width: 100vw; top: 0; left: 0; position: fixed; height: 100vh; z-index: 0; touch-action: none; }
+        #graphCanvas { display: none; position: fixed; z-index: 1; touch-action: none; }
+
+        .autopilotNumberInput { background-color: #0000ff; border: 3px solid #0000ff; border-radius: 4px; color: #ffffff; }
+
+        .airbus-switch { display: none; }
+        .airbus-label {
+            position: relative; width: 50px; height: 50px;
+            background: #222; border: 2px solid #555; border-radius: 10px;
+            box-shadow: inset 0 0 8px #000;
+            color: #fff; font-size: 13px; font-weight: bold; letter-spacing: 1px;
+            display: flex; justify-content: center; align-items: center; cursor: pointer;
+            align-items: flex-end;
+        }
+        .airbus-label::before {
+            content: ""; position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+            width: 60%; height: 10px; background: #020; border: 1px solid #030; border-radius: 2px;
+        }
+        .airbus-switch:checked + .airbus-label::before { background: #0f0; box-shadow: 0 0 8px #0f0; }
+
+        :root { --size: 50px; }
+        .gauge { position: absolute; left: 300px; height: calc(var(--size) / 2); }
+        svg { display: block; overflow: visible; }
+        .bg-arc { stroke: #263242; stroke-width: 24; fill: none; stroke-linecap: round; }
+        .fill-arc { stroke: #17a34a; stroke-width: 24; fill: none; stroke-linecap: round; transition: stroke 0.4s linear; }
+        .value { font-size: 56px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
+
+        /* Wind Push rows: hidden unless the Wind Push tool is active. */
+        .dg.ac .dg.main li.wind-push-strength-collapsed {
+            display: none !important;
+            border: 0 !important;
+            height: 0 !important;
+            line-height: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
+        .dg.ac .dg.main li.wind-push-extras-row { overflow: hidden; }
+        .dg.ac .dg.main li.wind-push-strength-row { overflow: hidden; }
+        .dg.ac .dg.main .cr.boolean .c input[type="checkbox"]:focus-visible {
+            outline: 2px solid #4a90e2;
+            outline-offset: 3px;
+        }
+
+        /* dat.gui: stock panel on top of every in-sim overlay; rows cap to viewport. */
+        .dg.ac { z-index: 10010 !important; zoom: 0.88; }
+        .dg.ac .dg.main { max-height: calc(100vh - 16px) !important; overflow-y: auto !important; }
+
+        /* ============================================================
+           In-simulation overlays: translucent dark chips, one family with
+           the nav (blur + radius + shadow), dark enough to read against
+           bright cloud tops.
+           ============================================================ */
+        .simulation-clock {
+            position: absolute;
+            left: 18px;
+            top: 12px;
+            z-index: 10;
+            box-sizing: border-box;
+            padding: 8px 14px;
+            line-height: 1.5;
+            background: rgba(0, 0, 0, 0.45);
+            backdrop-filter: blur(8px);
+            border-radius: var(--border-radius);
+            box-shadow: var(--shadow);
+            color: var(--text-color);
+            zoom: 0.88;
+        }
+
+        .simulation-clock-primary {
+            align-items: baseline;
+            display: flex;
+            gap: 10px;
+            white-space: nowrap;
+        }
+
+        .simulation-clock-time,
+        .simulation-clock-date {
+            font-size: 16px;
+            font-weight: 600;
+            letter-spacing: -0.01em;
+        }
+
+        .simulation-clock-time::after { content: ","; }
+
+        .simulation-clock-date { font-weight: 400; }
+
+        .simulation-clock-detail {
+            align-items: center;
+            display: flex;
+            font-size: 13px;
+            gap: 8px;
+            min-height: 19px;
+            color: rgba(255, 255, 255, 0.82);
+        }
+
+        .simulation-clock-fps { gap: 6px; }
+        .simulation-clock-fps-value { font-weight: 600; }
+        .simulation-clock-fps-good { color: #4ade80; }
+        .simulation-clock-fps-warn { color: #facc15; }
+        .simulation-clock-fps-poor { color: #f87171; }
+
+        .simulation-clock-event-icon { flex: 0 0 auto; height: 16px; width: 16px; }
+        .simulation-clock-event-icon svg { display: block; height: 100%; width: 100%; }
+        .simulation-clock-event-icon svg[hidden] { display: none; }
+
+        .display-mode-toast {
+            position: fixed;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 9998;
+            width: min(90vw, 900px);
+            padding: 18px 40px;
+            text-align: center;
+            font: 500 clamp(24px, 5vw, 48px)/1.15 'Arial', sans-serif;
+            letter-spacing: .06em;
+            color: var(--text-color);
+            background: rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(10px);
+            border-radius: var(--border-radius);
+            box-shadow: var(--shadow);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.2s ease;
+        }
+
+        .display-mode-toast.is-visible { opacity: 1; }
+
+        .diagnostic-legend {
+            bottom: 20px;
+            display: grid;
+            font-size: 11px;
+            gap: 5px;
+            left: 50%;
+            line-height: 1.4;
+            padding: 10px 14px;
+            pointer-events: none;
+            position: fixed;
+            transform: translateX(-50%);
+            width: min(320px, calc(100vw - 32px));
+            z-index: 9000;
+            background: rgba(0, 0, 0, 0.45);
+            backdrop-filter: blur(8px);
+            border-radius: var(--border-radius);
+            box-shadow: var(--shadow);
+            color: var(--text-color);
+            zoom: 0.88;
+        }
+
+        .diagnostic-legend[hidden] { display: none; }
+        .diagnostic-legend-title { font-size: 12px; text-align: center; }
+        .diagnostic-legend-scale { border-radius: 999px; height: 9px; width: 100%; }
+        .diagnostic-legend-reflectivity-scale {
+            background: linear-gradient(90deg, #1a2947, #0dc0f2, #0dd138, #faeb0d, #ff7a0a, #eb0a0a, #eb14dc, #b875ff);
+        }
+        .diagnostic-legend-cape-scale {
+            background: linear-gradient(90deg, #141f57, #00b8eb, #14cc47, #f2e614, #ff6b0a, #e60a0a, #d140e6);
+        }
+        .diagnostic-legend-labels { display: flex; justify-content: space-between; opacity: 0.82; }
+        .diagnostic-legend-reflectivity-title,
+        .diagnostic-legend-reflectivity-scale,
+        .diagnostic-legend-reflectivity-labels,
+        .diagnostic-legend-cape-title,
+        .diagnostic-legend-cape-scale,
+        .diagnostic-legend-cape-labels { display: none; }
+        .diagnostic-legend-reflectivity .diagnostic-legend-reflectivity-title,
+        .diagnostic-legend-reflectivity .diagnostic-legend-reflectivity-scale,
+        .diagnostic-legend-reflectivity .diagnostic-legend-reflectivity-labels,
+        .diagnostic-legend-cape .diagnostic-legend-cape-title,
+        .diagnostic-legend-cape .diagnostic-legend-cape-scale,
+        .diagnostic-legend-cape .diagnostic-legend-cape-labels { display: block; }
+        .diagnostic-legend-reflectivity .diagnostic-legend-reflectivity-labels,
+        .diagnostic-legend-cape .diagnostic-legend-cape-labels { display: flex; }
+
+        .cape-hover-tooltip,
+        .performance-tooltip {
+            position: fixed;
+            pointer-events: none;
+            background: rgba(0, 0, 0, 0.55);
+            backdrop-filter: blur(8px);
+            border-radius: 8px;
+            box-shadow: var(--shadow);
+            color: var(--text-color);
+        }
+
+        .cape-hover-tooltip {
+            display: flex;
+            flex-direction: column;
+            font-size: 12px;
+            gap: 2px;
+            line-height: 1.55;
+            max-width: min(260px, calc(100vw - 24px));
+            padding: 9px 12px;
+            z-index: 10001;
+        }
+
+        .cape-hover-tooltip[hidden] { display: none; }
+        .cape-hover-tooltip small { margin-top: 3px; color: rgba(255, 255, 255, 0.75); }
+
+        .performance-tooltip {
+            font-size: 12px;
+            line-height: 1.5;
+            opacity: 0;
+            padding: 11px 13px;
+            width: 250px;
+            z-index: 10000;
+            transition: opacity 0.2s ease;
+        }
+
+        .performance-tooltip.is-visible { opacity: 1; }
+        .performance-tooltip-impact { font-weight: 700; margin-top: 7px; }
+        .performance-tooltip-impact[data-level="low"] { color: #4ade80; }
+        .performance-tooltip-impact[data-level="medium"] { color: #facc15; }
+        .performance-tooltip-impact[data-level="high"] { color: #f87171; }
+        .performance-score-face[data-level="good"] { color: #4ade80; }
+        .performance-score-face[data-level="poor"] { color: #f87171; }
+
+        .performance-score-face { height: 16px; margin-left: 5px; vertical-align: middle; width: 16px; }
+
+        /* Weather stations: markers, hints and the scroll cue. */
         .weather-station-menu-hint {
             align-items: center;
             display: flex;
@@ -81,6 +528,11 @@
             white-space: nowrap;
             width: 0;
             z-index: 3;
+            background: rgba(0, 0, 0, 0.55);
+            backdrop-filter: blur(8px);
+            border-radius: 8px;
+            box-shadow: var(--shadow);
+            color: var(--text-color);
         }
 
         .weather-station-marker {
@@ -161,160 +613,41 @@
             width: 150px;
         }
 
-        .simulation-clock-primary {
-            align-items: baseline;
-            display: flex;
-            gap: 10px;
-            white-space: nowrap;
-        }
-
-        .simulation-clock-time,
-        .simulation-clock-date {
-            font-size: 16px;
-            font-weight: 600;
-            letter-spacing: -0.01em;
-        }
-
-        .simulation-clock-time::after {
-            content: ",";
-        }
-
-        .simulation-clock-date { font-weight: 400; }
-
-        .simulation-clock-detail {
-            align-items: center;
-            display: flex;
-            font-size: 13px;
-            gap: 8px;
-            min-height: 19px;
-        }
-
-        .simulation-clock-fps { gap: 6px; }
-        .simulation-clock-fps-value { font-weight: 600; }
-
-        .display-mode-toast {
-            left: 50%;
-            opacity: 0;
-            pointer-events: none;
-            position: fixed;
-            text-align: center;
-            top: 50%;
-            transform: translate(-50%, -50%);
-            width: min(90vw, 900px);
-            z-index: 9998;
-        }
-
-        .display-mode-toast.is-visible { opacity: 1; }
-
-        .diagnostic-legend {
-            bottom: 20px;
-            display: grid;
-            font-size: 11px;
-            gap: 5px;
-            left: 50%;
-            line-height: 1.4;
-            padding: 10px 14px;
-            pointer-events: none;
-            position: fixed;
-            transform: translateX(-50%);
-            width: min(320px, calc(100vw - 32px));
-            z-index: 9000;
-        }
-
-        .diagnostic-legend[hidden] { display: none; }
-        .diagnostic-legend-title { font-size: 12px; text-align: center; }
-        .diagnostic-legend-scale { border-radius: 999px; height: 9px; width: 100%; }
-        .diagnostic-legend-reflectivity-scale {
-            background: linear-gradient(90deg, #1a2947, #0dc0f2, #0dd138, #faeb0d, #ff7a0a, #eb0a0a, #eb14dc, #b875ff);
-        }
-        .diagnostic-legend-cape-scale {
-            background: linear-gradient(90deg, #141f57, #00b8eb, #14cc47, #f2e614, #ff6b0a, #e60a0a, #d140e6);
-        }
-        .diagnostic-legend-labels { display: flex; justify-content: space-between; opacity: 0.82; }
-        .diagnostic-legend-reflectivity-title,
-        .diagnostic-legend-reflectivity-scale,
-        .diagnostic-legend-reflectivity-labels,
-        .diagnostic-legend-cape-title,
-        .diagnostic-legend-cape-scale,
-        .diagnostic-legend-cape-labels { display: none; }
-        .diagnostic-legend-reflectivity .diagnostic-legend-reflectivity-title,
-        .diagnostic-legend-reflectivity .diagnostic-legend-reflectivity-scale,
-        .diagnostic-legend-reflectivity .diagnostic-legend-reflectivity-labels,
-        .diagnostic-legend-cape .diagnostic-legend-cape-title,
-        .diagnostic-legend-cape .diagnostic-legend-cape-scale,
-        .diagnostic-legend-cape .diagnostic-legend-cape-labels { display: block; }
-        .diagnostic-legend-reflectivity .diagnostic-legend-reflectivity-labels,
-        .diagnostic-legend-cape .diagnostic-legend-cape-labels { display: flex; }
-
-        .cape-hover-tooltip {
-            display: flex;
-            flex-direction: column;
-            font-size: 12px;
-            gap: 2px;
-            line-height: 1.55;
-            max-width: min(260px, calc(100vw - 24px));
-            padding: 9px 12px;
-            pointer-events: none;
-            position: fixed;
-            z-index: 10001;
-        }
-
-        .cape-hover-tooltip[hidden] { display: none; }
-        .cape-hover-tooltip small { margin-top: 3px; }
-
-        .performance-tooltip {
-            font-size: 12px;
-            line-height: 1.5;
-            opacity: 0;
-            padding: 11px 13px;
-            pointer-events: none;
-            position: fixed;
-            width: 250px;
-            z-index: 10000;
-        }
-
-        .performance-tooltip.is-visible { opacity: 1; }
-        .performance-tooltip-impact { font-weight: 700; margin-top: 7px; }
-
-        .performance-score-face { height: 16px; margin-left: 5px; vertical-align: middle; width: 16px; }
-
-        .simulation-clock-event-icon { flex: 0 0 auto; height: 16px; width: 16px; }
-        .simulation-clock-event-icon svg { display: block; height: 100%; width: 100%; }
-        .simulation-clock-event-icon svg[hidden] { display: none; }
-
-        @media (max-width: 600px) {
-            .simulation-clock { left: 10px; top: 8px; }
-            .simulation-clock-time, .simulation-clock-date { font-size: 14px; }
-            .simulation-clock-detail { font-size: 12px; }
-        }
-
-        /* Loading screen: fills the viewport; colors and glass in aero-ui.css. */
+        /* ============================================================
+           Loading screen: full-viewport dim stage, one translucent panel,
+           blue progress bar — same family as the menu panels.
+           ============================================================ */
         .loading-screen {
             align-items: center;
             box-sizing: border-box;
             display: flex;
-            gap: 16px;
             inset: 0;
             justify-content: center;
-            opacity: 0;
-            overflow: hidden;
             padding: 24px;
             pointer-events: none;
             position: fixed;
             z-index: 10000;
+            background: rgba(4, 16, 29, 0.78);
+            backdrop-filter: blur(6px);
+            opacity: 0;
+            transition: opacity 0.2s ease;
         }
 
         body.is-loading .loading-screen { opacity: 1; pointer-events: auto; }
 
         .ls-window {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: var(--border-radius);
+            box-shadow: var(--shadow);
+            overflow: hidden;
             width: min(520px, 94vw);
         }
 
         .ls-body {
+            align-items: center;
             display: flex;
             flex-direction: column;
             gap: 12px;
-            align-items: center;
             padding: 26px clamp(20px, 5vw, 36px) 24px;
         }
 
@@ -328,6 +661,21 @@
 
         .loading-bolt { height: auto; width: clamp(38px, 6vw, 52px); }
 
+        .loading-title {
+            color: #ffffff;
+            font-size: 26px;
+            font-weight: 300;
+            letter-spacing: 0.06em;
+        }
+
+        .loading-title span { color: var(--accent-color); font-weight: 600; }
+
+        .loading-tagline {
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 11.5px;
+            letter-spacing: 0.02em;
+        }
+
         .loading-progress {
             align-items: baseline;
             display: flex;
@@ -336,7 +684,12 @@
             width: 100%;
         }
 
+        .loading-percentage { font-size: 22px; font-weight: 600; color: #ffffff; }
+        .loading-complete { color: rgba(255, 255, 255, 0.6); }
+
         .loading-bar-track {
+            background: rgba(255, 255, 255, 0.15);
+            border-radius: 999px;
             height: 14px;
             overflow: hidden;
             position: relative;
@@ -344,294 +697,55 @@
         }
 
         .loading-bar-fill {
+            background: #007bff;
+            border-radius: 999px;
             height: 100%;
+            transition: width 0.2s ease;
             width: 0%;
         }
 
-        .loading-task {
-            min-height: 18px;
-            text-align: center;
-        }
+        .loading-task { min-height: 18px; text-align: center; color: rgba(255, 255, 255, 0.7); }
 
-        .main-nav {
-            align-items: center;
-            display: flex;
-            justify-content: space-between;
-            left: 0;
-            padding: 0 2rem;
-            position: fixed;
-            right: 0;
-            top: 0;
-            z-index: 0;
-        }
+        .loading-screen.has-error .loading-bar-fill { background: #ff5a5a; }
+        .loading-screen.has-error .loading-percentage,
+        .loading-screen.has-error .loading-task { color: #ff8a8a; }
 
-        body:not(.simulation-started) .main-nav { display: none; }
+        .main-nav { zoom: 0.88; }
 
-        .nav-title h1 { font-size: 2.0rem; font-weight: 600; letter-spacing: 0.5px; margin: 0; }
-
-        .simulation-started .nav-title {
-            opacity: 0;
-            pointer-events: none;
-            visibility: hidden;
-        }
-
-        .nav-icons { align-items: center; display: flex; gap: 1.5rem; padding-top: 1rem; }
-        .nav-icons img { height: 50px; width: auto; opacity: 0.9; }
-        .nav-icons a:hover img { opacity: 1; transform: scale(1.08); }
-
-        .resolution-warning {
-            margin-top: 4rem;
-            max-width: 1200px;
-            padding: 1rem 2rem;
-        }
-
-        .resolution-warning p {
-            margin: 0;
-            font-size: 1.1rem;
-            line-height: 1.5;
-        }
-
-        #IntroScreen {
-            align-items: center;
-            display: grid;
-            inset: 0;
-            justify-items: center;
-            overflow: auto;
-            padding: 24px;
-            position: fixed;
-            z-index: 20;
-        }
-
-        #IntroScreen > :not(.main-menu-content) { display: none !important; }
-
-        .main-menu-content {
-            display: grid;
-            gap: 22px;
-            justify-items: center;
-            max-width: min(880px, 100%);
-            width: 100%;
-        }
-
-        .main-menu-choice,
-        .main-menu-setup {
-            grid-area: 1 / 1;
-            width: 100%;
-        }
-
-        .main-menu-choice { width: min(480px, 100%); }
-        .main-menu-setup { width: min(720px, 100%); }
-
-        .main-menu-content.is-configuring .main-menu-choice {
-            opacity: 0;
-            pointer-events: none;
-            visibility: hidden;
-        }
-
-        .main-menu-setup { opacity: 0; pointer-events: none; visibility: hidden; }
-
-        .main-menu-content.is-configuring .main-menu-setup {
-            opacity: 1;
-            pointer-events: auto;
-            transform: translateY(0);
-            visibility: visible;
-        }
-
-        .main-menu-intro {
-            align-items: center;
-            display: grid;
-            gap: 6px;
-            justify-items: center;
-            text-align: center;
-        }
-
-        .interface-kicker {
-            align-items: center;
-            display: inline-flex;
-            gap: 9px;
-        }
-
-        .interface-title { margin: 2px 0 0; }
-
-        .main-menu-prompt, .main-menu-credit { margin: 0; text-align: center; }
-
-        .main-menu-actions {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            width: min(360px, 100%);
-        }
-
-        .main-menu-file-input { display: none; }
-
-        .main-menu-action-wrap { display: block; position: relative; width: 100%; }
-        .main-menu-action-wrap[hidden] { display: none; }
-
-        .main-menu-action {
-            align-items: center;
-            cursor: pointer;
-            display: flex;
-            gap: 16px;
-            padding: 11px 18px;
-            width: 100%;
-        }
-
-        .main-menu-action svg {
-            flex: 0 0 42px;
-            height: 42px;
-            stroke-linecap: round;
-            stroke-linejoin: round;
-            stroke-width: 1.6;
-            width: 42px;
-            fill: none;
-        }
-
-        .action-label { display: grid; gap: 2px; text-align: left; }
-        .action-label small { text-transform: none; }
-
-        .main-menu-tooltip {
-            bottom: calc(100% + 10px);
-            left: 50%;
-            opacity: 0;
-            padding: 7px 11px;
-            pointer-events: none;
-            position: absolute;
-            transform: translateX(-50%);
-            visibility: hidden;
-            white-space: nowrap;
-            z-index: 2;
-        }
-
-        .main-menu-action-wrap:hover .main-menu-tooltip,
-        .main-menu-action-wrap:focus-within .main-menu-tooltip { opacity: 1; visibility: visible; }
-
-        .main-menu-setup h2 { margin: 0 0 7px; text-align: center; }
-        .main-menu-setup > p { margin: 0 0 16px; text-align: center; }
-
-        .main-menu-setup .resolution-warning {
-            margin: 0;
-            max-width: none;
-            padding: 10px 14px;
-        }
-
-        .main-menu-setup table { margin: 0; }
-        .main-menu-setup table td { padding: 8px 10px; }
-        .main-menu-setup #simWorldProperties { font-size: 12px; }
-
-        .main-menu-setup input[type="range"] {
-            -webkit-appearance: none;
-            appearance: none;
-            background: transparent;
-            cursor: pointer;
-            height: 17px;
-            margin: 7px 0 2px;
-            width: 100%;
-        }
-
-        .main-menu-setup output { font-size: 12px; }
-
-        .main-menu-setup .main-menu-submit {
-            align-items: center;
-            cursor: pointer;
-            display: flex;
-            gap: 12px;
-            height: 46px;
-            justify-content: center;
-            justify-self: center;
-            min-width: 210px;
-            padding: 0 26px;
-        }
-
-        .main-menu-setup .main-menu-submit svg {
-            fill: none;
-            height: 22px;
-            stroke-linecap: round;
-            stroke-linejoin: round;
-            stroke-width: 1.7;
-            width: 22px;
-        }
-
-        .performance-estimate { display: grid; gap: 4px; padding: 12px 15px; text-align: center; }
-
-        @media (max-width: 600px) {
-            .main-menu-setup table,
-            .main-menu-setup tbody,
-            .main-menu-setup tr,
-            .main-menu-setup td { display: block; width: auto !important; }
-            .main-menu-setup table td { padding: 5px 2px; }
-            .main-menu-setup table tr { padding: 8px 0; }
-        }
-
-        table { border-collapse: collapse; margin: 20px 0; width: 100%; }
-        table td { padding: 10px; }
-
-        input[type="range"] { margin: 10px 0; max-width: 800px; width: 100%; }
-
-        #help { margin: 20px 0; padding: 20px; }
-        .tips, .controls, .example-files { margin: 20px 0; padding: 15px; }
-        .support { margin: 20px 0; padding: 15px; text-align: center; }
-
-        /* touch-action:none: the browser otherwise arbitrates pan/zoom gestures on
-           the main thread, behind the simulation's 10-iteration frame — every
-           touch move janks. Gestures are handled by the canvas handlers. */
-        #mainCanvas { display: none; width: 100vw; top: 0; left: 0; position: fixed; height: 100vh; z-index: 0; touch-action: none; }
-        #graphCanvas { display: none; position: fixed; z-index: 1; touch-action: none; }
-
-        .autopilotNumberInput { background-color: #ffffff; border: 2px solid #2f7cc4; border-radius: 4px; color: #16283a; padding: 2px 6px; }
-        .airbus-switch { display: none; }
-        .airbus-label {
-            position: relative; width: 50px; height: 50px;
-            background: #222; border: 2px solid #555; border-radius: 10px;
-            color: #fff; font-size: 13px; font-weight: bold; letter-spacing: 1px;
-            display: flex; justify-content: center; align-items: center; cursor: pointer;
-            align-items: flex-end;
-        }
-        .airbus-label::before {
-            content: ""; position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
-            width: 60%; height: 10px; background: #020; border: 1px solid #030; border-radius: 2px;
-        }
-        .airbus-switch:checked + .airbus-label::before { background: #0f0; }
-
-        :root { --size: 50px; }
-        .gauge { position: absolute; left: 300px; height: calc(var(--size) / 2); }
-        svg { display: block; overflow: visible; }
-        .bg-arc { stroke: #c3d2de; stroke-width: 24; fill: none; stroke-linecap: round; }
-        .fill-arc { stroke: #17a34a; stroke-width: 24; fill: none; stroke-linecap: round; }
-        .value { font-size: 56px; font-weight: 700; fill: #e8f4fb; text-anchor: middle; }
-
-        /* Wind Push rows: hidden unless the Wind Push tool is active. */
-        .dg.ac .dg.main li.wind-push-strength-collapsed {
-            display: none !important;
-            border: 0 !important;
-            height: 0 !important;
-            line-height: 0 !important;
-            padding: 0 !important;
-            overflow: hidden !important;
-        }
-        .dg.ac .dg.main li.wind-push-extras-row { overflow: hidden; }
-        .dg.ac .dg.main li.wind-push-strength-row { overflow: hidden; }
-        .dg.ac .dg.main .cr.boolean .c input[type="checkbox"]:focus-visible {
-            outline: 2px solid #7cc4ff;
-            outline-offset: 3px;
-        }
-
-        body {
-            background: url('resources/img/background.png') bottom left no-repeat;
-            background-attachment: fixed;
-            background-size: cover;
-            background-color: #051222;
-            color: var(--text-color);
-            font-family: 'Segoe UI', Tahoma, Verdana, sans-serif;
-            line-height: 1.6;
-            margin: 0;
-            overflow-x: hidden;
+        button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+            outline: 2px solid #4a90e2 !important;
+            outline-offset: 2px !important;
         }
 
         body.is-loading > :not(#loadingScreen):not(#mainCanvas) {
             opacity: 0 !important;
             pointer-events: none !important;
         }
+
+        @media (max-width: 700px) {
+            .sounding-picker > div,
+            .sounding-picker img { float: none; margin-right: 0; }
+            .sounding-picker img { height: auto; width: 100%; }
+            .main-nav { padding: 0 1rem; }
+            .nav-icons { gap: 0.75rem; }
+            .nav-icons img { height: 38px; }
+        }
+
+        @media (max-width: 600px) {
+            .simulation-clock { left: 10px; top: 8px; }
+            .simulation-clock-time, .simulation-clock-date { font-size: 14px; }
+            .simulation-clock-detail { font-size: 12px; }
+        }
+
+        @media (max-width: 600px) {
+            #startBtn table,
+            #startBtn tbody,
+            #startBtn tr,
+            #startBtn td { display: block; width: auto !important; }
+            #startBtn table td { padding: 5px 2px; }
+            #startBtn table tr { padding: 8px 0; }
+        }
     </style>
-    <link rel="stylesheet" href="aero-ui.css?v=2026-12-12.24" />
 </head>
 
 <body id="body" onload="updateSetupSliders();">
@@ -656,88 +770,16 @@
     </nav>
 
     <div id="IntroScreen">
-        <div class="main-menu-content" id="mainMenuContent">
-            <section class="main-menu-choice aero-window" id="mainMenuChoice">
-            <div class="aero-caption" aria-hidden="true">
-                <span class="aero-caption-icon"><svg viewBox="0 0 24 24" fill="none"><path fill="#ffd76a" stroke="#7a5b00" stroke-width="1.2" stroke-linejoin="round" d="M13 2 L5 13 h4 L8 24 L19.5 10 h-4.5 L17 2 Z"/></svg></span>
-                <span class="aero-caption-text">Welcome — 2D Weather Sandbox</span>
-                <span class="aero-caption-buttons">
-                    <span class="aero-caption-btn"><svg viewBox="0 0 12 12" fill="none"><path d="M2 9h8" stroke-width="1.4" stroke-linecap="round"/></svg></span>
-                    <span class="aero-caption-btn"><svg viewBox="0 0 12 12" fill="none"><rect x="2.5" y="2.5" width="7" height="7" rx="0.8" stroke-width="1.3"/></svg></span>
-                    <span class="aero-caption-btn is-close"><svg viewBox="0 0 12 12" fill="none"><path d="M3 3l6 6M9 3l-6 6" stroke-width="1.4" stroke-linecap="round"/></svg></span>
-                </span>
-            </div>
-            <div class="aero-body">
-            <div class="main-menu-intro">
-                <div class="interface-kicker"><span class="interface-status-dot"></span> SYSTEM READY — ATMOSPHERE ONLINE</div>
-                <h1 class="interface-title">WEATHER<span> SANDBOX</span></h1>
-                <p class="interface-subtitle">2D ATMOSPHERIC SIMULATION PLATFORM</p>
-                <p class="main-menu-prompt">Select a mission to begin</p>
-                <p class="main-menu-credit">Explore a real-time 2D weather sandbox: build an atmospheric sounding and watch clouds, storms, wind, precipitation and lightning evolve.</p>
-                <p class="main-menu-credit">Thanks to <a href="https://niels747.github.io/2D-Weather-Sandbox/" target="_blank" rel="noopener noreferrer">Niels Daemen</a> for the original simulation.</p>
-            </div>
-            <div class="main-menu-actions">
-                <div class="main-menu-action-wrap">
-                    <button class="main-menu-action" type="button" aria-label="Create a new simulation"
-                        onclick="showNewSimulationSetup()">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                            <path d="M12 5v14M5 12h14" />
-                        </svg>
-                        <span class="action-label">New Simulation<small>Start from a fresh atmospheric sounding</small></span>
-                    </button>
-                    <span class="main-menu-tooltip" role="tooltip">Create new simulation</span>
-                </div>
-                <div class="main-menu-action-wrap">
-                    <button class="main-menu-action" type="button" aria-label="Load an existing simulation"
-                        onclick="document.getElementById('fileInput').click()">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                            <path d="M12 13V3m0 0 4 4m-4-4L8 7" />
-                            <path d="M5 13v5a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-5" />
-                        </svg>
-                        <span class="action-label">Load Simulation<small>Resume from a .weathersandbox save file</small></span>
-                    </button>
-                    <span class="main-menu-tooltip" role="tooltip">Load existing save</span>
-                </div>
-                <div class="main-menu-action-wrap" id="installAppWrap" hidden aria-hidden="true">
-                    <button class="main-menu-action" type="button" id="installAppButton" aria-label="Install the app">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                            <path d="M12 3v11m0 0 4.2-4.2M12 14l-4.2-4.2" />
-                            <path d="M4.5 15.5V18A2.5 2.5 0 0 0 7 20.5h10a2.5 2.5 0 0 0 2.5-2.5v-2.5" />
-                        </svg>
-                        <span class="action-label">Install App<small>Use it offline like a desktop program</small></span>
-                    </button>
-                    <span class="main-menu-tooltip" role="tooltip">Install app</span>
-                </div>
-            </div>
-            <input class="main-menu-file-input" type="file" id="fileInput" name="fileInput"
-                accept=".weathersandbox" onchange="loadData()" />
-            </div>
-            </section>
-            <section class="main-menu-setup aero-window" id="mainMenuSetup" aria-hidden="true">
-                <div class="aero-caption" aria-hidden="true">
-                    <span class="aero-caption-icon"><svg viewBox="0 0 24 24" fill="none"><path fill="#ffd76a" stroke="#7a5b00" stroke-width="1.2" stroke-linejoin="round" d="M13 2 L5 13 h4 L8 24 L19.5 10 h-4.5 L17 2 Z"/></svg></span>
-                    <span class="aero-caption-text">New Simulation — Settings</span>
-                    <span class="aero-caption-buttons">
-                        <span class="aero-caption-btn"><svg viewBox="0 0 12 12" fill="none"><path d="M2 9h8" stroke-width="1.4" stroke-linecap="round"/></svg></span>
-                        <span class="aero-caption-btn"><svg viewBox="0 0 12 12" fill="none"><rect x="2.5" y="2.5" width="7" height="7" rx="0.8" stroke-width="1.3"/></svg></span>
-                        <span class="aero-caption-btn is-close"><svg viewBox="0 0 12 12" fill="none"><path d="M3 3l6 6M9 3l-6 6" stroke-width="1.4" stroke-linecap="round"/></svg></span>
-                    </span>
-                </div>
-                <div class="aero-body">
-                <h2>Simulation resolution</h2>
-                <p>Choose the simulation detail level before starting.</p>
-                <div class="performance-estimate" id="performanceEstimate" data-level="good" aria-live="polite">
-                    <span class="performance-estimate-label" data-performance-estimate-label>Checking estimated performance…</span>
-                    <span class="performance-estimate-details" data-performance-estimate-details></span>
-                    <span class="performance-estimate-details" data-performance-estimate-memory></span>
-                    <span class="performance-estimate-note">Rough estimate from resolution and browser-reported device specs; actual performance depends on your GPU and browser.</span>
-                </div>
-                </div>
-            </section>
-        </div>
 
-        <div style="width: 100%; height: 500px;">
-            <div style="float: left; margin-right: 100px;">
+        <p style="margin-top: 50px;"></p>
+
+        <p class="intro-lede">Explore a real-time 2D weather sandbox: build an atmospheric sounding and watch clouds,
+            storms, wind, precipitation and lightning evolve. Thanks to <a
+                href="https://niels747.github.io/2D-Weather-Sandbox/" target="_blank" rel="noopener noreferrer">Niels
+                Daemen</a> for the original simulation.</p>
+
+        <div class="sounding-picker">
+            <div>
                 <div>
                     Preset:<select id="presetSelect" style="margin: 10px;"></select>
                 </div>
@@ -755,7 +797,7 @@
                     <p>Select a real world sounding to use as forcing in the simulation</p>
                 </div>
             </div>
-            <img style="float: left; height: 500px;" id="soundingPreview"
+            <img id="soundingPreview"
                 alt="Sounding not available, Please select a different time.">
         </div>
 
@@ -802,13 +844,15 @@
                             12000 m are not optimized and may be buggy!</i></td>
                 </tr>
             </table>
-            <button class="main-menu-submit" type="button" aria-label="Start simulation"
-                title="Start simulation" onclick="loadData ()">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                    <path d="m8 5 12 7-12 7V5Z" />
-                </svg>
-                <span>INITIALIZE</span>
-            </button>
+
+            <div class="performance-estimate" id="performanceEstimate" data-level="good" aria-live="polite">
+                <span class="performance-estimate-label" data-performance-estimate-label>Checking estimated performance…</span>
+                <span class="performance-estimate-details" data-performance-estimate-details></span>
+                <span class="performance-estimate-details" data-performance-estimate-memory></span>
+                <span class="performance-estimate-note">Rough estimate from resolution and browser-reported device specs; actual performance depends on your GPU and browser.</span>
+            </div>
+
+            <input type="button" class="main-menu-submit" value="Create New Simulation" onclick="loadData ()" />
             <i>Move the mouse until you see a terrain you like, then just click to start.</i>
             <i>Use <b>Lightning Rod</b> or <b>Super Lightning Rod</b> to place a mast on the ground;
                 Shift-click or right-click to remove it. <b>Vapor Generator</b> places a vent that emits water vapour from its
@@ -820,6 +864,15 @@
                 (ordinary, intra-cloud, positive, cloud-to-cloud, positive cloud-to-ground, superbolt or hyperbolt).
                 <b>Precipitation</b> paints rain or snow straight into the air; hold Ctrl to paint it back out.</i>
         </form>
+
+        <p class="load-save-row">
+            <label for="fileInput">Load Save File:</label>
+            <input type="file" id="fileInput" name="fileInput" accept=".weathersandbox" onchange="loadData()" />
+        </p>
+
+        <p class="install-row" id="installAppWrap" hidden aria-hidden="true">
+            <input type="button" id="installAppButton" value="Install App (works offline)" />
+        </p>
 
         <div class="example-files">
             <h3>Example Save Files</h3>
@@ -878,134 +931,38 @@
             </ul>
             <h3>Keys</h3>
             <table style="width: 100%">
-                <tr>
-                    <td>1 - 9</td>
-                    <td>Display Modes</td>
-                </tr>
-                <tr>
-                    <td>K</td>
-                    <td>Air Quality Display</td>
-                </tr>
-                <tr>
-                    <td>C</td>
-                    <td>Relative Humidity & Cloud Density Display</td>
-                </tr>
-                <tr>
-                    <td>QWERTYUIOP [ ] \</td>
-                    <td>Tools</td>
-                </tr>
-                <tr>
-                    <td>Left Ctrl</td>
-                    <td>Invert Tool Action</td>
-                </tr>
-                <tr>
-                    <td>Esc</td>
-                    <td>No Tool, Flashlight</td>
-                </tr>
-                <tr>
-                    <td>Arrows ◄ ▲ ▼ ►</td>
-                    <td>Move View</td>
-                </tr>
-                <tr>
-                    <td>+ -</td>
-                    <td>Zoom In / Out</td>
-                </tr>
-                <tr>
-                    <td>Right Ctrl</td>
-                    <td>Hold For Slower Pan speed</td>
-                </tr>
-                <tr>
-                    <td>Space Bar</td>
-                    <td>Pause / Resume</td>
-                </tr>
-                <tr>
-                    <td>Tab</td>
-                    <td>Show / Hide Velocity Vectors</td>
-                </tr>
-                <tr>
-                    <td>A</td>
-                    <td>Toggle Flight Simulator Mode. Vertical Mouse position controls elevator, Throttle: ▲ ▼ </td>
-                </tr>
-                <tr>
-                    <td>F</td>
-                    <td>Toggle camera following plane</td>
-                </tr>
-                <tr>
-                    <td>Shift</td>
-                    <td>Toggle Gear</td>
-                </tr>
-                <tr>
-                    <td>Z</td>
-                    <td>Drop water from airplane to extinguish fires</td>
-                </tr>
-                <tr>
-                    <td>CapsLk</td>
-                    <td>Autopilot</td>
-                </tr>
-                <tr>
-                    <td>.</td>
-                    <td>Brakes</td>
-                </tr>
-                <tr>
-                    <td>/</td>
-                    <td>Toggle Engine</td>
-                </tr>
-                <tr>
-                    <td>D</td>
-                    <td>Show / Hide Droplets</td>
-                </tr>
-                <tr>
-                    <td>X</td>
-                    <td>Toggle follow droplet</td>
-                </tr>
-                <tr>
-                    <td>G</td>
-                    <td>Show / Hide Sounding Graph</td>
-                </tr>
-                <tr>
-                    <td>N</td>
-                    <td>Show / Hide Weather Stations</td>
-                </tr>
-                <tr>
-                    <td>M</td>
-                    <td>Add / Remove Weather Stations</td>
-                </tr>
-                <tr>
-                    <td>H</td>
-                    <td>Show / Hide GUI</td>
-                </tr>
-                <tr>
-                    <td>V</td>
-                    <td>Reset View</td>
-                </tr>
-                <tr>
-                    <td>B</td>
-                    <td>Hold To Change Brush Size Or Whole Width Brush Width By Scrolling</td>
-                </tr>
-                <tr>
-                    <td>B x 2</td>
-                    <td>Toggle Whole Width Brush</td>
-                </tr>
-                <tr>
-                    <td>L</td>
-                    <td>Reload From Save File</td>
-                </tr>
-                <tr>
-                    <td>Home</td>
-                    <td>1 Iteration/sec</td>
-                </tr>
-                <tr>
-                    <td>End</td>
-                    <td>Auto Iterations/sec</td>
-                </tr>
-                <tr>
-                    <td>PgUp</td>
-                    <td>Increase Iterations/sec</td>
-                </tr>
-                <tr>
-                    <td>PgDn</td>
-                    <td>Decrease Iterations/sec</td>
-                </tr>
+                <tr><td>1 - 9</td><td>Display Modes</td></tr>
+                <tr><td>K</td><td>Air Quality Display</td></tr>
+                <tr><td>C</td><td>Relative Humidity &amp; Cloud Density Display</td></tr>
+                <tr><td>QWERTYUIOP [ ] \</td><td>Tools</td></tr>
+                <tr><td>Left Ctrl</td><td>Invert Tool Action</td></tr>
+                <tr><td>Esc</td><td>No Tool, Flashlight</td></tr>
+                <tr><td>Arrows ◄ ▲ ▼ ►</td><td>Move View</td></tr>
+                <tr><td>+ -</td><td>Zoom In / Out</td></tr>
+                <tr><td>Right Ctrl</td><td>Hold For Slower Pan speed</td></tr>
+                <tr><td>Space Bar</td><td>Pause / Resume</td></tr>
+                <tr><td>Tab</td><td>Show / Hide Velocity Vectors</td></tr>
+                <tr><td>A</td><td>Toggle Flight Simulator Mode. Vertical Mouse position controls elevator, Throttle: ▲ ▼ </td></tr>
+                <tr><td>F</td><td>Toggle camera following plane</td></tr>
+                <tr><td>Shift</td><td>Toggle Gear</td></tr>
+                <tr><td>Z</td><td>Drop water from airplane to extinguish fires</td></tr>
+                <tr><td>CapsLk</td><td>Autopilot</td></tr>
+                <tr><td>.</td><td>Brakes</td></tr>
+                <tr><td>/</td><td>Toggle Engine</td></tr>
+                <tr><td>D</td><td>Show / Hide Droplets</td></tr>
+                <tr><td>X</td><td>Toggle follow droplet</td></tr>
+                <tr><td>G</td><td>Show / Hide Sounding Graph</td></tr>
+                <tr><td>N</td><td>Show / Hide Weather Stations</td></tr>
+                <tr><td>M</td><td>Add / Remove Weather Stations</td></tr>
+                <tr><td>H</td><td>Show / Hide GUI</td></tr>
+                <tr><td>V</td><td>Reset View</td></tr>
+                <tr><td>B</td><td>Hold To Change Brush Size Or Whole Width Brush Width By Scrolling</td></tr>
+                <tr><td>B x 2</td><td>Toggle Whole Width Brush</td></tr>
+                <tr><td>L</td><td>Reload From Save File</td></tr>
+                <tr><td>Home</td><td>1 Iteration/sec</td></tr>
+                <tr><td>End</td><td>Auto Iterations/sec</td></tr>
+                <tr><td>PgUp</td><td>Increase Iterations/sec</td></tr>
+                <tr><td>PgDn</td><td>Decrease Iterations/sec</td></tr>
             </table>
         </div>
 
@@ -1023,7 +980,6 @@
         </div>
     </div>
 
-    </div>
 
     <canvas id="graphCanvas"></canvas>
     <canvas id="dropletInfoCanvas" width="90" height="50"

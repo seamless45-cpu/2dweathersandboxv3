@@ -5,36 +5,11 @@ project, (b) CC0-licensed work downloaded from
 [OpenGameArt](https://opengameart.org) and mirrored on GitHub by the
 [zuujis-cc0](https://github.com/zuujis-cc0) mirror (each entry below lists the
 mirroring repository so the exact bytes can be re-fetched and SHA-256-verified),
-or (c) original synthesized works generated in-repo (see "UI cues" below).
-CC0 = no rights reserved; attribution is appreciated but not required. It is
-included here in the spirit of the licenses and as a record of provenance.
-
-## UI cues (synthesized in-repo — the Windows-7-flavored set)
-
-The eight UI cues in `ui/` are **original works synthesized in this repository** by
-`tools/synthesize-ui-sounds.js` (plain Node, floating-point math, RIFF/PCM16 mono
-44.1 kHz). They are written in the *spirit of* the Windows 7 default sound scheme
-(soft mallet/bell timbres, gentle attacks, warm major intervals — a logon chord,
-a two-note notification chime, a low two-tone critical-stop, short clicks and
-down/up glides for minimize/restore) as **original compositions, not
-reproductions**. No Microsoft recordings or Windows system files are read, linked,
-transcribed byte-by-byte, or included anywhere; the generator derives every
-sample from mathematical oscillators plus a deterministic xorshift noise source.
-
-| File | Cue | Synthesis |
-| --- | --- | --- |
-| `ui/startup.wav` | Logon chord (INITIALIZE / session start) | F2–C3 swelling sine pad + staggered F3–C4–F4–A4–E5 bell stack (5/3.76/2.74/2.01 partials), one-pole lowpass 16 kHz |
-| `ui/notify.wav` | Notification chime (command-link confirm) | E5 → A5 bell pair, exponential decay |
-| `ui/navigation.wav` | Navigation blip (command links, folder accordions, generic buttons) | 1.5→2.4 kHz sweep, 60 ms decay, soft noise attack click |
-| `ui/toggle.wav` | Switch click (checkboxes, selects, panel hide/show) | Noise burst + 1.18 kHz resonant tail, 22 ms decay |
-| `ui/slider.wav` | Slider tick | 2.62 kHz sine blip, 16 ms decay (app throttles to 120 ms) |
-| `ui/critical-stop.wav` | Critical-stop (denied/disabled control) | A2 + Bb2 bell pair, semitone apart, firm but soft |
-| `ui/minimize.wav` | Minimize whoosh (control panel hidden) | 640→195 Hz exponential sine glide, swell envelope, lowpass 3.2 kHz |
-| `ui/restore.wav` | Restore whoosh (control panel shown) | 195→640 Hz exponential sine glide (mirror of minimize) |
-
-All eight are normalized to a 0.80 peak and ship PCM16 so they precache in the
-app shell like any other asset. They play through plain `<audio>` elements, never
-live oscillators. Regenerate with `node tools/synthesize-ui-sounds.js`.
+or (c) — in the past — original synthesized UI cues, which were removed in the
+2026-12-12 niels747-interface round: the interface now ships no UI sounds at all,
+like its upstream source. CC0 = no rights reserved; attribution is appreciated but
+not required. It is included here in the spirit of the licenses and as a record of
+provenance.
 
 ## New assets added for the real-sounds pass (previously synthesized in code/tools)
 

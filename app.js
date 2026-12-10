@@ -206,26 +206,6 @@ if (document.readyState === 'loading')
 else
   applyLowGraphicsMemoryDefault();
 
-function showNewSimulationSetup()
-{
-  const menu = document.getElementById('mainMenuContent');
-  const setup = document.getElementById('mainMenuSetup');
-  const form = document.getElementById('startBtn');
-  if (!menu || !setup || !form)
-    return;
-
-  // performanceEstimate may now live inside an inner wrapper (aero-body) of the
-  // setup window; insert against its actual parent rather than the section.
-  const estimate = document.getElementById('performanceEstimate');
-  if (estimate && estimate.parentNode)
-    estimate.parentNode.insertBefore(form, estimate);
-  else
-    setup.appendChild(form);
-  menu.classList.add('is-configuring');
-  setup.setAttribute('aria-hidden', 'false');
-  updateSetupSliders();
-}
-
 var FPS = 60.0;
 
 // Measure the browser's animation-frame cadence before the simulation starts.
@@ -3129,17 +3109,8 @@ class LoadingBar
     this.#screen.setAttribute('aria-valuemin', '0');
     this.#screen.setAttribute('aria-valuemax', '100');
     this.#screen.innerHTML = `
-      <div class="aero-window ls-window" role="presentation">
-        <div class="aero-caption" aria-hidden="true">
-          <span class="aero-caption-icon"><svg viewBox="0 0 24 24" fill="none"><path fill="#ffd76a" stroke="#7a5b00" stroke-width="1.2" stroke-linejoin="round" d="M13 2 L5 13 h4 L8 24 L19.5 10 h-4.5 L17 2 Z"/></svg></span>
-          <span class="aero-caption-text">2D Weather Sandbox — starting up</span>
-          <span class="aero-caption-buttons">
-            <span class="aero-caption-btn"><svg viewBox="0 0 12 12" fill="none"><path d="M2 9h8" stroke-width="1.4" stroke-linecap="round"/></svg></span>
-            <span class="aero-caption-btn"><svg viewBox="0 0 12 12" fill="none"><rect x="2.5" y="2.5" width="7" height="7" rx="0.8" stroke-width="1.3"/></svg></span>
-            <span class="aero-caption-btn is-close"><svg viewBox="0 0 12 12" fill="none"><path d="M3 3l6 6M9 3l-6 6" stroke-width="1.4" stroke-linecap="round"/></svg></span>
-          </span>
-        </div>
-        <div class="aero-body ls-body">
+      <div class="ls-window" role="presentation">
+        <div class="ls-body">
           <div class="loading-brand">
             <svg class="loading-bolt" viewBox="0 0 24 24" aria-hidden="true">
               <path fill="#ffd76a" stroke="#7a5b00" stroke-width="0.8" stroke-linejoin="round" d="M13 2 L5 13 h4 L8 24 L19.5 10 h-4.5 L17 2 Z"></path>
@@ -7406,7 +7377,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // EVENT LISTENERS
 
   window.addEventListener('wheel', function(event) {
-    // A wheel over UI chrome — the controls panel, the aero menu, chips,
+    // A wheel over UI chrome — the controls panel, the intro page,
     // inputs, a station marker — belongs to the UI: the panel scrolls natively
     // and the camera never moves. Only a wheel over the world itself zooms.
     // Before this guard, scrolling the simulation controls also zoomed the
@@ -8689,8 +8660,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-12.24'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-12.24')
+    loadSourceFile('shaders/common.glsl?v=2026-12-12.25'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-12.25')
   ]);
 
   const [
@@ -8773,7 +8744,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-12.24').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-12.25').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9854,7 +9825,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-12.24');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-12.25');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12729,7 +12700,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-12.24');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-12.25');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

@@ -395,3 +395,66 @@ it is a reasonable move but was not done without the owner's go-ahead.
 The 2026-12-08 note below cites TORNADO_SCAN_INTERVAL = 360 and a 900-iteration
 cooldown; both were widened 2026-12-11 (480 and 3000) — the values in the code
 and `tests/check-tornado.js` are authoritative.
+
+## Update 2026-12-12 (later round) — niels747 interface restored, vortex condensation cut harder, lightning direct-strike fires
+
+**The interface is the niels747 upstream original again**, replacing both the
+Windows-7/Aero layer and the December flat layer: a fixed translucent dark nav
+(`rgba(0, 0, 0, 0.13)` + `backdrop-filter: blur(10px)` + `0 2px 10px` shadow,
+always visible), one scrolling page (Arial; `rgba(255, 255, 255, 0.1)` panels,
+12 px radii, `0 4px 6px` shadows, `fadeIn 1s`, 0.3 s transitions, `#007bff`
+primary button), upstream's `Load Save File` row and the in-flow `#IntroScreen`.
+The fork's extras are folded into the same visual family rather than dropped:
+the performance-estimate panel, the Install App button (hidden until offered),
+the extended tool notes, the legend scales (reflectivity/CAPE — functional data
+graphics, kept), the weather-station overlays, and a dark translucent chip
+family (`rgba(0, 0, 0, 0.45)` + blur) for in-sim text that must stay readable
+against bright cloud tops. The control panel is **stock dat.gui** (no re-skin)
+above every in-sim overlay (`.dg.ac { z-index: 10010 }` kept); H toggles it as
+upstream ships it — the flat reopen chip, the folder accordion and the
+hide/show interception are gone. **UI sounds are gone entirely**
+(`resources/sounds/ui/*.wav` deleted, `tools/synthesize-ui-sounds.js` deleted,
+precache entries removed, ATTRIBUTION trimmed) — matching upstream; engine,
+ambience and thunder are untouched. The pre-simulation page therefore composites
+more than the flat build did (backdrop blur over the fixed background, real
+shadows, hover transforms). That is an intentional, user-briefed trade; no
+frame-rate claim is made without a device run, and `?gpuProfile=1` remains the
+arbiter. The in-sim hot paths the flat round flagged are unchanged (no
+backdrop-filter added to any pass-driven layer beyond small chips).
+
+**Tornado vortex condensation cut harder.** User-reported as still condensing
+too much vapor after the 0.010 / 30%-capacity-ramp cut. Now
+`condenseRate = 0.004` and `dryness = clamp((TOTAL − 0.90·satCapacity) /
+(0.60·satCapacity), 0, 1)` — zero weight below 90% of local saturation capacity,
+half at 120%, full only at 150%; at saturation (TOTAL = cap) the vortex
+condenses at 1/6 of the full rate. tests/check-tornado.js re-pinned (rate pin +
+new ramp pin; the old 0.010/0.30-0.70 pins are asserted gone).
+
+**Lightning → trees: direct strike only, fire rare, bursts never ignite.**
+The boundary-pass slot scan now also captures a stable per-strike hash
+(`strikeFireHash = random2d(strike.xy * 3.317 + vec2(0.13, 0.71))`). A direct
+ground-reaching strike in the tree's column **always consumes the crown**
+(`VEGETATION = 0`); only draws under 0.1 (~1 in 10, non-burst, WALLTYPE_LAND
+only) also set `WALLTYPE_FIRE`, and the fire lottery is a pure hash of the
+strike — stable across frames, no flicker. An intense burst (superbolt/hyperbolt,
+meta.w ≥ 0.5) **never** ignites: it blows the crown apart as before. The
+same-cell column gate and the ground-reaching type test are unchanged (they
+already are direct-strike semantics: the strike's landing column). Fires that
+do start run the ordinary fire mechanics (adjacency/spread rules untouched —
+not in scope, not changed). tests/check-trees.js re-pinned; the JS-side slot
+manager/sound code is untouched (lightning timeline byte-identical).
+
+**Housekeeping (approved and done):** `2dweathersandboxv3.zip` (~21 MB) is
+untracked with `git rm --cached` (it remains on disk); `.gitignore` already
+listed it, so clones no longer download it. The pre-existing doubled `</div>`
+before the canvas area is gone with the markup rewrite (jsdom `jsdomError`
+channel is clean in the new DOM test). jsdom-backed DOM checks run again
+(`npm i --no-save jsdom`); the suite does not otherwise gain dependencies (no
+package.json is added; `--no-save` keeps the tree clean).
+
+Caveats, honestly: no GPU/browser exists in this environment — the flat→niels747
+compositing delta, the taller-blur chips, and the stock dat.gui panel have not
+executed on any device; the tornado/tree/fire changes are static review +
+glslang validator + suite only. jsdom verifies markup/CSS/loading-screen
+behavior, not paint. `?gpuProfile=1` and the user's device remain the arbiter;
+factory Full Quality defaults are unchanged by explicit user decision.
