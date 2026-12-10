@@ -106,8 +106,12 @@ vec3 sourceMappedColor(vec2 uv)
   return mapRadiance(scene + bloom);
 }
 
-// Spatial reconstruction at output resolution, bounded by the local source
-// range to avoid ringing. The source texture is already bilinearly filtered.
+// Spatial reconstruction at output resolution. Bounded by the local source
+// range, and adaptive: flat regions (smooth gradients, clear sky) get no
+// sharpening at all, while genuine detail (lightning edges, cloud tops) is
+// pushed harder than the old fixed 0.22 tap allowed. The source texture is
+// already bilinearly filtered, so the weights are a bounded, contrast-scaled
+// unsharp mask rather than a specular hallucination.
 vec3 mappedColor(vec2 uv)
 {
   vec3 center = sourceMappedColor(uv);
@@ -119,7 +123,11 @@ vec3 mappedColor(vec2 uv)
   vec3 up = sourceMappedColor(uv + vec2(0.0, d.y));
   vec3 low = min(center, min(min(left, right), min(down, up)));
   vec3 high = max(center, max(max(left, right), max(down, up)));
-  return clamp(center + 0.22 * (4.0 * center - left - right - down - up), low, high);
+  vec3 laplacian = 4.0 * center - left - right - down - up;
+  float localContrast = max(high.r - low.r, max(high.g - low.g, high.b - low.b));
+  // Zero sharpening on near-flat neighbourhoods; up to 0.55 on strong edges.
+  float strength = 0.55 * smoothstep(0.02, 0.20, localContrast);
+  return clamp(center + strength * laplacian, low, high);
 }
 
 void main()

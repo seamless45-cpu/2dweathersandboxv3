@@ -8,7 +8,9 @@ assert.match(app, /hdrRenderScale \* \(guiControls && guiControls\.spatialUpscal
 assert.match(app, /performanceFolder\.add\(guiControls, 'spatialUpscalingEnabled'\)/);
 assert.match(app, /sceneHdrFBO\.width < canvas\.width \|\| sceneHdrFBO\.height < canvas\.height/);
 assert.match(post, /if \(!spatialUpscalingEnabled\) return center;/);
-assert.match(post, /clamp\(center \+ 0\.22 \*/, 'bounded sharpening reconstructs from neighbouring source samples');
+assert.match(post, /if \(!spatialUpscalingEnabled\) return center;/);
+assert.match(post, /clamp\(center \+ strength \* laplacian, low, high\)/, 'bounded, contrast-adaptive sharpening reconstructs from neighbouring source samples');
+assert.match(post, /float strength = 0\.55 \* smoothstep\(0\.02, 0\.20, localContrast\)/, 'adaptive strength vanishes on flat neighbourhoods');
 assert.match(app, /\[temporalHistoryTexture, motionBlurCaptureTexture\] = \[motionBlurCaptureTexture, temporalHistoryTexture\]/);
 assert.match(app, /motionBlurCaptureTexture\) \{ gl\.deleteTexture\(motionBlurCaptureTexture\); motionBlurCaptureTexture = null;/);
 console.log('Opt-in spatial upscaling and unblurred shutter capture checks passed.');
