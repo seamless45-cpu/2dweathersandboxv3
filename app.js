@@ -8677,8 +8677,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-12.26'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-12.26')
+    loadSourceFile('shaders/common.glsl?v=2026-12-12.27'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-12.27')
   ]);
 
   const [
@@ -8761,7 +8761,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-12.26').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-12.27').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9842,7 +9842,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-12.26');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-12.27');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11799,7 +11799,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // Capture this frame without temporal effects before drawing the final shutter.
       // The previous history remains bound on unit 2 for the final pass. This
       // extra pass is only paid for when motion blur is enabled.
-      if (guiControls.motionBlurEnabled && !SETUP_MODE && temporalHistoryTexture) {
+      // Motion blur at 0% consumes the history never (the trail needs strength
+      // > 0 and the temporal exposure is strength * 0.5 == 0), so the extra
+      // full-screen capture pass and canvas copy it feeds are pure waste —
+      // skip both. The trail/shutter paths below are unchanged.
+      if (guiControls.motionBlurEnabled && !SETUP_MODE && temporalHistoryTexture && guiControls.motionBlurIntensity > 0) {
         gl.activeTexture(gl.TEXTURE7);
         if (!motionBlurCaptureTexture) createMotionBlurCaptureTexture();
         gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurEnabled'), false);
@@ -11813,17 +11817,24 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to canvas
       gpuProfiler.end('post');
 
-      if ((guiControls.temporalAAEnabled || guiControls.motionBlurEnabled) && !SETUP_MODE && temporalHistoryTexture) {
-        if (guiControls.motionBlurEnabled) {
+      const motionBlurConsuming = guiControls.motionBlurEnabled && guiControls.motionBlurIntensity > 0;
+      if ((guiControls.temporalAAEnabled || motionBlurConsuming) && !SETUP_MODE && temporalHistoryTexture) {
+        if (motionBlurConsuming && motionBlurCaptureTexture) {
           // Swap in the unblurred capture; never recursively feed the shutter output back.
           [temporalHistoryTexture, motionBlurCaptureTexture] = [motionBlurCaptureTexture, temporalHistoryTexture];
-        } else {
+          motionBlurHistoryValid = true;
+        } else if (guiControls.temporalAAEnabled) {
           gl.activeTexture(gl.TEXTURE2);
           gl.bindTexture(gl.TEXTURE_2D, temporalHistoryTexture);
           gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, canvas.width, canvas.height);
+          motionBlurHistoryValid = false;
+        } else {
+          // Motion blur at 0% consumes the history never: skip the canvas copy
+          // too and keep the history marked invalid (the next frame with
+          // strength > 0 starts from a clean history automatically).
+          motionBlurHistoryValid = false;
         }
         temporalHistoryValid = guiControls.temporalAAEnabled;
-        motionBlurHistoryValid = guiControls.motionBlurEnabled;
         motionBlurPreviousView = [renderViewX, renderViewY, cam.curZoom];
       } else {
         temporalHistoryValid = false;
@@ -12717,7 +12728,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-12.26');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-12.27');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

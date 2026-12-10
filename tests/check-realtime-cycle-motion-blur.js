@@ -104,7 +104,7 @@ check('motion blur reprojects camera and fluid motion and gathers the current fr
   /vec2 flow = \(previousNdc - ndc\) \* 0\.5;/.test(postShader) &&
   /const int TAPS = 16;/.test(postShader) &&
   /acc \+= mappedColor\(sampleUV\)/.test(postShader) &&
-  /texture\(historyTex, texCoord\)/.test(postShader.slice(postShader.indexOf('if (motionBlurEnabled && motionBlurHistoryValid)'))) &&
+  /texture\(historyTex, historyUV\)/.test(postShader.slice(postShader.indexOf('if (motionBlurEnabled && motionBlurHistoryValid)'))) &&
   /temporalHistoryTexture, motionBlurCaptureTexture/.test(appSource));
 
 check('shutter and discontinuous motion are bounded in display pixels',
@@ -128,8 +128,9 @@ check('app.js uploads the motion blur uniforms (velocity + resolution + iteratio
   /gl\.uniform3f\(getUniformLoc\(postProcessingProgram, 'motionBlurView'\), renderViewX, renderViewY, cam\.curZoom\);/.test(appSource) &&
   /gl\.uniform3f\(getUniformLoc\(postProcessingProgram, 'motionBlurPrevView'\), mbPrev\[0\], mbPrev\[1\], mbPrev\[2\]\);/.test(appSource) &&
   /gl\.uniform2f\(getUniformLoc\(postProcessingProgram, 'motionBlurAspects'\), sim_aspect, canvas_aspect\);/.test(appSource) &&
-  /if \(\(guiControls\.temporalAAEnabled \|\| guiControls\.motionBlurEnabled\) && !SETUP_MODE && temporalHistoryTexture\) \{/.test(appSource) &&
-  /temporalHistoryValid = guiControls\.temporalAAEnabled;\s*\n\s*motionBlurHistoryValid = guiControls\.motionBlurEnabled;\s*\n\s*motionBlurPreviousView = \[renderViewX, renderViewY, cam\.curZoom\];/.test(appSource));
+  /if \(\(guiControls\.temporalAAEnabled \|\| motionBlurConsuming\) && !SETUP_MODE && temporalHistoryTexture\) \{/.test(appSource) &&
+  /motionBlurConsuming = guiControls\.motionBlurEnabled && guiControls\.motionBlurIntensity > 0/.test(appSource) &&
+  /temporalHistoryValid = guiControls\.temporalAAEnabled;\s*\n\s*motionBlurPreviousView = \[renderViewX, renderViewY, cam\.curZoom\];/.test(appSource));
 
 check('the history view is snapshotted after the copy and dropped when the effect idles',
   /motionBlurPreviousView = \[renderViewX, renderViewY, cam\.curZoom\];/.test(appSource) &&
