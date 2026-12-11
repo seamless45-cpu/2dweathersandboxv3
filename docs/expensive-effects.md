@@ -54,7 +54,7 @@ Which side dominates is machine-dependent — grid size pushes the simulation, c
 | lightning slots | tiny | `lightningDataFrameBuffs`, viewport `6 × 2` | trivial in itself |
 
 **Multiplier:** `IterPerFrame` (default 10, range 1–50) with `auto_IterPerFrame = true`
-steering it toward `autoFpsTarget` (default **120** FPS; lower targets cut iterations).
+steering it toward `autoFpsTarget` (default **60** FPS as of 2026-12-13; lower targets cut iterations).
 Sim speed therefore trades directly against frame rate; the Performance Report shows
 both. **Every** per-iteration cost above is multiplied by it. At the default 2000×300
 grid each iteration is 600,000 cells × ~7 full-grid passes ≈ 4.2M cell-reads per pass
@@ -217,7 +217,7 @@ report includes `zoom: cam.curZoom`.
 - Unchanged on purpose: the tornado zero-funnel upload skip
   (v2026-12-11.18), the software-WebGL detection banner, the ambient-pyramid
   half-rate cadence, the panel stacking, all quality defaults (Custom preset,
-  100% HDR / 100% bloom, Bloom Effects on, 2000×300 grid, Auto FPS 120).
+  100% HDR / 100% bloom, Bloom Effects on, 2000×300 grid, Auto FPS 120; the FPS default moved to 60 on 2026-12-13).
 
 ## Update 2026-12-08 — what changed since the first audit pass
 
@@ -330,7 +330,7 @@ user decision (Custom preset, 100% HDR / 100% bloom, Bloom Effects on).
 8. MRT lightning coverage path — extra attachment traffic only while a strike
    is animating.
 
-*Simulation core (grid × IterPerFrame; Auto FPS Target 120 steers it):*
+*Simulation core (grid × IterPerFrame; Auto FPS Target 60 steers it):*
 9. velocity / curl / vorticity / boundary / advection / pressure / lighting
    passes (~7 full-grid passes × IterPerFrame; 600k cells at 2000×300).
 10. Precipitation transform feedback — 600k particles processed **per

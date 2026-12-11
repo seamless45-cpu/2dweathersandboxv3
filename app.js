@@ -676,7 +676,11 @@ const guiControls_default = {
   paused : false,
   IterPerFrame : 10,
   auto_IterPerFrame : true,
-  autoFpsTarget : '120',
+  // Factory Auto FPS Target is 60 (was 120): a 120 target made the sim ramp
+  // toward maximum GPU load on 120 Hz+ displays for no visible gain there, and
+  // on weak devices it chased a frame rate the hardware cannot reach. Saved
+  // settings are never overridden; only the out-of-the-box default moved.
+  autoFpsTarget : '60',
   // Full quality is the factory default: 100% HDR + 100% bloom with Bloom Effects on —
   // the out-of-the-box path this app is tuned for. Extreme/Quality stay one click away,
   // as do the cheaper Balanced/Performance paths; saved settings are never overridden.
@@ -5845,7 +5849,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     guiControls.motionBlurIntensity = clamp(Number(guiControls.motionBlurIntensity) || 0, 0, 350);
     guiControls.fullscreenMode = isDocumentFullscreen();
     if (!['Unlocked', '30', '60', '90', '120', '144', '165', '240'].includes(guiControls.autoFpsTarget))
-      guiControls.autoFpsTarget = '120';
+      guiControls.autoFpsTarget = '60';
 
     guiControls.tool = 'TOOL_NONE';
 
@@ -8677,8 +8681,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-13.28'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-13.28')
+    loadSourceFile('shaders/common.glsl?v=2026-12-13.29'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-13.29')
   ]);
 
   const [
@@ -8761,7 +8765,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-13.28').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-13.29').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9842,7 +9846,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-13.28');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-13.29');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12728,7 +12732,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-13.28');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-13.29');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
