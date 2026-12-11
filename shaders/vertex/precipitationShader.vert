@@ -35,6 +35,8 @@ uniform bool compactFeedback; // fixed-point fallback uses a count rather than s
 uniform bool fixedPointFeedback; // true when blending is only available on normalized fixed-point targets
 uniform float precipPointSize; // limited by the GPU point-size range
 uniform float inactiveDroplets; // used to maintain constant spawnrate
+uniform vec4 precipFixedChannelScales; // RGBA mass/heat/vapor+start/intensity encode scales (fixed-point path)
+uniform float precipFixedDepositionScale; // deposition encode scale (fixed-point path)
 
 uniform float evapHeat;
 uniform float meltingHeat;
@@ -72,11 +74,8 @@ bool isActive = true;
 bool spawned = false; // spawned in this iteration
 bool lightningSpawned = false;
 
-vec4 scalePrecipFeedback(vec4 value) { return vec4(value.x / PRECIP_FIXED_MASS_SCALE,
-                                                  value.y / PRECIP_FIXED_HEAT_SCALE,
-                                                  value.z / PRECIP_FIXED_VAPOR_SCALE,
-                                                  value.w / PRECIP_FIXED_INTENSITY_SCALE); }
-vec2 scalePrecipDeposition(vec2 value) { return value / PRECIP_FIXED_DEPOSITION_SCALE; }
+vec4 scalePrecipFeedback(vec4 value) { return value / precipFixedChannelScales; }
+vec2 scalePrecipDeposition(vec2 value) { return value / precipFixedDepositionScale; }
 
 void disableDroplet()
 {
