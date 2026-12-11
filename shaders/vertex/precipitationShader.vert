@@ -33,6 +33,8 @@ uniform float legacyLightningGate; // 1.0 = legacy random lightning on, 0.0 = st
 uniform float numDroplets;      // total number of droplets
 uniform bool compactFeedback; // fixed-point fallback uses a count rather than summed iteration numbers
 uniform bool fixedPointFeedback; // true when blending is only available on normalized fixed-point targets
+uniform bool precipUnormSigned;  // RGBA8_UNORM last-resort tier: fragment stage splits signed channels +/-
+out float isStrike;              // 1.0 when this splat writes the corner strike mailbox (UNORM tier encode)
 uniform float precipPointSize; // limited by the GPU point-size range
 uniform float inactiveDroplets; // used to maintain constant spawnrate
 uniform vec4 precipFixedChannelScales; // RGBA mass/heat/vapor+start/intensity encode scales (fixed-point path)
@@ -74,6 +76,11 @@ bool isActive = true;
 bool spawned = false; // spawned in this iteration
 bool lightningSpawned = false;
 
+// RGBA8_UNORM cannot store a signed splat and additive blending cannot add
+// negatives, so on that tier this shader passes the RAW physical values to
+// the fragment stage, which splits each signed channel into a positive and a
+// negative half (both non-negative by construction) before the blend adds
+// them to the framebuffer. Signed feedback round-trips exactly.
 vec4 scalePrecipFeedback(vec4 value) { return value / precipFixedChannelScales; }
 vec2 scalePrecipDeposition(vec2 value) { return value / precipFixedDepositionScale; }
 
@@ -113,8 +120,11 @@ void main()
       feedback[MASS] = 1.0;
       gl_Position = compactFeedback ? vec4(2.0, 2.0, 0.0, 1.0) :
                     vec4(vec2(-1. + texelSize.x, -1. + texelSize.y), 0.0, 1.0);
-      if (fixedPointFeedback)
+      if (precipUnormSigned) {
+        // raw values pass through; the fragment stage encodes
+      } else if (fixedPointFeedback)
         feedback = scalePrecipFeedback(feedback);
+      isStrike = 0.0;
       position_out = newPos;
       mass_out = newMass;
       density_out = max(newDensity, 0.0);
@@ -413,11 +423,14 @@ void main()
     gl_Position = vec4(newPos, 0.0, 1.0);
   } // active
 
-  if (fixedPointFeedback) {
+  if (precipUnormSigned) {
+    // raw values pass through; the fragment stage encodes
+  } else if (fixedPointFeedback) {
     feedback = scalePrecipFeedback(feedback);
     deposition = scalePrecipDeposition(deposition);
   }
 
+  isStrike = lightningSpawned ? 1.0 : 0.0;
   position_out = newPos;
   mass_out = newMass;
   density_out = max(newDensity, 0.);
