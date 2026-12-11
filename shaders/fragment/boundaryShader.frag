@@ -19,6 +19,8 @@ uniform sampler2D lightTex;
 uniform sampler2D precipFeedbackTex;
 uniform sampler2D precipDepositionTex;
 uniform bool fixedPointFeedback; // normalize fixed-point precipitation targets
+uniform bool precipUnormSigned; // RGBA8_UNORM last-resort tier: signed channels are split +/-
+uniform float precipUnormMassScale; // UNORM tier: mass channel scale (deposition target, A)
 uniform vec4 precipFixedChannelScales; // decode scales; matches the encode side
 uniform float precipFixedDepositionScale; // decode scale for the deposition target
 
@@ -103,8 +105,22 @@ void main()
   water = texture(waterTex, texCoord);
 
   vec4 precipFeedback = texture(precipFeedbackTex, texCoord);
-  if (fixedPointFeedback)
-    precipFeedback *= precipFixedChannelScales;
+  if (fixedPointFeedback) {
+    if (precipUnormSigned) {
+      // RGBA8_UNORM tier: the fragment stage splits every signed channel into
+      // a positive and a negative part (both non-negative by construction),
+      // so additive UNORM blending round-trips the true signed sum exactly:
+      //   heat  = (heatPlus  - heatMinus)  * heatScale
+      //   vapor = (vaporPlus - vaporMinus) * vaporScale
+      // Mass is non-negative and rides in the deposition target's A channel.
+      float heat = (precipFeedback.r - precipFeedback.g) * precipFixedChannelScales.x;
+      float vapor = (precipFeedback.b - precipFeedback.a) * precipFixedChannelScales.z;
+      float mass = texture(precipDepositionTex, texCoord).a * precipUnormMassScale;
+      precipFeedback = vec4(mass, heat, vapor, 0.0);
+    } else {
+      precipFeedback *= precipFixedChannelScales;
+    }
+  }
 
 
   float realTemp = potentialToRealT(base[TEMPERATURE]);

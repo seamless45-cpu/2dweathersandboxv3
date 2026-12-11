@@ -20,13 +20,14 @@ const boundary = fs.readFileSync('shaders/fragment/boundaryShader.frag','utf8');
 const universal = fs.readFileSync('shaders/fragment/universalDisplayShader.frag','utf8');
 assert.match(app,/const fixedPointPrecipitationFeedback = !gl\.getExtension\('EXT_float_blend'\)/);
 // Staged fallback: 16-bit SNORM, 8-bit SNORM, then 8-bit UNORM (the widest-
-// supported blendable attachment on weak drivers) — probed with a 1x1
-// framebuffer replicating the exact three-attachment MRT configuration the
-// precipitation framebuffer will use.
+// supported blendable attachment on weak drivers, with the signed feedback
+// channels split into non-negative halves in the fragment stage) — probed
+// with a 1x1 framebuffer replicating the exact three-attachment MRT
+// configuration the precipitation framebuffer will use.
 assert.match(app,/function probeFixedPointTarget\(gl, internalFormat, type\)/);
 assert.match(app,/internalFormat : 'RGBA16_SNORM', type : 'SHORT', arrayType : 'Int16Array', denominator : 32767\.0/);
 assert.match(app,/internalFormat : 'RGBA8_SNORM', type : 'BYTE', arrayType : 'Int8Array', denominator : 127\.0/);
-assert.match(app,/internalFormat : 'RGBA8_UNORM', type : 'UNSIGNED_BYTE', arrayType : 'Uint8Array', denominator : 255\.0/);
+assert.match(app,/internalFormat : 'RGBA8_UNORM', type : 'UNSIGNED_BYTE', arrayType : 'Uint8Array', denominator : 255\.0,\s*\n\s*channelScales : \[2\.0, 2\.0, 4\.0, 4\.0\].*unormSigned : true, massScale : 8\.0/s);
 assert.match(app,/precipitationFixedTiers/);
 assert.match(app,/gl\.drawBuffers\(\[gl\.COLOR_ATTACHMENT0, gl\.COLOR_ATTACHMENT1, gl\.COLOR_ATTACHMENT2\]\);/);
 assert.match(app,/if \(!precipitationFixed\)\s*\{/);
@@ -37,15 +38,22 @@ assert.match(app,/gl\.uniform1i\(gl\.getUniformLocation\(boundaryProgram, 'fixed
 assert.match(app,/gl\.uniform1i\(gl\.getUniformLocation\(lightningLocationProgram, 'fixedPointFeedback'\)/);
 assert.match(app,/gl\.uniform4f\(gl\.getUniformLocation\(precipitationProgram, 'precipFixedChannelScales'\)/);
 assert.match(app,/gl\.uniform1f\(getUniformLoc\(universalDisplayProgram, 'fixedPointScale'\)/);
-assert.match(boundary,/if \(fixedPointFeedback\)\s*precipFeedback \*= precipFixedChannelScales/);
+assert.match(boundary,/precipFeedback \*= precipFixedChannelScales;/); // plain path for SNORM tiers
 assert.match(boundary,/if \(fixedPointFeedback\)\s*precipDeposition \*= vec2\(precipFixedDepositionScale\)/);
 assert.match(boundary,/uniform vec4 precipFixedChannelScales/);
 assert.match(boundary,/uniform float precipFixedDepositionScale/);
+assert.match(boundary,/uniform bool precipUnormSigned/);
+assert.match(boundary,/uniform float precipUnormMassScale/);
+assert.match(boundary,/float heat = \(precipFeedback\.r - precipFeedback\.g\)/);
+assert.match(boundary,/float mass = texture\(precipDepositionTex, texCoord\)\.a \* precipUnormMassScale/);
 assert.match(location,/if \(fixedPointFeedback\)\s*incomingRaw \*= precipFixedChannelScales/);
 assert.match(location,/uniform vec4 precipFixedChannelScales/);
+assert.doesNotMatch(location,/precipUnormSigned/);
 assert.match(precip,/uniform bool fixedPointFeedback/);
 assert.match(precip,/uniform vec4 precipFixedChannelScales/);
 assert.match(precip,/uniform float precipFixedDepositionScale/);
+assert.match(precip,/uniform bool precipUnormSigned/);
+assert.match(precip,/out float isStrike/);
 assert.match(precip,/scalePrecipFeedback\(feedback\)/);
 assert.match(precip,/scalePrecipDeposition\(deposition\)/);
 assert.match(universal,/fixedPointScale/);
@@ -83,4 +91,16 @@ for(const iter of [1,65536,1000000]) {
  const restored=[sum[0]/n,sum[1]/n,iter,sum[2]/n];
  assert.deepStrictEqual(restored,[.5,.5,iter,3]);
 }
+
+// precipitationShader.frag: split-sign encoding writes only defined components
+const frag = fs.readFileSync('shaders/fragment/precipitationShader.frag', 'utf8');
+assert.match(frag,/layout\(location = 1\) out vec4 depositionOut/);
+assert.match(frag,/layout\(location = 2\) out vec4 rainDepositionAccumulationOut/);
+assert.match(frag,/uniform bool precipUnormSigned/);
+assert.match(frag,/uniform float precipUnormMassScale/);
+assert.match(frag,/max\(feedback\.y, 0\.0\) \/ precipFixedChannelScales\.x/);
+assert.match(frag,/if \(isStrike > 0\.5\)/);
+// no per-splat bias anywhere: additive blending cannot carry one
+assert.doesNotMatch(frag,/\+ 0\.5/);
+
 console.log('GPU attribute, fixed-point precipitation, metadata and memory checks passed');

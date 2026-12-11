@@ -15,6 +15,9 @@ uniform isampler2D wallTex;
 uniform int quantityIndex; // wich quantity to display
 uniform float dispMultiplier;
 uniform float fixedPointScale; // decodes fixed-point precipitation targets; 1 otherwise
+uniform float precipFeedbackSigned; // 1 only for the feedback debug modes on the UNORM tier
+uniform float precipUnormMassScale; // UNORM tier: mass lives in the deposition target's A channel
+uniform sampler2D precipDepositionTex; // UNORM tier: mass in A; opened for the MASS debug mode
 
 uniform vec3 view;   // Xpos  Ypos    Zoom
 uniform vec4 cursor; // xpos   Ypos  Size   type
@@ -29,6 +32,17 @@ void main()
   ivec2 wall = texture(wallTex, texCoord).xy;
 
   float val = cell[quantityIndex] * dispMultiplier * fixedPointScale;
+  if (precipFeedbackSigned > 0.5) {
+    // UNORM tier: signed channels are split into non-negative halves that
+    // additive blending can represent exactly. MASS rides in the deposition
+    // target's A channel; HEAT and VAPOR are the differences.
+    if (quantityIndex == 0)
+      val = texture(precipDepositionTex, texCoord).a * precipUnormMassScale * dispMultiplier;
+    else if (quantityIndex == 1)
+      val = (cell.r - cell.g) * fixedPointScale * dispMultiplier;
+    else
+      val = (cell.b - cell.a) * fixedPointScale * dispMultiplier;
+  }
 
   if (wall[1] == 0) {  // is wall
     switch (wall[0]) { // wall type

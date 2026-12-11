@@ -930,14 +930,15 @@ const depositionMassToWaterMm = 0.1; // Matches the shader calibration; particle
 // precipitation framebuffer was rejected at startup), so the three tiers are
 // probed with a 1x1 framebuffer before any real allocation happens; if none
 // are available the startup error path reports it instead of drawing nothing.
-// All tiers encode with the same expression: stored = value / scale, accumulated
-// with ONE+ONE blending, decoded with value = stored * scale. There is
-// deliberately NO encode bias anywhere: a bias would be added once per splat
-// by the additive blend and could never be subtracted back out. RGBA8_UNORM is
-// the last-resort tier for drivers that reject both SNORM formats; negative
-// splats clamp to zero in the UNORM conversion (physical zero == stored zero),
-// so the rain/mass signal stays exact and only the signed heat/vapour exchange
-// is lossy on this tier. Documented in TODO.md.
+// SNORM tiers encode with the same expression: stored = value / scale,
+// accumulated with ONE+ONE blending, decoded with value = stored * scale.
+// RGBA8_UNORM (the last-resort tier for drivers that reject both SNORM
+// formats) has no sign and cannot add negatives, so its fragment stage splits
+// every signed channel into a non-negative half (heat+/heat-, vapor+/vapor-)
+// that ONE+ONE blending round-trips exactly, and mass rides in the deposition
+// target's A channel. There is deliberately NO encode bias anywhere: a bias
+// would be added once per splat by the additive blend and could never be
+// subtracted back out. See TODO.md (round 5) and README.md.
 const precipitationFixedTiers = [
   { internalFormat : 'RGBA16_SNORM', type : 'SHORT', arrayType : 'Int16Array', denominator : 32767.0,
     channelScales : [64.0, 64.0, 64.0, 64.0], depositionScale : 64.0, splatSize : 4 },
@@ -949,8 +950,17 @@ const precipitationFixedTiers = [
   // in TODO/README.
   { internalFormat : 'RGBA8_SNORM', type : 'BYTE', arrayType : 'Int8Array', denominator : 127.0,
     channelScales : [8.0, 2.0, 4.0, 4.0], depositionScale : 12.0, splatSize : 1 },
+  // unormSigned: RGBA8_UNORM has no sign and additive blending cannot add
+  // negatives, so the fragment stage splits the signed feedback channels into
+  // non-negative halves — heat+/heat- in attachment 0 R/G, vapor+/vapor- in
+  // attachment 0 B/A — and additive blending round-trips the signed sum
+  // exactly: heat = (plus - minus) * scale. Mass is non-negative and rides in
+  // the deposition target's A channel (massScale). Lightning strike mailbox
+  // splats keep the scale-only encoding of every other tier (all four strike
+  // channels are non-negative), so the slot manager decode is unchanged.
   { internalFormat : 'RGBA8_UNORM', type : 'UNSIGNED_BYTE', arrayType : 'Uint8Array', denominator : 255.0,
-    channelScales : [8.0, 2.0, 4.0, 4.0], depositionScale : 12.0, splatSize : 1 }
+    channelScales : [2.0, 2.0, 4.0, 4.0], depositionScale : 12.0, splatSize : 1,
+    unormSigned : true, massScale : 8.0 }
 ];
 
 // Probe the exact configuration the precipitation framebuffer will use —
@@ -7416,8 +7426,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       var fixedPointSample = new FixedArray(4);
       gl.readPixels(simXpos, simYpos, 1, 1, gl.RGBA, gl[precipitationFixed.type], fixedPointSample);
       precipitationFeedbackTextureValues = new Float32Array(4);
-      for (let i = 0; i < 4; i++)
-        precipitationFeedbackTextureValues[i] = fixedPointSample[i] / precipitationFixed.denominator * precipitationFixed.channelScales[i];
+      if (precipitationFixed.unormSigned) {
+        // attachments 0: heat+/heat-/vapor+/vapor- split halves; reconstruct the signed sum.
+        const half = index => fixedPointSample[index] / precipitationFixed.denominator;
+        precipitationFeedbackTextureValues[0] = 0.0; // mass lives in attachment 1 A on this tier
+        precipitationFeedbackTextureValues[1] = (half(0) - half(1)) * precipitationFixed.channelScales[0];
+        precipitationFeedbackTextureValues[2] = (half(2) - half(3)) * precipitationFixed.channelScales[2];
+        precipitationFeedbackTextureValues[3] = 0.0;
+        gl.readBuffer(gl.COLOR_ATTACHMENT1); // mass is stored in A (scale 8)
+        var massSample = new Uint8Array(4);
+        gl.readPixels(simXpos, simYpos, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, massSample);
+        precipitationFeedbackTextureValues[0] = massSample[3] / precipitationFixed.denominator * precipitationFixed.massScale;
+      } else {
+        for (let i = 0; i < 4; i++)
+          precipitationFeedbackTextureValues[i] = fixedPointSample[i] / precipitationFixed.denominator * precipitationFixed.channelScales[i];
+      }
     } else {
       precipitationFeedbackTextureValues = new Float32Array(4);
       gl.readPixels(simXpos, simYpos, 1, 1, gl.RGBA, gl.FLOAT, precipitationFeedbackTextureValues);
@@ -8783,8 +8806,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-13.32'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-13.32')
+    loadSourceFile('shaders/common.glsl?v=2026-12-13.33'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-13.33')
   ]);
 
   const [
@@ -8867,7 +8890,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-13.32').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-13.33').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9632,12 +9655,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
   gl.bindTexture(gl.TEXTURE_2D, precipitationDepositionTexture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, precipitationFixed ? precipFixedInternalFormat : gl.RG32F, sim_res_x, sim_res_y, 0, gl.RGBA, precipitationFixed ? precipFixedType : gl.FLOAT, null);
+  // RGBA on every path: the passthrough fragment shader writes four defined components
+  // (extra components are dropped by GPUs whose attachments are narrower, and kept on RGBA)
+  gl.texImage2D(gl.TEXTURE_2D, 0, precipitationFixed ? precipFixedInternalFormat : gl.RGBA32F, sim_res_x, sim_res_y, 0, gl.RGBA, precipitationFixed ? precipFixedType : gl.FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
   gl.bindTexture(gl.TEXTURE_2D, rainDepositionAccumulationTexture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, precipitationFixed ? precipFixedInternalFormat : gl.R32F, sim_res_x, sim_res_y, 0, gl.RGBA, precipitationFixed ? precipFixedType : gl.FLOAT, null);
+  // RGBA on every path for the same reason (the gauge only consumes R)
+  gl.texImage2D(gl.TEXTURE_2D, 0, precipitationFixed ? precipFixedInternalFormat : gl.RGBA32F, sim_res_x, sim_res_y, 0, gl.RGBA, precipitationFixed ? precipFixedType : gl.FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
@@ -9952,7 +9978,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-13.32');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-13.33');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10291,7 +10317,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform2f(gl.getUniformLocation(universalDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
   gl.uniform1i(gl.getUniformLocation(universalDisplayProgram, 'anyTex'), 0);
   gl.uniform1i(gl.getUniformLocation(universalDisplayProgram, 'wallTex'), 2);
+  gl.uniform1i(gl.getUniformLocation(universalDisplayProgram, 'precipDepositionTex'), 3);
+  gl.uniform1f(gl.getUniformLocation(universalDisplayProgram, 'precipUnormMassScale'), 8.0);
   gl.uniform1f(gl.getUniformLocation(universalDisplayProgram, 'fixedPointScale'), 1.0);
+  gl.uniform1f(gl.getUniformLocation(universalDisplayProgram, 'precipFeedbackSigned'), 0.0);
 
   gl.useProgram(realisticDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(realisticDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
@@ -10320,6 +10349,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const preferredPrecipPointSize = precipitationFixed ? precipitationFixed.splatSize : 12;
   gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'precipPointSize'), Math.max(1, Math.min(preferredPrecipPointSize, maxPrecipPointSize)));
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
+  gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'precipUnormSigned'), precipitationFixed && precipitationFixed.unormSigned ? 1 : 0);
+  // constant on every tier: only read by the UNORM branch of the fragment shader
+  gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'precipUnormMassScale'), 8.0);
   if (precipitationFixed) {
     gl.uniform4f(gl.getUniformLocation(precipitationProgram, 'precipFixedChannelScales'),
                  precipitationFixed.channelScales[0], precipitationFixed.channelScales[1],
@@ -10330,6 +10362,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'inactiveDroplets'), NUM_DROPLETS);
   gl.useProgram(boundaryProgram);
   gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
+  gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'precipUnormSigned'), precipitationFixed && precipitationFixed.unormSigned ? 1 : 0);
+  gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'precipUnormMassScale'), 8.0);
   if (precipitationFixed) {
     gl.uniform4f(gl.getUniformLocation(boundaryProgram, 'precipFixedChannelScales'),
                  precipitationFixed.channelScales[0], precipitationFixed.channelScales[1],
@@ -12018,6 +12052,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindTexture(gl.TEXTURE_2D, wallTexture_1);
       gl.activeTexture(gl.TEXTURE9);
       gl.bindTexture(gl.TEXTURE_2D, colorScalesTexture);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, precipitationDepositionTexture); // unit 3: mass channel lives here on the UNORM tier
 
 
       if (guiControls.displayMode == 'DISP_REFLECTIVITY') {
@@ -12091,6 +12127,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         setBrushCursor(universalDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
         gl.uniform1f(getUniformLoc(universalDisplayProgram, 'Xmult'), horizontalDisplayMult);
         gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), 1.0);
+        gl.uniform1f(getUniformLoc(universalDisplayProgram, 'precipFeedbackSigned'), 0.0);
 
         switch (guiControls.displayMode) {
         case 'DISP_HORIVEL':
@@ -12118,7 +12155,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.bindTexture(gl.TEXTURE_2D, precipitationFeedbackTexture);
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 0);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 0.3);
-          gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), precipitationFixed ? precipitationFixed.channelScales[0] : 1.0);
+          gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), precipitationFixed && precipitationFixed.unormSigned ? 8.0 : (precipitationFixed ? precipitationFixed.channelScales[0] : 1.0));
+          if (precipitationFixed && precipitationFixed.unormSigned)
+            gl.uniform1f(getUniformLoc(universalDisplayProgram, 'precipFeedbackSigned'), 1.0);
           break;
         case 'DISP_PRECIPFEEDBACK_HEAT':
           gl.activeTexture(gl.TEXTURE0);
@@ -12126,6 +12165,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 1);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 500.0);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), precipitationFixed ? precipitationFixed.channelScales[1] : 1.0);
+          if (precipitationFixed && precipitationFixed.unormSigned)
+            gl.uniform1f(getUniformLoc(universalDisplayProgram, 'precipFeedbackSigned'), 1.0);
           break;
         case 'DISP_PRECIPFEEDBACK_VAPOR':
           gl.activeTexture(gl.TEXTURE0);
@@ -12133,6 +12174,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 2);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 500.0);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), precipitationFixed ? precipitationFixed.channelScales[2] : 1.0);
+          if (precipitationFixed && precipitationFixed.unormSigned)
+            gl.uniform1f(getUniformLoc(universalDisplayProgram, 'precipFeedbackSigned'), 1.0);
           break;
         case 'DISP_PRECIPFEEDBACK_RAIN':
           gl.activeTexture(gl.TEXTURE0);
@@ -12879,7 +12922,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-13.32');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-13.33');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
