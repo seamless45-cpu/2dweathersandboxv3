@@ -930,34 +930,55 @@ const depositionMassToWaterMm = 0.1; // Matches the shader calibration; particle
 // precipitation framebuffer was rejected at startup), so the three tiers are
 // probed with a 1x1 framebuffer before any real allocation happens; if none
 // are available the startup error path reports it instead of drawing nothing.
+// All tiers encode with the same expression: stored = value / scale, accumulated
+// with ONE+ONE blending, decoded with value = stored * scale. There is
+// deliberately NO encode bias anywhere: a bias would be added once per splat
+// by the additive blend and could never be subtracted back out. RGBA8_UNORM is
+// the last-resort tier for drivers that reject both SNORM formats; negative
+// splats clamp to zero in the UNORM conversion (physical zero == stored zero),
+// so the rain/mass signal stays exact and only the signed heat/vapour exchange
+// is lossy on this tier. Documented in TODO.md.
 const precipitationFixedTiers = [
   { internalFormat : 'RGBA16_SNORM', type : 'SHORT', arrayType : 'Int16Array', denominator : 32767.0,
     channelScales : [64.0, 64.0, 64.0, 64.0], depositionScale : 64.0, splatSize : 4 },
-  // 8-bit last resort. Per-channel scales chosen so each atom survives the
-  // 127-step quantization: smallest active droplet (~0.04 mass, 1 px splat)
-  // stays above half a mass step, and the 1 px splat is also the cheapest
-  // coverage on the weakest GPUs. Deposition resolution is 12/127 ≈ 0.09
-  // units per step; saturation bounds are documented in TODO/README.
+  // 8-bit last resorts. Per-channel scales chosen so each atom survives the
+  // 127/255-step quantization: smallest active droplet (~0.04 mass, 1 px
+  // splat) stays above half a mass step, and the 1 px splat is also the
+  // cheapest coverage on the weakest GPUs. Deposition resolution is
+  // depositionScale/denominator per step; saturation bounds are documented
+  // in TODO/README.
   { internalFormat : 'RGBA8_SNORM', type : 'BYTE', arrayType : 'Int8Array', denominator : 127.0,
+    channelScales : [8.0, 2.0, 4.0, 4.0], depositionScale : 12.0, splatSize : 1 },
+  { internalFormat : 'RGBA8_UNORM', type : 'UNSIGNED_BYTE', arrayType : 'Uint8Array', denominator : 255.0,
     channelScales : [8.0, 2.0, 4.0, 4.0], depositionScale : 12.0, splatSize : 1 }
 ];
 
+// Probe the exact configuration the precipitation framebuffer will use —
+// the same three same-format attachments and the same drawBuffers call,
+// at 1x1 — so a probe pass predicts the real framebuffer instead of just
+// single-attachment renderability (drivers can differ between the two).
 function probeFixedPointTarget(gl, internalFormat, type)
 {
-  const texture = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, 1, 1, 0, gl.RGBA, type, null);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   const framebuffer = gl.createFramebuffer();
+  const textures = [];
+  for (let attachment = 0; attachment < 3; attachment++) {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, 1, 1, 0, gl.RGBA, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    textures.push(texture);
+  }
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-  gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  for (let attachment = 0; attachment < 3; attachment++)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + attachment, gl.TEXTURE_2D, textures[attachment], 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
   const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-  gl.deleteFramebuffer(framebuffer);
-  gl.deleteTexture(texture);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.deleteFramebuffer(framebuffer);
+  for (const texture of textures)
+    gl.deleteTexture(texture);
   return complete;
 }
 const rainGaugeBucketCapacityMm = 0.2;
@@ -975,7 +996,7 @@ function readRgbaChannel(data, pixelOffset, channel)
 // tier's scale; the station gauges need raw model units back.
 function decodeFixedPrecipitationAccumulation(data, width, height, depositionScale, denominator)
 {
-  if (!(data instanceof Int16Array) && !(data instanceof Int8Array))
+  if (!(data instanceof Int16Array) && !(data instanceof Int8Array) && !(data instanceof Uint8Array))
     return data;
   const decoded = new Float32Array(width * height);
   const scale = depositionScale / denominator;
@@ -8707,18 +8728,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let precipitationFixed = null; // resolved by probe below; null on the float path
   if (fixedPointPrecipitationFeedback) {
     for (const tier of precipitationFixedTiers) {
-      if (probeFixedPointTarget(gl, gl[tier.internalFormat], gl[tier.type])) {
+      const probeOk = probeFixedPointTarget(gl, gl[tier.internalFormat], gl[tier.type]);
+      console.info('Precipitation framebuffer probe: ' + tier.internalFormat + ' -> ' +
+                   (probeOk ? 'ok' : 'NOT renderable'));
+      if (probeOk) {
         precipitationFixed = tier;
-        console.warn('32-bit float blending is unavailable; using ' +
-                     (tier.internalFormat === 'RGBA16_SNORM'
-                       ? '16-bit signed normalized fixed-point'
-                       : '8-bit signed normalized fixed-point (last-resort)') +
-                     ' precipitation feedback.');
+        console.warn('32-bit float blending is unavailable; using ' + tier.internalFormat +
+                     ' fixed-point precipitation feedback.');
         break;
       }
     }
-    if (!precipitationFixed)
+    if (!precipitationFixed) {
+      console.error('Precipitation framebuffer fallback unavailable: this driver rejected every fixed-point tier (RGBA16_SNORM, RGBA8_SNORM, RGBA8_UNORM).');
       throw new Error('Precipitation framebuffer is not supported at this simulation resolution.');
+    }
   }
   // Software WebGL (SwiftShader / llvmpipe) renders the entire simulation on
   // the CPU, which lags identically on every device — flagships included —
@@ -8760,8 +8783,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-13.31'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-13.31')
+    loadSourceFile('shaders/common.glsl?v=2026-12-13.32'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-13.32')
   ]);
 
   const [
@@ -8844,7 +8867,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-13.31').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-13.32').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9645,6 +9668,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
   if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
     throw new Error('Precipitation framebuffer is not supported at this simulation resolution.');
+  gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
+  gl.clearBufferfv(gl.COLOR, 1, zeroColorClearValue);
   gl.clearBufferfv(gl.COLOR, 2, zeroColorClearValue);
 
   for (let i = 0; i < 2; i++) {
@@ -9927,7 +9952,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-13.31');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-13.32');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10359,10 +10384,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.useProgram(lightningLocationProgram);
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
-  if (precipitationFixed)
+  if (precipitationFixed) {
     gl.uniform4f(gl.getUniformLocation(lightningLocationProgram, 'precipFixedChannelScales'),
                  precipitationFixed.channelScales[0], precipitationFixed.channelScales[1],
                  precipitationFixed.channelScales[2], precipitationFixed.channelScales[3]);
+  }
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'precipFeedbackTex'), 0);
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'lightningDataTex'), 1);
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'waterTex'), 2);
@@ -12853,7 +12879,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-13.31');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-13.32');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

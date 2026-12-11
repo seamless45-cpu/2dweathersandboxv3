@@ -19,13 +19,18 @@ for (const path of ['simShader.vert','dispShader.vert','realDispShader.vert','po
 const boundary = fs.readFileSync('shaders/fragment/boundaryShader.frag','utf8');
 const universal = fs.readFileSync('shaders/fragment/universalDisplayShader.frag','utf8');
 assert.match(app,/const fixedPointPrecipitationFeedback = !gl\.getExtension\('EXT_float_blend'\)/);
-// Staged fallback: 16-bit SNORM where renderable, 8-bit SNORM as the last
-// resort before the terminal error. Probed with a 1x1 framebuffer first.
+// Staged fallback: 16-bit SNORM, 8-bit SNORM, then 8-bit UNORM (the widest-
+// supported blendable attachment on weak drivers) — probed with a 1x1
+// framebuffer replicating the exact three-attachment MRT configuration the
+// precipitation framebuffer will use.
 assert.match(app,/function probeFixedPointTarget\(gl, internalFormat, type\)/);
 assert.match(app,/internalFormat : 'RGBA16_SNORM', type : 'SHORT', arrayType : 'Int16Array', denominator : 32767\.0/);
 assert.match(app,/internalFormat : 'RGBA8_SNORM', type : 'BYTE', arrayType : 'Int8Array', denominator : 127\.0/);
+assert.match(app,/internalFormat : 'RGBA8_UNORM', type : 'UNSIGNED_BYTE', arrayType : 'Uint8Array', denominator : 255\.0/);
 assert.match(app,/precipitationFixedTiers/);
-assert.match(app,/if \(!precipitationFixed\)\s*throw new Error\('Precipitation framebuffer is not supported at this simulation resolution\.'\)/);
+assert.match(app,/gl\.drawBuffers\(\[gl\.COLOR_ATTACHMENT0, gl\.COLOR_ATTACHMENT1, gl\.COLOR_ATTACHMENT2\]\);/);
+assert.match(app,/if \(!precipitationFixed\)\s*\{/);
+assert.match(app,/rejected every fixed-point/);
 assert.match(app,/const precipFixedInternalFormat = precipitationFixed \? gl\[precipitationFixed\.internalFormat\]/);
 assert.match(app,/preferredPrecipPointSize = precipitationFixed \? precipitationFixed\.splatSize : 12/);
 assert.match(app,/gl\.uniform1i\(gl\.getUniformLocation\(boundaryProgram, 'fixedPointFeedback'\)/);
@@ -57,6 +62,8 @@ assert.match(app,/precipitationFixed \? gl\[precipitationFixed\.type\] : gl.FLOA
 assert.match(app,/new FixedArray\(dataLength\) : new Float32Array\(dataLength\)/);
 assert.match(app,/enqueueRead\(cloudWallData, wallFrameBuff, gl.COLOR_ATTACHMENT2/);
 assert.match(app,/decodeFixedPrecipitationAccumulation\(region\.data, regionWidth, regionHeight,\s*precipitationFixed\.depositionScale, precipitationFixed\.denominator\)/);
+assert.match(app,/data instanceof Int8Array\) && !\(data instanceof Uint8Array\)/);
+
 assert.match(app,/getParameter\(gl\.ALIASED_POINT_SIZE_RANGE\)/);
 assert.match(precip,/float pntSurface = pntSize \* pntSize/);
 assert.match(app,/gl\.pixelStorei\(gl\.UNPACK_ALIGNMENT, 1\);\s*gl\.texImage2D\([\s\S]*?artwork\.data\);\s*gl\.pixelStorei\(gl\.UNPACK_ALIGNMENT, 4\)/);
