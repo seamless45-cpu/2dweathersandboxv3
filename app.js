@@ -924,6 +924,7 @@ var lastFrameNum = 0;
 var iterNum = 0;
 var pauseController = null;
 const depositionMassToWaterMm = 0.1; // Matches the shader calibration; particle mass has no kg unit.
+const precipitationFixedDepositionScale = 64.0; // matches PRECIP_FIXED_DEPOSITION_SCALE in shaders/common.glsl
 const rainGaugeBucketCapacityMm = 0.2;
 const rainGaugeRateWindowMinutes = 10;
 const rainGaugeMeasurableIntervalMm = 0.01;
@@ -932,6 +933,20 @@ const stationCloudCoverRadiusCells = 10;
 function readRgbaChannel(data, pixelOffset, channel)
 {
   return pixelOffset < 0 ? 0 : data[pixelOffset + channel];
+}
+
+// Decode the unsigned positive half of an RGBA16_SNORM accumulation target.
+// The fixed-point precipitation fallback stores deposition divided by the same
+// scale as the shader; the station gauges need raw model units back.
+function decodeFixedPrecipitationAccumulation(data, width, height)
+{
+  if (!(data instanceof Int16Array))
+    return data;
+  const decoded = new Float32Array(width * height);
+  const scale = precipitationFixedDepositionScale / 32767.0;
+  for (let i = 0; i < decoded.length; i++)
+    decoded[i] = Math.max(0.0, data[i * 4]) * scale;
+  return decoded;
 }
 
 // Opt-in, asynchronous GPU timing. One non-overlapping query at a time,
@@ -7339,8 +7354,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
     gl.readBuffer(gl.COLOR_ATTACHMENT0);
-    var precipitationFeedbackTextureValues = new Float32Array(4);
-    gl.readPixels(simXpos, simYpos, 1, 1, gl.RGBA, gl.FLOAT, precipitationFeedbackTextureValues);
+    var precipitationFeedbackTextureValues;
+    if (fixedPointPrecipitationFeedback) {
+      var fixedPointSample = new Int16Array(4);
+      gl.readPixels(simXpos, simYpos, 1, 1, gl.RGBA, gl.SHORT, fixedPointSample);
+      precipitationFeedbackTextureValues = new Float32Array(4);
+      const fixedPointScales = [64.0, 64.0, 64.0, 64.0];
+      for (let i = 0; i < 4; i++)
+        precipitationFeedbackTextureValues[i] = fixedPointSample[i] / 32767 * fixedPointScales[i];
+    } else {
+      precipitationFeedbackTextureValues = new Float32Array(4);
+      gl.readPixels(simXpos, simYpos, 1, 1, gl.RGBA, gl.FLOAT, precipitationFeedbackTextureValues);
+    }
 
     console.log(' ');
     console.log(' ');
@@ -8638,7 +8663,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   await loadingBar.set(9, 'Setting up WebGL');
 
   gl.getExtension('EXT_color_buffer_float');
-  const compactPrecipitationFeedback = !gl.getExtension('EXT_float_blend');
+  // Mali and PowerVR-class tilers generally cannot blend half-float attachments
+  // (and WebGL2 does not require them to). Keep the emergency float path only when
+  // 32-bit float blending exists; otherwise use signed normalized 16-bit fixed
+  // point, which is blendable and decodes in the consumers below.
+  const fixedPointPrecipitationFeedback = !gl.getExtension('EXT_float_blend');
+  const compactPrecipitationFeedback = fixedPointPrecipitationFeedback;
   // Software WebGL (SwiftShader / llvmpipe) renders the entire simulation on
   // the CPU, which lags identically on every device — flagships included —
   // and no quality setting can fix it. Detect it once at startup, say exactly
@@ -8668,8 +8698,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   } catch (error) {
     console.warn('Software WebGL detection failed; starting normally.', error);
   }
-  if (compactPrecipitationFeedback)
-    console.warn('32-bit float blending is unavailable; using half-float precipitation feedback.');
+  if (fixedPointPrecipitationFeedback)
+    console.warn('32-bit float blending is unavailable; using blendable signed normalized 16-bit precipitation feedback.');
   gl.getExtension('OES_texture_float_linear');
   gl.getExtension('OES_texture_half_float_linear');
 
@@ -8681,8 +8711,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-13.29'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-13.29')
+    loadSourceFile('shaders/common.glsl?v=2026-12-13.30'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-13.30')
   ]);
 
   const [
@@ -8765,7 +8795,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // fatally: if the file (or its driver module) is missing, the simulation
   // still starts and the Physics > Complex Charge Separation toggle refuses
   // to engage instead of breaking startup.
-  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-13.29').catch(function(error) {
+  const chargeSeparationShaderSource = await loadSourceFile('physics/chargeSeparationShader.frag?v=2026-12-13.30').catch(function(error) {
     console.warn('Complex charge separation unavailable: ' + (error && error.message ? error.message : error));
     return null;
   });
@@ -9523,17 +9553,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
 
   gl.bindTexture(gl.TEXTURE_2D, precipitationFeedbackTexture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, compactPrecipitationFeedback ? gl.RGBA16F : gl.RGBA32F, sim_res_x, sim_res_y, 0, gl.RGBA, compactPrecipitationFeedback ? gl.HALF_FLOAT : gl.FLOAT, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, fixedPointPrecipitationFeedback ? gl.RGBA16_SNORM : gl.RGBA32F, sim_res_x, sim_res_y, 0, gl.RGBA, fixedPointPrecipitationFeedback ? gl.SHORT : gl.FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
   gl.bindTexture(gl.TEXTURE_2D, precipitationDepositionTexture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, compactPrecipitationFeedback ? gl.RGBA16F : gl.RG32F, sim_res_x, sim_res_y, 0, compactPrecipitationFeedback ? gl.RGBA : gl.RG, compactPrecipitationFeedback ? gl.HALF_FLOAT : gl.FLOAT, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, fixedPointPrecipitationFeedback ? gl.RGBA16_SNORM : gl.RG32F, sim_res_x, sim_res_y, 0, gl.RGBA, fixedPointPrecipitationFeedback ? gl.SHORT : gl.FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
   gl.bindTexture(gl.TEXTURE_2D, rainDepositionAccumulationTexture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, compactPrecipitationFeedback ? gl.RGBA16F : gl.R32F, sim_res_x, sim_res_y, 0, compactPrecipitationFeedback ? gl.RGBA : gl.RED, compactPrecipitationFeedback ? gl.HALF_FLOAT : gl.FLOAT, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, fixedPointPrecipitationFeedback ? gl.RGBA16_SNORM : gl.R32F, sim_res_x, sim_res_y, 0, gl.RGBA, fixedPointPrecipitationFeedback ? gl.SHORT : gl.FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
@@ -9846,7 +9876,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-13.29');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-13.30');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10185,6 +10215,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform2f(gl.getUniformLocation(universalDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
   gl.uniform1i(gl.getUniformLocation(universalDisplayProgram, 'anyTex'), 0);
   gl.uniform1i(gl.getUniformLocation(universalDisplayProgram, 'wallTex'), 2);
+  gl.uniform1f(gl.getUniformLocation(universalDisplayProgram, 'fixedPointScale'), 1.0);
 
   gl.useProgram(realisticDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(realisticDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
@@ -10210,8 +10241,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
   const pointSizeRange = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE);
   const maxPrecipPointSize = pointSizeRange && Number.isFinite(pointSizeRange[1]) ? pointSizeRange[1] : 12;
-  gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'precipPointSize'), Math.max(1, Math.min(12, maxPrecipPointSize)));
+  const preferredPrecipPointSize = fixedPointPrecipitationFeedback ? 4 : 12;
+  gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'precipPointSize'), Math.max(1, Math.min(preferredPrecipPointSize, maxPrecipPointSize)));
+  gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
   gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'inactiveDroplets'), NUM_DROPLETS);
+  gl.useProgram(boundaryProgram);
+  gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
+  gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'baseTex'), 0);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'waterTex'), 1);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'lightningDataTex'), 2);
@@ -10257,6 +10293,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   gl.useProgram(lightningLocationProgram);
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
+  gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'precipFeedbackTex'), 0);
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'lightningDataTex'), 1);
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'waterTex'), 2);
@@ -11958,6 +11995,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform3f(getUniformLoc(universalDisplayProgram, 'view'), renderViewX, renderViewY, cam.curZoom);
         setBrushCursor(universalDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
         gl.uniform1f(getUniformLoc(universalDisplayProgram, 'Xmult'), horizontalDisplayMult);
+        gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), 1.0);
 
         switch (guiControls.displayMode) {
         case 'DISP_HORIVEL':
@@ -11985,30 +12023,35 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.bindTexture(gl.TEXTURE_2D, precipitationFeedbackTexture);
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 0);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 0.3);
+          gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), fixedPointPrecipitationFeedback ? 64.0 : 1.0);
           break;
         case 'DISP_PRECIPFEEDBACK_HEAT':
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, precipitationFeedbackTexture);
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 1);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 500.0);
+          gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), fixedPointPrecipitationFeedback ? 64.0 : 1.0);
           break;
         case 'DISP_PRECIPFEEDBACK_VAPOR':
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, precipitationFeedbackTexture);
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 2);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 500.0);
+          gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), fixedPointPrecipitationFeedback ? 64.0 : 1.0);
           break;
         case 'DISP_PRECIPFEEDBACK_RAIN':
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, precipitationDepositionTexture);
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 0);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 1.0);
+          gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), fixedPointPrecipitationFeedback ? precipitationFixedDepositionScale : 1.0);
           break;
         case 'DISP_PRECIPFEEDBACK_SNOW':
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, precipitationDepositionTexture);
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 1);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 1.0);
+          gl.uniform1f(getUniformLoc(universalDisplayProgram, 'fixedPointScale'), fixedPointPrecipitationFeedback ? precipitationFixedDepositionScale : 1.0);
           break;
         case 'DISP_SOIL_MOISTURE':
           gl.activeTexture(gl.TEXTURE0);
@@ -12220,15 +12263,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     for (const region of geometry.rainRegions) {
       const width = region.xEnd - region.xStart + 1;
       const height = region.yEnd - region.yStart + 1;
-      const rainReadChannels = compactPrecipitationFeedback ? 4 : 1;
+      const rainReadChannels = fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? 4 : 1;
       const dataLength = width * height * rainReadChannels;
-      const regionData = new Float32Array(dataLength);
+      const regionData = fixedPointPrecipitationFeedback ? new Int16Array(dataLength) : new Float32Array(dataLength);
       if (!addPack(regionData)) return abortStationBatch(batch);
       gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
       gl.readBuffer(gl.COLOR_ATTACHMENT2);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, batch.packs[batch.packs.length - 1].pbo);
       gl.readPixels(region.xStart, region.yStart, width, height,
-                    compactPrecipitationFeedback ? gl.RGBA : gl.RED, gl.FLOAT, 0);
+                    fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? gl.RGBA : gl.RED,
+                    fixedPointPrecipitationFeedback ? gl.SHORT : gl.FLOAT, 0);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       region.data = regionData;
       region.width = width;
@@ -12281,15 +12325,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     for (const region of rainRegions) {
       const width = region.xEnd - region.xStart + 1;
       const height = region.yEnd - region.yStart + 1;
-      const rainReadChannels = compactPrecipitationFeedback ? 4 : 1;
+      const rainReadChannels = fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? 4 : 1;
       const dataLength = width * height * rainReadChannels;
-      region.data = new Float32Array(dataLength);
+      region.data = fixedPointPrecipitationFeedback ? new Int16Array(dataLength) : new Float32Array(dataLength);
       region.width = width;
       region.height = height;
       gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
       gl.readBuffer(gl.COLOR_ATTACHMENT2);
       gl.readPixels(region.xStart, region.yStart, width, height,
-                    compactPrecipitationFeedback ? gl.RGBA : gl.RED, gl.FLOAT, region.data);
+                    fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? gl.RGBA : gl.RED,
+                    fixedPointPrecipitationFeedback ? gl.SHORT : gl.FLOAT, region.data);
     }
     clearRainGaugeAccumulation();
 
@@ -12343,7 +12388,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const region = rainRegions[regionIndex];
       const regionWidth = region.width;
       const regionHeight = region.height;
-      const rainReadChannels = compactPrecipitationFeedback ? 4 : 1;
+      const rainSource = fixedPointPrecipitationFeedback
+        ? decodeFixedPrecipitationAccumulation(region.data, regionWidth, regionHeight)
+        : region.data;
+      const rainReadChannels = fixedPointPrecipitationFeedback ? 1 : (compactPrecipitationFeedback ? 4 : 1);
+      region.data = rainSource;
       const prefixLength = regionHeight * (regionWidth + 1);
       const prefixes = new Float64Array(prefixLength);
       for (let y = 0; y < regionHeight; y++) {
@@ -12351,7 +12400,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         const dataStart = y * regionWidth;
         prefixes[rowStart] = 0;
         for (let x = 0; x < regionWidth; x++) {
-          prefixes[rowStart + x + 1] = prefixes[rowStart + x] + region.data[(dataStart + x) * rainReadChannels];
+          prefixes[rowStart + x + 1] = prefixes[rowStart + x] + rainSource[(dataStart + x) * rainReadChannels];
         }
       }
       region.prefixes = prefixes;
@@ -12732,7 +12781,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-13.29');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-13.30');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

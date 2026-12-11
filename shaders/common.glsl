@@ -130,6 +130,19 @@ precision highp isampler2D;
 #define RAIN_DEPOSITION 0
 #define SNOW_DEPOSITION 1
 
+// Fixed-point fallback scales for devices without EXT_float_blend. Mali and
+// PowerVR-class mobile GPUs generally do not blend half-float attachments, so
+// the fallback stores signed normalized 16-bit fixed-point values and decodes
+// them in consumers. All feedback/deposition channels use scale 64 (the corner
+// lightning accumulator can see several strikes per iteration; deposition
+// accumulates across a whole measurement window); 64 fits comfortably in the
+// signed normalized 16-bit range with ~0.002-unit precision per step.
+#define PRECIP_FIXED_MASS_SCALE 64.0
+#define PRECIP_FIXED_HEAT_SCALE 64.0
+#define PRECIP_FIXED_VAPOR_SCALE 64.0
+#define PRECIP_FIXED_INTENSITY_SCALE 64.0
+#define PRECIP_FIXED_DEPOSITION_SCALE 64.0
+
 float finiteClamp(float value, float fallback, float minValue, float maxValue)
 {
   return (isnan(value) || isinf(value)) ? fallback : clamp(value, minValue, maxValue);

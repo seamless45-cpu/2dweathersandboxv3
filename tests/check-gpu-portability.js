@@ -16,10 +16,28 @@ for (const path of ['simShader.vert','dispShader.vert','realDispShader.vert','po
  assert.match(src,/layout\(location = 0\) in vec2 vertPosition;/);
  assert.match(src,/layout\(location = 1\) in vec2 vertTexCoord;/);
 }
-assert.match(app,/const compactPrecipitationFeedback = !gl\.getExtension\('EXT_float_blend'\)/);
+const boundary = fs.readFileSync('shaders/fragment/boundaryShader.frag','utf8');
+const universal = fs.readFileSync('shaders/fragment/universalDisplayShader.frag','utf8');
+const common = fs.readFileSync('shaders/common.glsl','utf8');
+assert.match(app,/const fixedPointPrecipitationFeedback = !gl\.getExtension\('EXT_float_blend'\)/);
 for(const format of ['gl.RGBA32F','gl.RG32F','gl.R32F'])
- assert(app.includes(`compactPrecipitationFeedback ? gl.RGBA16F : ${format}`));
-assert.match(app,/compactPrecipitationFeedback \? gl.HALF_FLOAT : gl.FLOAT/);
+ assert(app.includes(`fixedPointPrecipitationFeedback ? gl.RGBA16_SNORM : ${format}`));
+assert.match(app,/fixedPointPrecipitationFeedback \? gl.SHORT : gl.FLOAT/);
+assert.match(app,/preferredPrecipPointSize = fixedPointPrecipitationFeedback \? 4 : 12/);
+assert.match(app,/gl\.uniform1i\(gl\.getUniformLocation\(boundaryProgram, 'fixedPointFeedback'\)/);
+assert.match(app,/gl\.uniform1i\(gl\.getUniformLocation\(lightningLocationProgram, 'fixedPointFeedback'\)/);
+assert.match(app,/gl\.uniform1f\(getUniformLoc\(universalDisplayProgram, 'fixedPointScale'\)/);
+assert.match(boundary,/if \(fixedPointFeedback\)\s*precipFeedback \*= vec4\(/);
+assert.match(boundary,/if \(fixedPointFeedback\)\s*precipDeposition \*= vec2\(PRECIP_FIXED_DEPOSITION_SCALE\)/);
+assert.match(location,/if \(fixedPointFeedback\)\s*incomingRaw \*= vec4\(/);
+assert.match(precip,/uniform bool fixedPointFeedback/);
+assert.match(precip,/scalePrecipFeedback\(feedback\)/);
+assert.match(precip,/scalePrecipDeposition\(deposition\)/);
+assert.match(common,/PRECIP_FIXED_MASS_SCALE/);
+assert.match(common,/PRECIP_FIXED_DEPOSITION_SCALE/);
+for(const name of ['PRECIP_FIXED_MASS_SCALE 64.0','PRECIP_FIXED_HEAT_SCALE 64.0','PRECIP_FIXED_VAPOR_SCALE 64.0','PRECIP_FIXED_INTENSITY_SCALE 64.0','PRECIP_FIXED_DEPOSITION_SCALE 64.0'])
+ assert(common.includes(name), name);
+assert.match(universal,/fixedPointScale/);
 assert.match(app,/gl\.checkFramebufferStatus\(gl\.FRAMEBUFFER\) !== gl\.FRAMEBUFFER_COMPLETE/);
 assert.match(app,/gl\.copyBufferSubData\(gl\.COPY_READ_BUFFER, gl\.COPY_WRITE_BUFFER, 0, 0, values\.byteLength\)/);
 assert.match(app,/precipitationEven \? precipVertexBuffer_1 : precipVertexBuffer_0/);
@@ -28,9 +46,10 @@ assert.match(app,/gl\.uniform1f\(gl\.getUniformLocation\(precipitationProgram, '
 assert.match(precip,/compactFeedback \? 1\.0 : iterNum/);
 assert.match(precip,/compactFeedback \? vec4\(2\.0, 2\.0, 0\.0, 1\.0\)/);
 assert.match(location,/chargeParticleHit \? 1\.0 : max\(iterNum, 1\.0\)/);
-assert.match(app,/compactPrecipitationFeedback \? gl.RGBA : gl.RED, gl.FLOAT, 0\);/);
+assert.match(app,/fixedPointPrecipitationFeedback \|\| compactPrecipitationFeedback \? gl.RGBA : gl.RED,/);
+assert.match(app,/fixedPointPrecipitationFeedback \? gl.SHORT : gl.FLOAT/);
 assert.match(app,/enqueueRead\(cloudWallData, wallFrameBuff, gl.COLOR_ATTACHMENT2/);
-assert.match(app,/region\.data\[\(dataStart \+ x\) \* rainReadChannels\]/);
+assert.match(app,/decodeFixedPrecipitationAccumulation\(region\.data, regionWidth, regionHeight\)/);
 assert.match(app,/getParameter\(gl\.ALIASED_POINT_SIZE_RANGE\)/);
 assert.match(precip,/float pntSurface = pntSize \* pntSize/);
 assert.match(app,/gl\.pixelStorei\(gl\.UNPACK_ALIGNMENT, 1\);\s*gl\.texImage2D\([\s\S]*?artwork\.data\);\s*gl\.pixelStorei\(gl\.UNPACK_ALIGNMENT, 4\)/);
@@ -50,4 +69,4 @@ for(const iter of [1,65536,1000000]) {
  const restored=[sum[0]/n,sum[1]/n,iter,sum[2]/n];
  assert.deepStrictEqual(restored,[.5,.5,iter,3]);
 }
-console.log('GPU attribute, compact precipitation, metadata and memory checks passed');
+console.log('GPU attribute, fixed-point precipitation, metadata and memory checks passed');

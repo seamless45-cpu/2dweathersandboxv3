@@ -22,7 +22,8 @@ out vec4 lightningLocation;
 
 uniform float dryLapse;
 uniform vec4 artificialStrike;      // x, origin y, intensity, active
-uniform bool compactFeedback; // half-float feedback encodes count directly
+uniform bool compactFeedback; // fixed-point feedback encodes count directly
+uniform bool fixedPointFeedback; // decode normalized fixed-point feedback before use
 uniform float artificialStrikeVariant; // which kind of event a manual click queues (see app.js)
 uniform float simHeightMeters; // simulation height in meters, for physical strike ranges
 uniform vec2 artificialExtras; // (sourceX, tipY) for the lightning-generator discharge (variant 8); otherwise (0, -1)
@@ -336,6 +337,8 @@ void main()
   // every iteration, so anything in it was formed this iteration - and the count is
   // only used to average the position and the intensity.
   vec4 incomingRaw = texelFetch(precipFeedbackTex, ivec2(1, 0), 0);
+  if (fixedPointFeedback)
+    incomingRaw *= vec4(PRECIP_FIXED_MASS_SCALE, PRECIP_FIXED_HEAT_SCALE, PRECIP_FIXED_VAPOR_SCALE, PRECIP_FIXED_INTENSITY_SCALE);
   bool chargeArmed = complexChargeSeparationGate > 0.5;
   // When the charge model is armed it is the only natural strike source;
   // its feedback is count-encoded regardless of the droplet encoding.
