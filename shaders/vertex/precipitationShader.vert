@@ -31,7 +31,8 @@ uniform float dryLapse;
 uniform float iterNum;          // used as seed for random function
 uniform float legacyLightningGate; // 1.0 = legacy random lightning on, 0.0 = storm physics engine owns lightning
 uniform float numDroplets;      // total number of droplets
-uniform bool compactFeedback; // half-float fallback uses a count rather than summed iteration numbers
+uniform bool compactFeedback; // fixed-point fallback uses a count rather than summed iteration numbers
+uniform bool fixedPointFeedback; // true when blending is only available on normalized fixed-point targets
 uniform float precipPointSize; // limited by the GPU point-size range
 uniform float inactiveDroplets; // used to maintain constant spawnrate
 
@@ -71,6 +72,12 @@ bool isActive = true;
 bool spawned = false; // spawned in this iteration
 bool lightningSpawned = false;
 
+vec4 scalePrecipFeedback(vec4 value) { return vec4(value.x / PRECIP_FIXED_MASS_SCALE,
+                                                  value.y / PRECIP_FIXED_HEAT_SCALE,
+                                                  value.z / PRECIP_FIXED_VAPOR_SCALE,
+                                                  value.w / PRECIP_FIXED_INTENSITY_SCALE); }
+vec2 scalePrecipDeposition(vec2 value) { return value / PRECIP_FIXED_DEPOSITION_SCALE; }
+
 void disableDroplet()
 {
   newMass[WATER] = -2. - dropPosition.x; // disable droplet by making it negative and save position as seed for respawning
@@ -107,6 +114,8 @@ void main()
       feedback[MASS] = 1.0;
       gl_Position = compactFeedback ? vec4(2.0, 2.0, 0.0, 1.0) :
                     vec4(vec2(-1. + texelSize.x, -1. + texelSize.y), 0.0, 1.0);
+      if (fixedPointFeedback)
+        feedback = scalePrecipFeedback(feedback);
       position_out = newPos;
       mass_out = newMass;
       density_out = max(newDensity, 0.0);
@@ -404,6 +413,11 @@ void main()
 
     gl_Position = vec4(newPos, 0.0, 1.0);
   } // active
+
+  if (fixedPointFeedback) {
+    feedback = scalePrecipFeedback(feedback);
+    deposition = scalePrecipDeposition(deposition);
+  }
 
   position_out = newPos;
   mass_out = newMass;

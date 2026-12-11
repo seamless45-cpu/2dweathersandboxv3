@@ -14,6 +14,7 @@ uniform isampler2D wallTex;
 
 uniform int quantityIndex; // wich quantity to display
 uniform float dispMultiplier;
+uniform float fixedPointScale; // decodes fixed-point precipitation targets; 1 otherwise
 
 uniform vec3 view;   // Xpos  Ypos    Zoom
 uniform vec4 cursor; // xpos   Ypos  Size   type
@@ -27,7 +28,7 @@ void main()
   vec4 cell = texture(anyTex, texCoord);
   ivec2 wall = texture(wallTex, texCoord).xy;
 
-  float val = cell[quantityIndex] * dispMultiplier;
+  float val = cell[quantityIndex] * dispMultiplier * fixedPointScale;
 
   if (wall[1] == 0) {  // is wall
     switch (wall[0]) { // wall type
