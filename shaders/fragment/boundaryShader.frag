@@ -19,6 +19,8 @@ uniform sampler2D lightTex;
 uniform sampler2D precipFeedbackTex;
 uniform sampler2D precipDepositionTex;
 uniform bool fixedPointFeedback; // normalize fixed-point precipitation targets
+uniform vec4 precipFixedChannelScales; // decode scales; matches the encode side
+uniform float precipFixedDepositionScale; // decode scale for the deposition target
 
 // Vapor generators (User Interaction tool; placed like lightning rods). Each
 // generator is a mast whose tip emits water vapor into the cells around it.
@@ -102,7 +104,7 @@ void main()
 
   vec4 precipFeedback = texture(precipFeedbackTex, texCoord);
   if (fixedPointFeedback)
-    precipFeedback *= vec4(PRECIP_FIXED_MASS_SCALE, PRECIP_FIXED_HEAT_SCALE, PRECIP_FIXED_VAPOR_SCALE, PRECIP_FIXED_INTENSITY_SCALE);
+    precipFeedback *= precipFixedChannelScales;
 
 
   float realTemp = potentialToRealT(base[TEMPERATURE]);
@@ -674,7 +676,7 @@ void main()
 
       vec2 precipDeposition = texture(precipDepositionTex, texCoord).xy;
       if (fixedPointFeedback)
-        precipDeposition *= vec2(PRECIP_FIXED_DEPOSITION_SCALE);
+        precipDeposition *= vec2(precipFixedDepositionScale);
 
       vec4 lightAboveSurface = texture(lightTex, texCoordX0Yp); // sample cell above surface
 
