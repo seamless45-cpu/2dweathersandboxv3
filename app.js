@@ -676,11 +676,9 @@ const guiControls_default = {
   // on weak devices it chased a frame rate the hardware cannot reach. Saved
   // settings are never overridden; only the out-of-the-box default moved.
   autoFpsTarget : '60',
-  // Factory rendering uses 75% HDR and 50% bloom to reduce GPU fill cost.
-  // Presets remain selectable and saved settings are never overridden.
+  // Preserve native-resolution defaults and any explicitly saved settings.
   performancePreset : 'Custom',
-  // Balanced scene scale to reduce fill cost; saved settings still take precedence.
-  hdrQuality : '75%',
+  hdrQuality : '100%',
   spatialUpscalingEnabled : false, // explicit opt-in to a lower HDR render resolution
   // Zoomed-out 2x HDR renders the scene at 2x canvas size below ~0.75 zoom (4x the scene
   // pixels, plus a 2x coverage re-render — the lightning looks sharper but the fill cost
@@ -690,7 +688,7 @@ const guiControls_default = {
   // textures (the lightning bolt tiles and the noise texture). Off by default;
   // off falls back to the plain trilinear path. Bounded either way.
   anisotropicFiltering : false,
-  bloomQuality : '50%',
+  bloomQuality : '100%',
   bloomEnabled : true,
   filmicToneMapping : false,
   fxaaEnabled : false,
@@ -1114,19 +1112,11 @@ let bloomFBOs = [];
 let ambientLightFBOs = [];
 let emittedLightFBO;
 let ambientLightDirty = true;
-let hdrRenderScale = 0.75;
-let bloomRenderScale = 0.5;
+let hdrRenderScale = 1.0;
+let bloomRenderScale = 1.0;
 // Single source of truth for the HDR/bloom quality scales; the FBO creation
 // code needs it too when it degrades gracefully on small GPUs.
 const RENDER_QUALITY_SCALES = {'25%': 0.25, '35%': 0.35, '50%': 0.5, '60%': 0.6, '75%': 0.75, '85%': 0.85, '100%': 1.0, '150%': 1.5, '200%': 2.0};
-function renderQualityLabelForScale(scale)
-{
-  for (const key of Object.keys(RENDER_QUALITY_SCALES))
-    if (Math.abs(RENDER_QUALITY_SCALES[key] - scale) < 1e-6)
-      return key;
-  return null;
-}
-
 const uniformLocationCache = new WeakMap();
 function getUniformLoc(program, name)
 {
@@ -1735,7 +1725,9 @@ function createPrecipitationCountReadback(gl, numDroplets, compact)
 function createHdrFBO()
 {
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-  const requested = hdrRenderScale * (guiControls && guiControls.spatialUpscalingEnabled ? 2 / 3 : 1);
+  // Retry the user's requested quality on resize even after a hardware fallback.
+  const preferred = guiControls && RENDER_QUALITY_SCALES[guiControls.hdrQuality];
+  const requested = (preferred || hdrRenderScale) * (guiControls && guiControls.spatialUpscalingEnabled ? 2 / 3 : 1);
   // texImage2D beyond MAX_TEXTURE_SIZE fails silently and leaves an incomplete
   // framebuffer - which used to leave a black canvas with no message anywhere.
   // Try the requested scale, then step down until the device can render it.
@@ -1753,11 +1745,10 @@ function createHdrFBO()
         hdrFBO.dispose();
       hdrFBO = candidate;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      hdrRenderScale = preferred || hdrRenderScale;
       if (scale != requested && !(guiControls && guiControls.spatialUpscalingEnabled)) {
         hdrRenderScale = scale;
-        const label = renderQualityLabelForScale(scale);
-        if (label && guiControls)
-          guiControls.hdrQuality = label;
+        // Keep the chosen setting unchanged; only the active target is reduced.
         console.warn(`This device cannot render a ${Math.round(requested * 100)}% HDR target; using ${Math.round(scale * 100)}% instead.`);
       }
       return true;
@@ -5880,9 +5871,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     guiControls = { ...guiControls_default, ...parsedGuiControls }; // load settings object
     const renderQualityScales = RENDER_QUALITY_SCALES;
     if (!Object.prototype.hasOwnProperty.call(renderQualityScales, guiControls.hdrQuality))
-      guiControls.hdrQuality = '75%';
+      guiControls.hdrQuality = guiControls_default.hdrQuality;
     if (!Object.prototype.hasOwnProperty.call(renderQualityScales, guiControls.bloomQuality))
-      guiControls.bloomQuality = '50%';
+      guiControls.bloomQuality = guiControls_default.bloomQuality;
     if (!['right', 'left'].includes(guiControls.windPushDirection))
       guiControls.windPushDirection = 'right';
     guiControls.windPushSetTemperature = guiControls.windPushSetTemperature === true;
@@ -8719,8 +8710,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.2'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.2')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.3'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.3')
   ]);
 
   const [
@@ -9733,7 +9724,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.2');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.3');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12429,7 +12420,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.2');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.3');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
