@@ -2,9 +2,9 @@
 //  - the default framebuffer is created with antialias: false (everything drawn
 //    into it is a fullscreen triangle; the post pass owns AA) and
 //    desynchronized: true (compositor latency hint)
-//  - no clear ahead of fullscreen passes that overwrite every fragment
-//    (no gl.clear(gl.COLOR_BUFFER_BIT) in the frame prelude; no scene
-//    attachment-0/2 clears; no bloom bright-pass clear); the two required
+//  - no unconditional clear ahead of passes that cover every fragment
+//    (world meshes need conditional clears when zoom or pan exposes a margin;
+//    the fullscreen post and bloom passes do not); the two required
 //    additive-accumulation clears (scene attachment 3 coverage mask, ambient
 //    pyramid base) must remain
 //  - the CAPE hover tooltip sample never blocks the pipeline (fenced PBO)
@@ -18,15 +18,14 @@ const assert = require('assert');
 assert.match(app, /desynchronized\s*:\s*true/);
 assert.match(app, /antialias\s*:\s*false/);
 
-// 2. No GL_COLOR_BUFFER_BIT clear remains ahead of the scene passes: the only
-//    allowed incidental clears are the ambient accumulation target and the
-//    init paths. Assert the specific removed sequences are gone.
+// 2. Keep unconditional redundant fullscreen clears out. View-dependent world
+//    mesh edge clears are necessary and are tested in check-display-coverage.
 assert(!/gl\.bindFramebuffer\(gl\.FRAMEBUFFER, null\);\s*\/\/ null is canvas[^\n]*\n\s*gl\.viewport\(0, 0, canvas\.width, canvas\.height\);\s*\n\s*gl\.clearColor/.test(app),
   'frame prelude must not clear the canvas');
 assert(!/isolateBrightPartsProgram[\s\S]{0,400}?gl\.clear\(gl\.COLOR_BUFFER_BIT\)/.test(app),
   'bloom bright pass must not clear first');
 assert(!/hasLightningCoverage[\s\S]{0,400}?gl\.clear\(gl\.COLOR_BUFFER_BIT\)/.test(app),
-  'scene FBO attachment 0 must not be cleared ahead of the sky pass');
+  'do not add an unconditional gl.clear ahead of the sky pass');
 // The additive coverage mask clear (alpha=0.0 output under ONE, ONE_MINUS_SRC_ALPHA)
 assert.match(app, /gl\.clearBufferfv\(gl\.COLOR, 3, clearLightningBloom\)/);
 

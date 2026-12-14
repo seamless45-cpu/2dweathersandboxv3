@@ -1,0 +1,15 @@
+'use strict';
+const fs=require('fs'),assert=require('assert'),vm=require('vm');
+const app=fs.readFileSync('app.js','utf8');
+const start=app.indexOf('function displayMeshCoversViewport('),end=app.indexOf('\n}',start)+2;
+assert(start>=0);const c={};vm.createContext(c);vm.runInContext(app.slice(start,end),c);
+const covers=c.displayMeshCoversViewport;
+assert(!covers(0,0,.5,1,45,2,.5), 'zoomed out no-wrap has side margins');
+assert(covers(0,0,1,3,45,2,.5), 'zoomed-in wrap covers the screen');
+assert(!covers(3,0,1,3,45,2,.5), 'panning can expose a wrapped-world edge');
+assert(!covers(0,10,1,3,1,2,.5), 'diagnostic display can expose top/bottom');
+assert(!covers(NaN,0,1,3,1,2,.5));
+assert.match(app,/if \(!skyCoversViewport\) \{[\s\S]*?clearBufferfv\(gl\.COLOR, 0, clearDisplayBackground\);[\s\S]*?clearBufferfv\(gl\.COLOR, 2, clearDisplayBackground\);/);
+assert.match(app,/Diagnostics draw a transformed[\s\S]*?if \(!displayMeshCoversViewport[\s\S]*?clearBufferfv\(gl\.COLOR, 0, clearDisplayBackground\)/);
+assert.match(app,/build: APP_BUILD/);assert.match(app,/wrapHorizontally: guiControls\.wrapHorizontally/);
+console.log('Display coverage accounts for zoom, pan, both mesh heights and profile version.');

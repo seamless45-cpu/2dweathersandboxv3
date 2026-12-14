@@ -738,6 +738,22 @@ const artificialVariantUniforms = {
 
 var horizontalDisplayMult = 3.0; // 3.0 to cover srceen while zoomed out
 
+// The display vertices are view-transformed world meshes, not fullscreen
+// quads. When they do not cover the viewport, old framebuffer contents must
+// be cleared before drawing. Match dispShader.vert / realDispShader.vert.
+function displayMeshCoversViewport(viewX, viewY, zoom, xMult, yMult, simAspect, canvasAspect)
+{
+  if (!Number.isFinite(viewX) || !Number.isFinite(viewY) || !Number.isFinite(zoom) ||
+      !Number.isFinite(xMult) || !Number.isFinite(yMult) || !Number.isFinite(simAspect) ||
+      !Number.isFinite(canvasAspect) || zoom <= 0 || simAspect <= 0 || canvasAspect <= 0) return false;
+  const left = (viewX - xMult) * zoom;
+  const right = (viewX + xMult) * zoom;
+  const bottom = (viewY * simAspect - yMult) * zoom * canvasAspect / simAspect;
+  const top = (viewY * simAspect + yMult) * zoom * canvasAspect / simAspect;
+  // A tiny conservative margin prevents pixel-edge rounding from leaking a stripe.
+  return left <= -1.001 && right >= 1.001 && bottom <= -1.001 && top >= 1.001;
+}
+
 var guiControls;
 var windPushControlsVisibilityUpdater = function() {};
 var applySuperSharpDetail = function() {};
@@ -1978,6 +1994,7 @@ function ensureLightningBloomTarget(enabled)
 }
 
 const clearLightningBloom = new Float32Array([0, 0, 0, 0]);
+const clearDisplayBackground = new Float32Array([0, 0, 0, 1]);
 
 function createBloomFBOs()
 {
@@ -5745,7 +5762,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   if (gpuProfilerEnabled) {
     sceneContrastProfiler = gpuProfiler;
     window.weatherPerformanceReport = () => ({...gpuProfiler.report(),
-      simulation: [sim_res_x, sim_res_y], canvas: [canvas.width, canvas.height],
+      build: APP_BUILD, simulation: [sim_res_x, sim_res_y], canvas: [canvas.width, canvas.height],
+      wrapHorizontally: guiControls.wrapHorizontally,
       iterationsPerFrame: guiControls.IterPerFrame, zoom: cam.curZoom,
       profileMode: gpuProfileMode, hdrQuality: guiControls.hdrQuality,
       hdrTarget: hdrFBO ? [hdrFBO.width, hdrFBO.height] : null,
@@ -8789,8 +8807,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.6'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.6')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.7'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.7')
   ]);
 
   const [
@@ -9806,7 +9824,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.6');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.7');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11222,9 +11240,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.useProgram(realisticDisplayProgram);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); // null is canvas. Realistic modes rebind to the HDR target; the diagnostic display modes below draw straight into this binding, so it must stay.
     gl.viewport(0, 0, canvas.width, canvas.height);
-    // No clear here: every path that reaches the canvas overwrites every
-    // fragment with a fullscreen triangle (the post pass, or the diagnostic
-    // display programs), so clearing first was one wasted full-canvas pass.
+    // The realistic post pass covers the canvas. Diagnostic world meshes may
+    // not; their conditional clear is performed after the view is calculated.
 
 
     gl.activeTexture(gl.TEXTURE0);
@@ -11394,9 +11411,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // lightning attachment or contact halo. Saved bloom settings are untouched.
       const hasLightningBloom = ensureLightningBloomTarget(false);
       const hasLightningCoverage = ensureLightningCoverageTarget(sceneHdrFBO);
+      const skyCoversViewport = displayMeshCoversViewport(renderViewX, renderViewY, cam.curZoom,
+        horizontalDisplayMult, 45.0, sim_aspect, canvas_aspect);
+      if (!skyCoversViewport) {
+        // The sky uses a transformed world mesh, not a fullscreen pass. Clear
+        // both scene and lightning background where that mesh cannot draw.
+        gl.drawBuffers(hasLightningCoverage ? [gl.COLOR_ATTACHMENT0, gl.NONE, gl.COLOR_ATTACHMENT2] : [gl.COLOR_ATTACHMENT0]);
+        gl.clearBufferfv(gl.COLOR, 0, clearDisplayBackground);
+        if (hasLightningCoverage) gl.clearBufferfv(gl.COLOR, 2, clearDisplayBackground);
+      }
       if (hasLightningCoverage) {
-        // Attachment 2 (lightning background) is written unblended by the sky
-        // pass on every fragment, so no pre-clear is needed. Attachment 3
+        // Attachment 2 is cleared above only when the sky does not cover it.
+        // Attachment 3
         // (coverage mask) is written only by the realistic pass with alpha
         // exactly 0.0 under ONE, ONE_MINUS_SRC_ALPHA blending — i.e. an
         // additive accumulation onto the previous content — so it MUST start
@@ -11409,10 +11435,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.clearBufferfv(gl.COLOR, 1, clearLightningBloom);
       }
       gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-      // No attachment-0 clear: the sky pass is a fullscreen triangle without a
-      // single discard — every fragment is overwritten before the additive
-      // realistic pass blends on top of it — so clearing first was a whole
-      // extra canvas-sized FP16 pass per frame.
+      // Covered views need no extra clear; uncovered views were cleared above.
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, baseTexture_1);
@@ -11719,6 +11742,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
 
     } else {
+      // Diagnostics draw a transformed one-height world mesh directly to the
+      // default framebuffer; clear uncovered margins instead of showing old frames.
+      if (!displayMeshCoversViewport(renderViewX, renderViewY, cam.curZoom,
+                                    horizontalDisplayMult, 1.0, sim_aspect, canvas_aspect)) {
+        gl.drawBuffers([gl.BACK]);
+        gl.clearBufferfv(gl.COLOR, 0, clearDisplayBackground);
+      }
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, baseTexture_1);
       gl.activeTexture(gl.TEXTURE1);
@@ -12521,7 +12551,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.6');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.7');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
