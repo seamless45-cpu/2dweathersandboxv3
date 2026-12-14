@@ -357,93 +357,99 @@ void bilerpWallVisPair(sampler2D firstTex, sampler2D secondTex, isampler2D wallT
 }
 
 
-// Scene-only lazy base sampling; the generic pair remains available to other displays.
+// Scene-only lazy base/water sampling; the generic pair remains available to other displays.
 void bilerpWallVisScene(sampler2D firstTex, sampler2D secondTex, isampler2D wallTex, vec2 pos,
-                    bool vectorsEnabled, out vec4 first, out vec4 second, out ivec4 nearestWall)
+                    bool vectorsEnabled, out vec4 first, out vec4 second, out ivec4 nearestWall,
+                    out vec2 nearestCellUV)
 {
-  vec2 st = pos - vec2(0.5); // calc pixel coordinats
+  vec2 st = pos - vec2(0.5); // calc pixel coordinates
 
   vec2 ipos = vec2(floor(st));
   vec2 fpos = fract(st);
 
-  vec4 a2 = texture(secondTex, (ipos + vec2(0.5, 0.5)) / resolution);
-  vec4 b2 = texture(secondTex, (ipos + vec2(1.5, 0.5)) / resolution);
-  vec4 c2 = texture(secondTex, (ipos + vec2(0.5, 1.5)) / resolution);
-  vec4 d2 = texture(secondTex, (ipos + vec2(1.5, 1.5)) / resolution);
+  vec2 uv00 = (ipos + vec2(0.5, 0.5)) * texelSize;
+  vec2 uv10 = uv00 + vec2(texelSize.x, 0.0);
+  vec2 uv01 = uv00 + vec2(0.0, texelSize.y);
+  vec2 uv11 = uv00 + texelSize;
 
-  ivec4 wa = texture(wallTex, (ipos + vec2(0.5, 0.5)) / resolution);
-  ivec4 wb = texture(wallTex, (ipos + vec2(1.5, 0.5)) / resolution);
-  ivec4 wc = texture(wallTex, (ipos + vec2(0.5, 1.5)) / resolution);
-  ivec4 wd = texture(wallTex, (ipos + vec2(1.5, 1.5)) / resolution);
+  ivec4 wa = texture(wallTex, uv00);
+  ivec4 wb = texture(wallTex, uv10);
+  ivec4 wc = texture(wallTex, uv01);
+  ivec4 wd = texture(wallTex, uv11);
+
+  nearestWall = fpos.x < 0.5 ? (fpos.y < 0.5 ? wa : wc)
+                             : (fpos.y < 0.5 ? wb : wd);
+  nearestCellUV = fpos.x < 0.5 ? (fpos.y < 0.5 ? uv00 : uv01)
+                               : (fpos.y < 0.5 ? uv10 : uv11);
+
+  first = vec4(0.0);
+  second = vec4(0.0);
+  if (nearestWall[1] == 0) {
+    // Wall pixels snap every interpolation weight onto the nearest cell.
+    // Defer the single waterTex fetch to the display shader, which skips it
+    // completely for deep rock, runway surface, and deep water.
+    return;
+  }
 
   float mixAB = fpos.x;
   float mixCD = fpos.x;
   float mixAB_CD = fpos.y;
 
-  bool isWall = false;
+  if (wa[1] == 0)
+    mixAB = 1.;
+  else if (wb[1] == 0)
+    mixAB = 0.;
 
-  // find nearest cell and check if it's wall
-  if (mixAB_CD < 0.5) {
-    if (mixAB < 0.5) { // A
-      if (wa[1] == 0) {
-        mixAB_CD = 0.;
-        mixAB = 0.;
-        isWall = true;
-      }
-    } else { // B
-      if (wb[1] == 0) {
-        mixAB_CD = 0.;
-        mixAB = 1.;
-        isWall = true;
-      }
-    }
+  if (wc[1] == 0)
+    mixCD = 1.;
+  else if (wd[1] == 0)
+    mixCD = 0.;
+
+  if (wa[1] == 0 && wb[1] == 0)
+    mixAB_CD = 1.;
+  else if (wc[1] == 0 && wd[1] == 0)
+    mixAB_CD = 0.;
+
+  // Skip waterTex taps whose effective bilinear weight is 0 or 1 (saves 2-3 RGBA32F fetches near ground).
+  if (mixAB_CD <= 0.0) {
+    if (mixAB <= 0.0) second = texture(secondTex, uv00);
+    else if (mixAB >= 1.0) second = texture(secondTex, uv10);
+    else second = mix(texture(secondTex, uv00), texture(secondTex, uv10), mixAB);
+  } else if (mixAB_CD >= 1.0) {
+    if (mixCD <= 0.0) second = texture(secondTex, uv01);
+    else if (mixCD >= 1.0) second = texture(secondTex, uv11);
+    else second = mix(texture(secondTex, uv01), texture(secondTex, uv11), mixCD);
   } else {
-    if (mixCD < 0.5) { // C
-      if (wc[1] == 0) {
-        mixAB_CD = 1.;
-        mixCD = 0.;
-        isWall = true;
-      }
-    } else { // D
-      if (wd[1] == 0) {
-        mixAB_CD = 1.;
-        mixCD = 1.;
-        isWall = true;
-      }
-    }
+    vec4 ab2 = mixAB <= 0.0 ? texture(secondTex, uv00)
+             : (mixAB >= 1.0 ? texture(secondTex, uv10)
+             : mix(texture(secondTex, uv00), texture(secondTex, uv10), mixAB));
+    vec4 cd2 = mixCD <= 0.0 ? texture(secondTex, uv01)
+             : (mixCD >= 1.0 ? texture(secondTex, uv11)
+             : mix(texture(secondTex, uv01), texture(secondTex, uv11), mixCD));
+    second = mix(ab2, cd2, mixAB_CD);
   }
 
-  if (!isWall) { // prevent mixing from wall
-    if (wa[1] == 0)
-      mixAB = 1.;
-    else if (wb[1] == 0)
-      mixAB = 0.;
-
-    if (wc[1] == 0)
-      mixCD = 1.;
-    else if (wd[1] == 0)
-      mixCD = 0.;
-
-    if (wa[1] == 0 && wb[1] == 0)
-      mixAB_CD = 1.;
-    else if (wc[1] == 0 && wd[1] == 0)
-      mixAB_CD = 0.;
-  }
-
-  second = mix(mix(a2, b2, mixAB), mix(c2, d2, mixCD), mixAB_CD);
-  nearestWall = fpos.x < 0.5 ? (fpos.y < 0.5 ? wa : wc)
-                             : (fpos.y < 0.5 ? wb : wd);
-  // Air needs the base field only for rainbows, tree wind lean and optional
-  // velocity arrows. Ground colors use water/wall alone. Keep the same
-  // interpolation weights whenever a base sample is needed.
+  // Air needs the base field only for rainbows, tree wind lean (1 cell above ground)
+  // and optional velocity arrows. Keep the exact same interpolation weights.
   bool needsBase = nearestWall[1] != 0 &&
-    (vectorsEnabled || second[2] != 0.0 || (nearestWall[2] >= 1 && nearestWall[2] <= 2));
-  first = vec4(0.0);
+    (vectorsEnabled || second[2] != 0.0 || nearestWall[2] == 1);
   if (needsBase) {
-    vec4 a = texture(firstTex, (ipos + vec2(0.5, 0.5)) / resolution);
-    vec4 b = texture(firstTex, (ipos + vec2(1.5, 0.5)) / resolution);
-    vec4 c = texture(firstTex, (ipos + vec2(0.5, 1.5)) / resolution);
-    vec4 d = texture(firstTex, (ipos + vec2(1.5, 1.5)) / resolution);
-    first = mix(mix(a, b, mixAB), mix(c, d, mixCD), mixAB_CD);
+    if (mixAB_CD <= 0.0) {
+      if (mixAB <= 0.0) first = texture(firstTex, uv00);
+      else if (mixAB >= 1.0) first = texture(firstTex, uv10);
+      else first = mix(texture(firstTex, uv00), texture(firstTex, uv10), mixAB);
+    } else if (mixAB_CD >= 1.0) {
+      if (mixCD <= 0.0) first = texture(firstTex, uv01);
+      else if (mixCD >= 1.0) first = texture(firstTex, uv11);
+      else first = mix(texture(firstTex, uv01), texture(firstTex, uv11), mixCD);
+    } else {
+      vec4 a = mixAB <= 0.0 ? texture(firstTex, uv00)
+             : (mixAB >= 1.0 ? texture(firstTex, uv10)
+             : mix(texture(firstTex, uv00), texture(firstTex, uv10), mixAB));
+      vec4 c = mixCD <= 0.0 ? texture(firstTex, uv01)
+             : (mixCD >= 1.0 ? texture(firstTex, uv11)
+             : mix(texture(firstTex, uv01), texture(firstTex, uv11), mixCD));
+      first = mix(a, c, mixAB_CD);
+    }
   }
 }

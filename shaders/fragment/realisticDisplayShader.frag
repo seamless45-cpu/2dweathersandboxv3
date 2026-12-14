@@ -93,6 +93,16 @@ uniform float originalBoltBottomU; // original artwork ground contact for rod al
 vec4 base, water;
 ivec4 wall;
 float lightIntensity;
+vec2 lightSampleCoord;
+bool lightIntensityLoaded;
+
+void ensureLightIntensity()
+{
+  if (!lightIntensityLoaded) {
+    lightIntensity = texture(lightTex, lightSampleCoord)[0] / standardSunBrightness;
+    lightIntensityLoaded = true;
+  }
+}
 
 vec3 color;
 float opacity = 1.0;
@@ -119,10 +129,10 @@ vec4 lightningArcSeeds01, lightningArcSeeds23;
 vec4 lightningCloudShape, lightningCloudCurve;
 
 
-const vec3 bareDrySoilCol = pow(vec3(0.85, 0.60, 0.40), vec3(GAMMA));
-const vec3 bareWetSoilCol = pow(vec3(0.5, 0.2, 0.1), vec3(GAMMA));
-const vec3 greenGrassCol = pow(vec3(0.0, 0.7, 0.2), vec3(GAMMA));
-const vec3 dryGrassCol = pow(vec3(0.843, 0.588, 0.294), vec3(GAMMA));
+const vec3 bareDrySoilCol = vec3(0.85, 0.60, 0.40) * vec3(0.85, 0.60, 0.40);
+const vec3 bareWetSoilCol = vec3(0.5, 0.2, 0.1) * vec3(0.5, 0.2, 0.1);
+const vec3 greenGrassCol = vec3(0.0, 0.7, 0.2) * vec3(0.0, 0.7, 0.2);
+const vec3 dryGrassCol = vec3(0.843, 0.588, 0.294) * vec3(0.843, 0.588, 0.294);
 
 
 vec4 surfaceTexture(int index, vec2 pos)
@@ -778,41 +788,52 @@ vec4 computeAirColor(vec2 bndFragCoord)
   // fragmentColor = vec4(vec3(light),1); return; // View light texture for debugging
 
   float cloudwater = water[CLOUD];
-
-  vec3 cloudCol = vec3(1.0 / (cloudwater * 0.005 + 1.0)); // 0.10 white to black
+  float precip = water[PRECIPITATION];
+  float smoke = water[SMOKE];
 
   float cloudDensity = max(cloudwater * 13.6, 0.0);
+  float opacity = 0.0;
+  vec3 color = vec3(0.0);
 
-  float totalDensity = cloudDensity + water[PRECIPITATION] * 0.8; // visualize precipitation
+  if (cloudDensity > 0.0 || precip > 0.0 || smoke > 0.0) {
+    float totalDensity = cloudDensity + precip * 0.8; // visualize precipitation
+    float cloudOpacity = totalDensity > 0.0 ? clamp(1.0 - (1.0 / (1.0 + totalDensity)), 0.0, 1.0) : 0.0;
 
-  // float cloudOpacity = clamp(cloudwater * 4.0, 0.0, 1.0);
-  float cloudOpacity = clamp(1.0 - (1.0 / (1. + totalDensity)), 0.0, 1.0);
+    if (smoke <= 0.0) {
+      // Pure cloud/precipitation (most non-clear air): skip smoke/fire math and blend division.
+      opacity = cloudOpacity;
+      if (opacity > 1e-4)
+        color = vec3(1.0 / (cloudwater * 0.005 + 1.0));
+    } else {
+      vec3 cloudCol = vec3(1.0 / (cloudwater * 0.005 + 1.0)); // 0.10 white to black
+      const vec3 smokeThinCol = vec3(0.8, 0.51, 0.26);
+      const vec3 smokeThickCol = vec3(0., 0., 0.);
 
-  const vec3 smokeThinCol = vec3(0.8, 0.51, 0.26);
-  const vec3 smokeThickCol = vec3(0., 0., 0.);
+      float smokeOpacity = clamp(1. - (1. / (smoke + 1.)), 0.0, 1.0);
+      float fireIntensity = clamp((smokeOpacity - 0.8) * 25., 0.0, 1.0);
 
+      vec3 smokeOrFireCol = mix(smokeThinCol, smokeThickCol, smokeOpacity);
+      // The fire mix has zero weight below the ignition threshold. Skip HSV
+      // conversion in clear air and non-burning smoke without changing its color.
+      if (fireIntensity > 0.0) {
+        vec3 fireCol = hsv2rgb(vec3(fireIntensity * 0.008, 0.98, 5.0));
+        smokeOrFireCol = mix(smokeOrFireCol, fireCol, fireIntensity);
+      }
 
-  float smokeOpacity = clamp(1. - (1. / (water[SMOKE] + 1.)), 0.0, 1.0);
-  float fireIntensity = clamp((smokeOpacity - 0.8) * 25., 0.0, 1.0);
+      shadowLight += fireIntensity * 2.5; // 1.5
 
-  vec3 smokeOrFireCol = mix(smokeThinCol, smokeThickCol, smokeOpacity);
-  // The fire mix has zero weight below the ignition threshold. Skip HSV
-  // conversion in clear air and non-burning smoke without changing its color.
-  if (fireIntensity > 0.0) {
-    vec3 fireCol = hsv2rgb(vec3(fireIntensity * 0.008, 0.98, 5.0));
-    smokeOrFireCol = mix(smokeOrFireCol, fireCol, fireIntensity);
+      opacity = 1. - (1. - smokeOpacity) * (1. - cloudOpacity); // alpha blending
+      // With no smoke and no cloud, opacity and both terms are exactly 0 — the
+      // plain 0/0 that GLSL turns into NaN. Clear air then carries a NaN color
+      // (some engines smear it over the thresholded bright pass). Use the
+      // distributed form and keep it a real zero instead.
+      if (opacity > 1e-4) {
+        color = cloudOpacity > 0.0
+          ? (smokeOrFireCol * smokeOpacity + cloudCol * cloudOpacity * (1. - smokeOpacity)) / opacity
+          : smokeOrFireCol;
+      }
+    }
   }
-
-  shadowLight += fireIntensity * 2.5;                                                                                 // 1.5
-
-  float opacity = 1. - (1. - smokeOpacity) * (1. - cloudOpacity);                                                     // alpha blending
-  // With no smoke and no cloud, opacity and both terms are exactly 0 — the
-  // plain 0/0 that GLSL turns into NaN. Clear air then carries a NaN color
-  // (some engines smear it over the thresholded bright pass). Use the
-  // distributed form and keep it a real zero instead.
-  vec3 color = opacity > 1e-4
-    ? (smokeOrFireCol * smokeOpacity + cloudCol * cloudOpacity * (1. - smokeOpacity)) / opacity // color blending
-    : vec3(0.0);
 
 
 // The light a stroke throws on the clouds around it: one tight lobe and one wide
@@ -969,7 +990,8 @@ vec4 getAirColor(vec2 fragCoordIn)
 {
   vec2 bndFragCoord = vec2(fragCoordIn.x, clamp(fragCoordIn.y, 0., resolution.y)); // bound y within range
   bilerpWallVisPair(baseTex, waterTex, wallTex, bndFragCoord, base, water, wall);
-  lightIntensity = texture(lightTex, bndFragCoord * texelSize)[0] / standardSunBrightness;
+  lightSampleCoord = bndFragCoord * texelSize;
+  lightIntensityLoaded = false;
   return computeAirColor(bndFragCoord);
 }
 
@@ -990,6 +1012,9 @@ void main()
   lightningEmission = vec3(0.0);
   onLight = vec3(0.0);
   rodGlow = vec3(0.0);
+  lightIntensity = 0.0;
+  lightSampleCoord = texCoord;
+  lightIntensityLoaded = false;
   lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
   // Precise per-pixel terrain coverage for the flash: how much solid geometry
   // stands in front of this fragment, from the same wall data the silhouette is
@@ -1008,32 +1033,40 @@ void main()
     }
     opacity = 0.0;
     lightIntensity = 0.0;
+    lightIntensityLoaded = true;
     shadowLight = minShadowLight;
   } else if (texCoord.y < 0.) { // < texelSize.y below simulation area
     terrainOcclusion = 1.0;
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
     wall = texture(wallTex, bndFragCoord * texelSize);                           // texCoord
-    water = bilerpWallVis(waterTex, wallTex, bndFragCoord);
     shadowLight = minShadowLight;
 
     float depth = float(-wall[VERT_DISTANCE]) - fragCoord.y; // -1.0?
+    if (depth >= 3.34) {
+      color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+    } else {
+      water = bilerpWallVis(waterTex, wallTex, bndFragCoord);
+      color = getWallColor(depth);
+    }
 
-    color = getWallColor(depth);
-
-    lightIntensity = texture(lightTex, vec2(texCoord.x, texelSize.y))[0] / standardSunBrightness; // sample lowest part of sim area
-    lightIntensity *= pow(0.5, -fragCoord.y);                                                     // 0.5 should be same as in lightingshader deeper is darker
+    if (fragCoord.y <= -127.0) {
+      lightIntensity = 0.0;
+    } else {
+      lightIntensity = texture(lightTex, vec2(texCoord.x, texelSize.y))[0] / standardSunBrightness; // sample lowest part of sim area
+      lightIntensity *= exp2(fragCoord.y);                                                          // 0.5 should be same as in lightingshader deeper is darker
+    }
+    lightIntensityLoaded = true;
 
   } else {
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
-    bilerpWallVisScene(baseTex, waterTex, wallTex, bndFragCoord, displayVectorField != 0.0, base, water, wall);
-    lightIntensity = texture(lightTex, bndFragCoord * texelSize)[0] / standardSunBrightness;
+    vec2 nearestCellUV;
+    bilerpWallVisScene(baseTex, waterTex, wallTex, bndFragCoord, displayVectorField != 0.0, base, water, wall, nearestCellUV);
+    lightSampleCoord = bndFragCoord * texelSize;
 
     shadowLight = minShadowLight;
 
     if (wall[DISTANCE] == 0) { // is wall
       terrainOcclusion = 1.0;
-      ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
-      ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
 
       switch (wall[TYPE]) {
       // case WALLTYPE_INERT:
@@ -1063,48 +1096,56 @@ void main()
     case WALLTYPE_INDUSTRIAL:
     case WALLTYPE_FIRE:
     case WALLTYPE_LAND:
+    {
+      ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
+      ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
 
       // horizontally interpolate depth value
       float interpDepth = mix(mix(float(-wallXmY0[VERT_DISTANCE]), float(-wall[VERT_DISTANCE]), clamp(fract(fragCoord.x) + 0.5, 0.5, 1.)), float(-wallXpY0[VERT_DISTANCE]), clamp(fract(fragCoord.x) - 0.5, 0., 0.5));
       float depth = interpDepth - fract(fragCoord.y); // - 1.0 ?
 
-      color = getWallColor(depth);
-
+      if (depth >= 3.34) {
+        color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+      } else {
+        water = texture(waterTex, nearestCellUV);
+        color = getWallColor(depth);
+      }
       break;
+    }
     case WALLTYPE_SUPER_LAKE: // super lake: same sea, noticeably deeper water color
     case WALLTYPE_WATER:
 
       // Waves only decide whether a surface cell is air. Deep water never
-      // uses them, so avoid ten sine evaluations and the wind fetch there.
+      // uses them, so avoid sine evaluations and the wind fetch there.
       bool aboveWaterSurface = false;
       if (wall[VERT_DISTANCE] == 0) {
-        // Precomputed values (tweak to taste)
-        // Frequencies
-        const int numWaveComp = 5;
-        const float freqs[numWaveComp] = float[numWaveComp](2.3, 3.7, 5.1, 7.6, 21.7);
-        // Amplitudes
-        const float amps[numWaveComp] = float[numWaveComp](0.05, 0.03, 0.02, 0.015, 0.004);
-        // Speeds
-        const float speeds[numWaveComp] = float[numWaveComp](0.006, 0.011, 0.018, 0.025, 0.05);
-        // Phases (in radians)
-        const float phases[numWaveComp] = float[numWaveComp](1.2, 3.9, 0.7, 5.1, 3.1);
-
-        // Sum up the components
-        float waveSignalL = 0.0;
-        float waveSignalR = 0.0;
-
-        for (int i = 0; i < numWaveComp; i++) {
-          waveSignalL += sin(fragCoord.x * freqs[i] + iterNum * speeds[i] + phases[i]) * amps[i];
-          waveSignalR += sin(fragCoord.x * freqs[i] - iterNum * speeds[i] + phases[i]) * amps[i];
-        }
-
         vec4 baseX0Yp = texture(baseTex, texCoordX0Yp);
         float windSpeed = baseX0Yp[VX] * 10.;
 
-        // combine based on wind direction
-        float waterLevel = 0.8 + waveSignalL * max(-windSpeed, 0.) + waveSignalR * max(windSpeed, 0.);
+        // Precomputed values (tweak to taste)
+        const int numWaveComp = 5;
+        const float freqs[numWaveComp] = float[numWaveComp](2.3, 3.7, 5.1, 7.6, 21.7);
+        const float amps[numWaveComp] = float[numWaveComp](0.05, 0.03, 0.02, 0.015, 0.004);
+        const float speeds[numWaveComp] = float[numWaveComp](0.006, 0.011, 0.018, 0.025, 0.05);
+        const float phases[numWaveComp] = float[numWaveComp](1.2, 3.9, 0.7, 5.1, 3.1);
 
-        aboveWaterSurface = fract(fragCoord.y) > waterLevel;
+        // Only evaluate the active wind direction (5 sin() calls instead of 10, or 0 in calm air).
+        float waveOffset = 0.0;
+        if (windSpeed < 0.0) {
+          float waveSignalL = 0.0;
+          for (int i = 0; i < numWaveComp; i++) {
+            waveSignalL += sin(fragCoord.x * freqs[i] + iterNum * speeds[i] + phases[i]) * amps[i];
+          }
+          waveOffset = waveSignalL * (-windSpeed);
+        } else if (windSpeed > 0.0) {
+          float waveSignalR = 0.0;
+          for (int i = 0; i < numWaveComp; i++) {
+            waveSignalR += sin(fragCoord.x * freqs[i] - iterNum * speeds[i] + phases[i]) * amps[i];
+          }
+          waveOffset = waveSignalR * windSpeed;
+        }
+
+        aboveWaterSurface = fract(fragCoord.y) > (0.8 + waveOffset);
       }
 
       if (aboveWaterSurface) { // air
@@ -1118,29 +1159,45 @@ void main()
       }
 
       // draw 45° slopes under water
+      ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
+      ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
+      bool leftSlopeWall = wallXmY0[DISTANCE] == 0 && wallXmY0[TYPE] != WALLTYPE_WATER && wallXmY0[TYPE] != WALLTYPE_SUPER_LAKE;
+      bool rightSlopeWall = wallXpY0[DISTANCE] == 0 && wallXpY0[TYPE] != WALLTYPE_WATER && wallXpY0[TYPE] != WALLTYPE_SUPER_LAKE;
+      if (leftSlopeWall || rightSlopeWall) {
+        float localX = fract(fragCoord.x);
+        float localY = fract(fragCoord.y);
+        ivec4 wallX0Ym = texture(wallTex, texCoordX0Ym);
+        bool nonWaterBelow = fragCoord.y < 1. || (wallX0Ym[TYPE] != WALLTYPE_WATER && wallX0Ym[TYPE] != WALLTYPE_SUPER_LAKE);
 
-      float localX = fract(fragCoord.x);
-      float localY = fract(fragCoord.y);
-      ivec4 wallX0Ym = texture(wallTex, texCoordX0Ym);
-
-      if (wallXmY0[DISTANCE] == 0 && wallXmY0[TYPE] != WALLTYPE_WATER && wallXmY0[TYPE] != WALLTYPE_SUPER_LAKE && (fragCoord.y < 1. || (wallX0Ym[TYPE] != WALLTYPE_WATER && wallX0Ym[TYPE] != WALLTYPE_SUPER_LAKE))) { // wall to the left and below
-        if (localX + localY < 1.0) {
-          opacity = 1.0;
-          water = texture(waterTex, texCoord);
-          color = getWallColor(float(-wall[VERT_DISTANCE]) - localY);
-          shadowLight = minShadowLight;
-          emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
-          terrainOcclusion = 1.0;
+        if (leftSlopeWall && nonWaterBelow) { // wall to the left and below
+          if (localX + localY < 1.0) {
+            opacity = 1.0;
+            float slopeDepth = float(-wall[VERT_DISTANCE]) - localY;
+            if (slopeDepth >= 3.34) {
+              color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+            } else {
+              water = texture(waterTex, nearestCellUV);
+              color = getWallColor(slopeDepth);
+            }
+            shadowLight = minShadowLight;
+            emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
+            terrainOcclusion = 1.0;
+          }
         }
-      }
-      if (wallXpY0[DISTANCE] == 0 && wallXpY0[TYPE] != WALLTYPE_WATER && wallXpY0[TYPE] != WALLTYPE_SUPER_LAKE && (fragCoord.y < 1. || (wallX0Ym[TYPE] != WALLTYPE_WATER && wallX0Ym[TYPE] != WALLTYPE_SUPER_LAKE))) { // wall to the right and below
-        if (localY - localX < 0.0) {
-          opacity = 1.0;
-          water = texture(waterTex, texCoord);
-          color = getWallColor(float(-wall[VERT_DISTANCE]) - localY);
-          shadowLight = minShadowLight;
-          emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
-          terrainOcclusion = 1.0;
+        if (rightSlopeWall && nonWaterBelow) { // wall to the right and below
+          if (localY - localX < 0.0) {
+            opacity = 1.0;
+            float slopeDepth = float(-wall[VERT_DISTANCE]) - localY;
+            if (slopeDepth >= 3.34) {
+              color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+            } else {
+              water = texture(waterTex, nearestCellUV);
+              color = getWallColor(slopeDepth);
+            }
+            shadowLight = minShadowLight;
+            emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
+            terrainOcclusion = 1.0;
+          }
         }
       }
 
@@ -1152,6 +1209,10 @@ void main()
 
     opacity = airColor.a;
     color = airColor.rgb;
+
+    if (water[PRECIPITATION] != 0.0) {
+      ensureLightIntensity();
+    }
 
 
     // The rainbow contribution is exactly zero without precipitation. Avoid
@@ -1183,7 +1244,7 @@ void main()
       bool nightTime = abs(sunAngle) > 85.0 * deg2rad; // false = day time
 
 #define texAspect 2560. / 4096. // height / width of tree texture
-#define maxTreeHeight 80.       // height in meters when vegetation max = 127 (2x the original 40: 2x taller trees, same footprint)
+#define maxTreeHeight 40.       // height in meters when vegetation max = 127
 #define maxBuildingHeight 400.  // height in meters upto wich the urban texture reaches
 
 
@@ -1250,53 +1311,23 @@ void main()
       }
 
 
-      // Trees span TWO cells above the surface: twice the height of the old
-      // one-cell pass, with the horizontal footprint untouched (the sprite is
-      // magnified vertically, not horizontally), and the wind-lean lever
-      // doubles with height. The tree artwork (FOREST band of the surface
-      // map) is rooted at the band's bottom edge, so a taller column samples
-      // the same silhouette stretched over both cells.
-      if (wall[VERT_DISTANCE] >= 1 && wall[VERT_DISTANCE] <= 2) {                  // 2x taller, vegetation-sized footprint
+      if (wall[VERT_DISTANCE] == 1) {
 
-        float heightAboveGround = localY + float(wall[VERT_DISTANCE] - 1);         // 0..2 cells above the ground
+        float treeTexHeightNorm = maxTreeHeight / cellHeight;                         // example: 40 / 120 = 0.333
 
-        float treeTexHeightNorm = maxTreeHeight / cellHeight;                       // 80 / 40 = 2.0 cells
+        float treeTexCoordY = localY / treeTexHeightNorm;                             // full height trees
 
-        float heightNorm = heightAboveGround / treeTexHeightNorm;                    // 0..1 over the two cells
+        treeTexCoordY += map_rangeC(float(wallX0Ym[VEGETATION]), 127., 50., 0., 1.0); // apply trees height depending on vegetation
 
-        // Tree height scales with vegetation, anchored to the root strip: every
-        // tree samples the sprite's opaque bottom rows at its base and the crown
-        // rises toward the silhouette top only at full vegetation (127). The old
-        // additive shift moved the whole sprite out of the opaque window, so
-        // mid-tier vegetation (51..~80) sampled the transparent sky area of the
-        // band and the column rendered nothing. 0.45..1.0 keeps even the 51
-        // tier a visible, proportionally shorter bush.
-        //
-        // The stretch itself is pinned to the sprite's silhouette boundary:
-        // the band's transparent sky rows end at sub-texture pos.y ~= 0.31
-        // (FOREST rows 1024-1183 transparent, SNOW_FOREST rows 1536-1693), so
-        // the crown at vegetation 127 samples exactly the treeline tips row and
-        // nothing above it — the old 0.72 factor sampled 0.02 into sky at full
-        // stretch and the upper crown faded to invisibility at high vegetation.
-        // The spire-tip ramp (0.31..~0.64) is sparse by art and renders at its
-        // natural alpha; no sky row of the band is ever sampled.
-        const float treeTipsPos = 0.31;                  // where the band's silhouette starts (measured)
-        float treeHeightFrac = map_rangeC(float(wallX0Ym[VEGETATION]), 50., 127., 0.45, 1.0);
+        float treeTexCoordX = fragCoord.x * texAspect / treeTexHeightNorm;            // static scaled trees
 
-        // Horizontal scale is pinned to the ORIGINAL one-cell sprite (40 m),
-        // independent of maxTreeHeight, so the footprint stays exactly the
-        // vegetation slot's and only the height doubles.
-        float treeTexFootprintNorm = 40.0 / cellHeight;                             // the original one-cell sprite's horizontal density
+        float heightAboveGround = localY / treeTexHeightNorm;
 
-        float treeTexCoordX = fragCoord.x * texAspect / treeTexFootprintNorm;       // static scaled trees, vegetation-sized footprint
+        treeTexCoordX -= base.x * heightAboveGround * 1.00; // 2.5  trees waving with the wind effect
 
-        treeTexCoordX -= base.x * heightNorm * 2.0; // wind lean: crown displaces twice the per-unit stem rate (was 1x over one cell)
-
-        treeTexCoordX *= 0.72;                              // Trees only go up to 72% of the texture width
-        // The sprite is anchored at the opaque root strip (sub-texture pos.y
-        // near 1); the crown rises toward the treeline tips, never past them
-        // into the transparent sky rows of the band.
-        float treeTexCoordY = 1. - heightNorm * treeHeightFrac * (1.0 - treeTipsPos);
+        treeTexCoordX *= 0.72;                              // Trees only go up to 72% of the texture height
+        treeTexCoordY *= 0.72;                              // Trees only go up to 72% of the texture height
+        treeTexCoordY = 1. - treeTexCoordY;                 // texture is upside down
 
         vec4 texCol = vec4(0.0);
         if (wallX0Ym[TYPE] == WALLTYPE_LAND || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
@@ -1307,15 +1338,16 @@ void main()
           else {                                                                                                                                                  // display vegetation
             vec4 treeColor = surfaceTexture(FOREST, vec2(treeTexCoordX, treeTexCoordY));
             vec4 vegetationCol = mix(treeColor, vec4(dryGrassCol, 1.), max(0.5 - surfaceWater[SOIL_MOISTURE] * (0.5 / fullGreenSoilMoisture), 0.) * treeColor.a); // green to brown
-            texCol = mix(vegetationCol, surfaceTexture(SNOW_FOREST, vec2(treeTexCoordX, treeTexCoordY)), min(snow / fullWhiteSnowHeight, 1.0));
+            texCol = snow > 0.0
+              ? mix(vegetationCol, surfaceTexture(SNOW_FOREST, vec2(treeTexCoordX, treeTexCoordY)), min(snow / fullWhiteSnowHeight, 1.0))
+              : vegetationCol;
           }
         } else if (wallX0Ym[TYPE] == WALLTYPE_FIRE) {
           texCol = surfaceTexture(FIRE_FOREST, vec2(treeTexCoordX, treeTexCoordY));
         }
-        if (texCol.a > 0.001) { // coverage blend: a distant, minified canopy tints the ground line instead of dropping out entirely
-          float blendedOpacity = texCol.a + opacity * (1.0 - texCol.a);
-          color = (texCol.rgb * texCol.a + color * opacity * (1.0 - texCol.a)) / max(blendedOpacity, 1e-4);
-          opacity = blendedOpacity;
+        if (texCol.a > 0.5) {
+          color = texCol.rgb;
+          opacity = texCol.a;
 
           shadowLight = minShadowLight;        // make sure trees are dark at night
 
@@ -1326,11 +1358,11 @@ void main()
           terrainOcclusion = max(terrainOcclusion, texCol.a);
         }
 
-        // draw 45° slopes (first cell above ground only)
+        // draw 45° slopes
         ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
         ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
 
-        if (wall[VERT_DISTANCE] == 1 && wallXmY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the left and below
+        if (wallXmY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the left and below
           if (localX + localY < 1.0) {
             opacity = 1.0;
             water = texture(waterTex, texCoordX0Ym);
@@ -1340,7 +1372,7 @@ void main()
             terrainOcclusion = 1.0;
           }
         }
-        if (wall[VERT_DISTANCE] == 1 && wallXpY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the right and below
+        if (wallXpY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the right and below
           if (localY - localX < 0.0) {
             opacity = 1.0;
             water = texture(waterTex, texCoordX0Ym);
@@ -1378,6 +1410,7 @@ void main()
   //
   // Drawn last so the mast stands in front of the terrain it is planted on, and
   // lit by the same sunlight / lightning light as everything else.
+  if (rodCount > 0) {
   const float rodBaseCells = 1.9;   // height of the stepped grounding pedestal, in cells
   const float rodCoronaReach = 3.8; // how far the tip's ionized corona reaches, in cells
   // Cull by sorted x before any per-rod shading. The second interval handles
@@ -1553,6 +1586,7 @@ void main()
         // and attenuated outside daylight so the vent is not self-lit in the dark.
         float steam = 0.42 + 0.26 * sin(iterNum * 2.1 + rod.x * 35.0 + sin(iterNum * 0.7 + rod.x * 90.0));
         float steamFade = 1.0 - smoothstep(rodCoronaReach * 0.35, rodCoronaReach * 0.95, tipDistance);
+        ensureLightIntensity();
         float steamLight = clamp(lightIntensity * 2.0 + shadowLight, 0.15, 1.0);
         rodGlow += vec3(0.66, 0.72, 0.78) * corona * clamp(steam, 0.06, 1.0) * 0.55 * steamFade * steamLight;
       } else {
@@ -1571,25 +1605,44 @@ void main()
     }
   }
   }
-
-  float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.); // how red the sunlight is
-
-  vec3 finalLight = sunColor(scatering) * lightIntensity;
-
-
-  if (fract(cursor.w) > 0.5) {                                               // enable flashlight
-    vec2 vecFromMouse = cursor.xy - texCoord;
-    vecFromMouse.x *= texelSize.y / texelSize.x;                             // aspect ratio correction to make it a circle
-                                                                             // shadowLight += max(1. / (1.+length(vecFromMouse)*5.0),0.0); // point light
-    shadowLight += max(cos(min(length(vecFromMouse) * 5.0, 2.)) * 1.0, 0.0); // smooth flashlight
   }
 
-  vec3 ambientLight = texture(ambientLightTex, texCoord).rgb;
+  opacity = clamp(opacity, 0.0, 1.0);
+  if (opacity == 0.0 && all(equal(emittedLight, vec3(0.0))) && all(equal(rodGlow, vec3(0.0))) && all(equal(lightningBloomLight, vec3(0.0)))) {
+    // Transparent clear air: skip lightTex, ambientLightTex, softHdrClamp, and all three MRT framebuffer blends.
+    fragmentColor = vec4(0.0);
+    drawCursor(cursor, view);
+    if (fragmentColor.a == 0.0)
+      discard;
+    lightningBackgroundOutput = fragmentColor;
+    lightningCoverageOutput = vec4(0.0);
+    return;
+  }
 
-  onLight += ambientLight * pow(1. - clamp(-texCoord.y * 15., 0., 1.), 2.5);
+  float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.); // how red the sunlight is
+  vec3 finalLight = vec3(0.0);
+  if (opacity > 0.0) {
+    ensureLightIntensity();
+    finalLight = sunColor(scatering) * lightIntensity;
 
+    if (fract(cursor.w) > 0.5) {                                               // enable flashlight
+      vec2 vecFromMouse = cursor.xy - texCoord;
+      vecFromMouse.x *= texelSize.y / texelSize.x;                             // aspect ratio correction to make it a circle
+      shadowLight += max(cos(min(length(vecFromMouse) * 5.0, 2.)) * 1.0, 0.0); // smooth flashlight
+    }
 
-  finalLight += vec3(shadowLight) + onLight;
+    if (texCoord.y > -1.0 / 15.0) {
+      vec3 ambientLight = texture(ambientLightTex, texCoord).rgb;
+      if (texCoord.y >= 0.0) {
+        onLight += ambientLight;
+      } else {
+        float t = 1.0 + texCoord.y * 15.0;
+        onLight += ambientLight * (t * t * sqrt(t));
+      }
+    }
+
+    finalLight += vec3(shadowLight) + onLight;
+  }
 
   /*
    * The light has to stay inside what the buffer can hold.
@@ -1611,7 +1664,6 @@ void main()
    * (1 - a) without adding back light, so each bolt was ringed by a dark fringe -
    * the emitted light now simply adds to whatever is behind it.
    */
-  opacity = clamp(opacity, 0.0, 1.0);
 
   // Precise terrain collision: the accumulated flash is scaled by how much
   // solid ground stands in front of this fragment. The rod's own light is not
