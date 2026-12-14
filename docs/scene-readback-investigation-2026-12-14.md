@@ -1,0 +1,7 @@
+# Scene and lightning readback investigation
+
+The phone profile in `expensive-effects.md` remains the baseline; no new phone or hardware-GPU benchmark was available for this change. HDR quality, bloom quality, bloom mode, ambient-light cadence, and simulation iteration scheduling were not changed.
+
+The realistic scene shader previously calculated fire HSV color for every air pixel even when fire intensity was exactly zero. It now skips that conversion until it contributes. Water wave sine calculations and the wind sample are now restricted to surface wall cells, since deeper cells never use the result. `gpu-scene-fastpaths-parity.js` compares the previous and new scene shaders on SwiftShader, including smoke, fire, water, land, active lightning and rods. This is an output parity check, not a hardware performance measurement; the actual speedup depends on scene coverage and GPU compiler behavior.
+
+The normal lightning event download was already a fenced pixel-pack-buffer readback, and `getBufferSubData` can still stall inside a driver even after the fence signals. The event readback is now omitted when all three consumers—thunder, camera shake and rod capture—are inactive. Manual lightning acknowledgement remains independent. Normal sound/shake/rod cadence is unchanged, so the documented worst-case stall remains possible under default settings. Reducing its frequency further or using a different event pipeline needs on-device profiling and careful verification of event delivery.
