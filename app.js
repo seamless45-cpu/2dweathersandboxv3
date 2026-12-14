@@ -1642,6 +1642,69 @@ function createLightningReadback(gl, values, width, profiler, label)
   };
 }
 
+// Query a 1x1 GPU predicate before downloading event slots. Availability is
+// polled without waiting; quiet skies never call getBufferSubData. A positive
+// result remains latched until a snapshot is accepted, so busy readbacks do not
+// lose events. If query allocation fails, use the original snapshot path.
+function createLightningEventGate(gl, program, framebuffer, vao)
+{
+  let query = null, sample = null, ready = false, cutoff = 0, generation = -1;
+  let supported = true;
+  function reset(nextGeneration) {
+    if (query) gl.deleteQuery(query);
+    query = null; sample = null; ready = false; cutoff = 0; generation = nextGeneration;
+  }
+  return {
+    poll(currentGeneration, due) {
+      if (generation !== currentGeneration) reset(currentGeneration);
+      if (!supported) return due;
+      if (query && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+        const found = gl.getQueryParameter(query, gl.QUERY_RESULT);
+        gl.deleteQuery(query); query = null;
+        if (found) ready = true;
+        else cutoff = Math.max(cutoff, sample.iteration);
+        sample = null;
+      }
+      return ready;
+    },
+    request(texture, iteration, currentGeneration) {
+      if (generation !== currentGeneration) reset(currentGeneration);
+      if (!supported || query || ready) return;
+      query = gl.createQuery();
+      if (!query) { supported = false; return; }
+      const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+      const previousProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+      const previousViewport = gl.getParameter(gl.VIEWPORT);
+      const previousVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+      const colorMask = gl.getParameter(gl.COLOR_WRITEMASK);
+      const activeTexture = gl.getParameter(gl.ACTIVE_TEXTURE);
+      gl.activeTexture(gl.TEXTURE0);
+      const previousTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.viewport(0, 0, 1, 1);
+      gl.colorMask(false, false, false, false);
+      gl.useProgram(program);
+      gl.uniform1i(gl.getUniformLocation(program, 'lightningDataTex'), 0);
+      gl.uniform1f(gl.getUniformLocation(program, 'afterIteration'), cutoff);
+      gl.bindVertexArray(vao);
+      gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.endQuery(gl.ANY_SAMPLES_PASSED);
+      gl.colorMask(...colorMask);
+      gl.bindTexture(gl.TEXTURE_2D, previousTexture);
+      gl.activeTexture(activeTexture);
+      gl.bindVertexArray(previousVao);
+      gl.useProgram(previousProgram);
+      gl.viewport(...previousViewport);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+      sample = {iteration};
+    },
+    accepted(iteration) { cutoff = iteration; ready = false; },
+    dispose() { reset(-1); }
+  };
+}
+
 // Snapshot the infrequent precipitation count into one reusable staging buffer.
 // The compact path copies the freshly written transform-feedback buffer; the
 // float-blend path reads its one-pixel counter. Never read or overwrite an
@@ -3298,7 +3361,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const artificialLightningStatus = { status : 'Ready' };
 
   let loadedShaderCount = 0;
-  const totalShaderCount = 36;
+  const totalShaderCount = 37;
 
   await setLoadingBar();
 
@@ -7737,7 +7800,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const wall = new Int8Array(w * h * 4);
     const curl = new Float32Array(w * h);
     const batch = { water, base, wall, curl, packs : [] };
-    const enqueueRead = (array, framebuffer, attachment, format, type) => {
+    const enqueueRead = (array, framebuffer, attachment, format, type, name) => {
       const pbo = gl.createBuffer();
       if (!pbo)
         return false;
@@ -7747,15 +7810,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.readBuffer(attachment);
       gl.readPixels(0, 0, w, h, format, type, 0);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      batch.packs.push({ array, pbo });
+      batch.packs.push({ array, pbo, name });
       return true;
     };
     const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     let ok = true;
-    ok = enqueueRead(water, frameBuff_1, gl.COLOR_ATTACHMENT1, gl.RGBA, gl.FLOAT) && ok;
-    ok = enqueueRead(base, frameBuff_1, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT) && ok;
-    ok = enqueueRead(wall, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE) && ok;
-    ok = enqueueRead(curl, curlFrameBuff, gl.COLOR_ATTACHMENT0, gl.RED, gl.FLOAT) && ok;
+    ok = enqueueRead(water, frameBuff_1, gl.COLOR_ATTACHMENT1, gl.RGBA, gl.FLOAT, 'water') && ok;
+    ok = enqueueRead(base, frameBuff_1, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT, 'base') && ok;
+    ok = enqueueRead(wall, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE, 'wall') && ok;
+    ok = enqueueRead(curl, curlFrameBuff, gl.COLOR_ATTACHMENT0, gl.RED, gl.FLOAT, 'curl') && ok;
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
     if (!ok || !batch.packs.length) {
       abortTornadoScanBatch(batch);
@@ -7873,6 +7936,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const batch = tornadoScanReadback.batch;
     if (!batch)
       return;
+    // A disabled scan has no consumers; release staging buffers without any
+    // CPU downloads, including when disabled partway through a harvest.
+    if (!guiControls.tornadoFormation) {
+      for (const pack of batch.packs) gl.deleteBuffer(pack.pbo);
+      gl.deleteSync(batch.sync);
+      tornadoScanReadback.batch = null;
+      lastTornadoScanNote = '';
+      return;
+    }
     const status = gl.clientWaitSync(batch.sync, 0, 0);
     if (status === gl.WAIT_FAILED) {
       for (const pack of batch.packs)
@@ -7884,12 +7956,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
       return; // still in flight; the storm keeps its data one frame longer
-    for (const pack of batch.packs) {
+    // One driver download per frame limits bursts; the snapshot remains the
+    // same fenced iteration and no field is dropped. Even signalled buffer
+    // downloads can stall on mobile drivers, so measure each field separately.
+    const pack = batch.packs.shift();
+    if (pack) {
+      gpuProfiler.cpuBegin('tornado ' + pack.name + ' download');
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack.pbo);
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pack.array);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       gl.deleteBuffer(pack.pbo);
+      gpuProfiler.cpuEnd('tornado ' + pack.name + ' download');
     }
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    if (batch.packs.length) return;
     gl.deleteSync(batch.sync);
     tornadoScanReadback.batch = null;
     // The toggle can turn off while a scan is in flight; the data in it then
@@ -8710,8 +8789,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.5'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.5')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.6'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.6')
   ]);
 
   const [
@@ -8730,6 +8809,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningLocationShader,
     lightningRenderStateShader,
     lightningActiveShader,
+    lightningEventShader,
     setupShader,
     temperatureDisplayShader,
     airQualityDisplayShader,
@@ -8763,6 +8843,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     'lightningLocationShader.frag',
     'lightningRenderStateShader.frag',
     'lightningActiveShader.frag',
+    'lightningEventShader.frag',
     'setupShader.frag',
     'temperatureDisplayShader.frag',
     'airQualityDisplayShader.frag',
@@ -8795,6 +8876,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightningLocationProgram = createProgram(simVertexShader, lightningLocationShader);
   const lightningRenderStateProgram = createProgram(simVertexShader, lightningRenderStateShader);
   const lightningActiveProgram = createProgram(simVertexShader, lightningActiveShader);
+  const lightningEventProgram = createProgram(simVertexShader, lightningEventShader);
 
   const setupProgram = createProgram(simVertexShader, setupShader);
 
@@ -9724,7 +9806,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.5');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.6');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10279,6 +10361,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const countedSlotStartIter = new Float64Array(numLightningSlots);
   const lightningDataValues = new Float32Array(numLightningSlots * 2 * 4);
   const lightningReadback = createLightningReadback(gl, lightningDataValues, numLightningSlots, gpuProfilerEnabled ? gpuProfiler : null, 'lightning');
+  const lightningEventGate = createLightningEventGate(gl, lightningEventProgram, lightningActiveFrameBuff, fluidVao);
   const manualSlotReadback = new Float32Array(numLightningSlots * 2 * 4);
   const manualLightningReadback = createLightningReadback(gl, manualSlotReadback, numLightningSlots, gpuProfilerEnabled ? gpuProfiler : null, 'manual lightning');
   let manualLightningReadbackPending = false;
@@ -10909,16 +10992,27 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gpuProfiler.cpuEnd('lightning readback poll');
         if (completedLightning && completedLightning.generation !== lightningReadbackGeneration)
           completedLightning = null; // a simulation reset superseded this snapshot
-        if (!completedLightning && (lightningSoundDue || rodCaptureCheckDue || superboltCheckDue)) {
+        gpuProfiler.cpuBegin('lightning event query poll');
+        const lightningEventReady = lightningEventGate.poll(lightningReadbackGeneration,
+          lightningSoundDue || rodCaptureCheckDue || superboltCheckDue);
+        gpuProfiler.cpuEnd('lightning event query poll');
+        if (lightningSoundDue || rodCaptureCheckDue || superboltCheckDue) {
+          gpuProfiler.cpuBegin('lightning event query request');
+          lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration);
+          gpuProfiler.cpuEnd('lightning event query request');
+        }
+        if (!completedLightning && lightningEventReady &&
+            (guiControls.sound || guiControls.cameraShakeEnabled !== false || lightningRods.length > 0)) {
           gpuProfiler.cpuBegin('lightning readback request');
           const request = lightningReadback.request(lightningDataFrameBuffs[lightningDataSrc], {
-            sound: lightningSoundDue, superbolt: superboltCheckDue, iteration: iterNum,
+            sound: guiControls.sound, superbolt: guiControls.cameraShakeEnabled !== false, iteration: iterNum,
             generation: lightningReadbackGeneration
           });
           gpuProfiler.cpuEnd('lightning readback request');
           if (request.accepted) {
-            if (lightningSoundDue) lastLightningSoundCheckIteration = iterNum;
-            if (superboltCheckDue) lastSuperboltCheckIteration = iterNum;
+            lightningEventGate.accepted(iterNum);
+            if (guiControls.sound) lastLightningSoundCheckIteration = iterNum;
+            if (guiControls.cameraShakeEnabled !== false) lastSuperboltCheckIteration = iterNum;
             lastRodCaptureCheckIteration = iterNum;
             completedLightning = request.result;
           }
@@ -12427,7 +12521,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.5');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.6');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
