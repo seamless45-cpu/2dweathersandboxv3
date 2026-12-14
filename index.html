@@ -338,65 +338,13 @@
         .dg.ac { z-index: 10010 !important; zoom: 0.88; }
         .dg.ac .dg.main { max-height: calc(100vh - 16px) !important; overflow-y: auto !important; }
 
-        /* ============================================================
-           The simulation clock is styled as the upstream niels747 fixed
-           top nav is — the translucent dark bar (rgba(0,0,0,0.13)) with a
-           10px backdrop blur, soft dark shadow and white Arial text. No
-           radius, like the nav itself. The remaining in-sim chips stay
-           dark for contrast against bright cloud tops.
-           ============================================================ */
+        /* Original Niels747 clock: unadorned white monospace text. */
         .simulation-clock {
             position: absolute;
-            left: 18px;
-            top: 12px;
-            z-index: 10;
-            box-sizing: border-box;
-            padding: 10px 16px;
-            line-height: 1.5;
-            background: rgba(0, 0, 0, 0.13);
-            backdrop-filter: blur(10px);
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
-            color: var(--text-color);
-            zoom: 0.88;
-            animation: fadeIn 0.9s ease-out;
+            font-family: monospace;
+            font-size: 35px;
+            color: white;
         }
-
-        .simulation-clock-primary {
-            align-items: baseline;
-            display: flex;
-            gap: 10px;
-            white-space: nowrap;
-        }
-
-        .simulation-clock-time,
-        .simulation-clock-date {
-            font-size: 16px;
-            font-weight: 600;
-            letter-spacing: -0.01em;
-        }
-
-        .simulation-clock-time::after { content: ","; }
-
-        .simulation-clock-date { font-weight: 400; }
-
-        .simulation-clock-detail {
-            align-items: center;
-            display: flex;
-            font-size: 13px;
-            gap: 8px;
-            min-height: 19px;
-            color: rgba(255, 255, 255, 0.9);
-        }
-
-        .simulation-clock-fps { gap: 6px; }
-        .simulation-clock-fps-value { font-weight: 600; }
-        .simulation-clock-fps-good { color: #4ade80; }
-        .simulation-clock-fps-warn { color: #facc15; }
-        .simulation-clock-fps-poor { color: #f87171; }
-
-        .simulation-clock-event-icon { flex: 0 0 auto; height: 16px; width: 16px; }
-        .simulation-clock-event-icon svg { display: block; height: 100%; width: 100%; }
-        .simulation-clock-event-icon svg[hidden] { display: none; }
 
         .display-mode-toast {
             position: fixed;
@@ -640,9 +588,6 @@
         }
 
         @media (max-width: 600px) {
-            .simulation-clock { left: 10px; top: 8px; }
-            .simulation-clock-time, .simulation-clock-date { font-size: 14px; }
-            .simulation-clock-detail { font-size: 12px; }
         }
 
         @media (max-width: 600px) {

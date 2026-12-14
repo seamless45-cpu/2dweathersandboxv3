@@ -587,9 +587,6 @@ var canvas;
 var gl;
 
 var clockEl;
-var clockFpsEl;
-var clockSolarSunriseIconEl = null;   // cached: querySelector used to run twice every frame
-var clockSolarSunsetIconEl = null;
 var lastClockTextKey = '';            // DOM clock only re-renders when visible text changes
 
 var simDateTime;
@@ -3334,13 +3331,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   await setLoadingBar();
 
   let lastSaveTime = new Date();
-  let simElapsedMilliseconds = 0;
-  let clockTimeEl;
-  let clockDateEl;
-  let clockRunningForEl;
-  let clockSolarEventEl;
-  let clockSolarCountdownEl;
-  let clockSolarIconEl;
   let weatherStationsVisibilityController;
   let weatherShareStatusController;
   const weatherShareStatus = { status : 'Off' };
@@ -6877,43 +6867,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     clockEl = document.createElement('div');
     clockEl.className = 'simulation-clock';
-    // The opaque HUD panel guarantees contrast without a GPU readback.
-    clockEl.dataset.contrast = 'light';
     document.body.appendChild(clockEl);
-    clockEl.innerHTML = `
-      <div class="simulation-clock-primary">
-        <span class="simulation-clock-time"></span>
-        <span class="simulation-clock-date"></span>
-      </div>
-      <div class="simulation-clock-detail">
-        <span>Running For</span>
-        <span class="simulation-clock-running-for"></span>
-      </div>
-      <div class="simulation-clock-detail">
-        <span class="simulation-clock-event-icon">
-          <svg data-solar-icon="sunrise" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
-            <path d="M12 2v8"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="m16 6-4-4-4 4"/><path d="M16 18a4 4 0 0 0-8 0"/>
-          </svg>
-          <svg data-solar-icon="sunset" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 10V2"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="m16 6-4 4-4-4"/><path d="M16 18a4 4 0 0 0-8 0"/>
-          </svg>
-        </span>
-        <span class="simulation-clock-solar-event"></span>
-        <span class="simulation-clock-solar-countdown"></span>
-      </div>
-      <div class="simulation-clock-detail simulation-clock-fps">
-        <span>FPS</span>
-        <span class="simulation-clock-fps-value">--</span>
-      </div>`;
-    clockTimeEl = clockEl.querySelector('.simulation-clock-time');
-    clockDateEl = clockEl.querySelector('.simulation-clock-date');
-    clockRunningForEl = clockEl.querySelector('.simulation-clock-running-for');
-    clockSolarEventEl = clockEl.querySelector('.simulation-clock-solar-event');
-    clockSolarCountdownEl = clockEl.querySelector('.simulation-clock-solar-countdown');
-    clockSolarIconEl = clockEl.querySelector('.simulation-clock-event-icon');
-    clockFpsEl = clockEl.querySelector('.simulation-clock-fps-value');
-    clockSolarSunriseIconEl = clockSolarIconEl ? clockSolarIconEl.querySelector('[data-solar-icon="sunrise"]') : null;
-    clockSolarSunsetIconEl = clockSolarIconEl ? clockSolarIconEl.querySelector('[data-solar-icon="sunset"]') : null;
+    lastClockTextKey = '';
 
     diagnosticLegend = document.createElement('div');
     diagnosticLegend.className = 'diagnostic-legend';
@@ -6931,7 +6886,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     capeHoverTooltip.hidden = true;
     document.body.appendChild(capeHoverTooltip);
 
-    simElapsedMilliseconds = 0;
     simDateTime = new Date(2000, Math.floor(guiControls.month) - 1, (guiControls.month % 1) * 30.417);
 
     // initialize time and solar angle
@@ -10933,10 +10887,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             updateSunlight(1.0 / 3600.0 / 60);                                                                    // increase solar time at real speed: 1/60 seconds per frame
           } else if (guiControls.realTimeCycle) {
             const nowMs = Date.now(); // wall-clock sync: the sim sun tracks the user's real clock and date
-            const elapsedMs = lastRealTimeCycleFrameMs >= 0 ? nowMs - lastRealTimeCycleFrameMs : 0.0;
             lastRealTimeCycleFrameMs = nowMs;
             simDateTime = new Date(nowMs); // full date+time sync, so the seasonal tilt matches too
-            simElapsedMilliseconds += elapsedMs;
             updateSunlight(0);             // recompute the angle from the synced simDateTime without advancing it
             guiControls.month = Math.min(guiControls.month, 12.99); // keep the month slider in range on Dec 31
           } else {
@@ -11633,10 +11585,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // timescale, so refreshing it every second frame is indistinguishable,
         // while in quiet weather (the expensive-looking case for anyone zooming
         // around a static sky) that is ~half the pyramid work saved. The flag is
-        // cleared either way, so the cost can never queue up.
-        if (frameNum % 2 !== 0) {
-          ambientLightDirty = false;
-        } else {
+        // retained on skipped frames so paused or single-step changes still refresh.
+        if (frameNum % 2 === 0) {
         gpuProfiler.begin('ambient blur');
         gl.bindVertexArray(postProcessingVao);
 
@@ -12599,100 +12549,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.clearBufferfv(gl.COLOR, 2, zeroColorClearValue);
   }
 
-  function formatClockTime(date)
-  {
-    const locale = guiControls.twelveHourClock ? 'en-US' : 'en-GB';
-    return date.toLocaleTimeString(locale, {
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12: guiControls.twelveHourClock
-    });
-  }
-
-  function formatElapsedTime(milliseconds)
-  {
-    const totalMinutes = Math.floor(milliseconds / 60000);
-    const days = Math.floor(totalMinutes / 1440);
-    const hours = Math.floor((totalMinutes % 1440) / 60);
-    const minutes = totalMinutes % 60;
-
-    if (days > 0)
-      return `${days}d ${hours}h ${minutes}m`;
-    if (hours > 0)
-      return `${hours}h ${minutes}m`;
-    return `${minutes}m`;
-  }
-
-  function getNextSolarEvent()
-  {
-    const latitudeRad = guiControls.latitude * degToRad;
-    const tiltDeg = Math.sin(guiControls.month * 0.5236 - 1.92) * 23.5;
-    const tiltRad = tiltDeg * degToRad;
-    const threshold = Math.sin(5.0 * degToRad);
-    const denominator = Math.cos(tiltRad) * Math.cos(latitudeRad);
-    const hourAngleSin = (threshold - Math.sin(tiltRad) * Math.sin(latitudeRad)) / denominator;
-
-    if (!Number.isFinite(hourAngleSin) || hourAngleSin <= -1.0 || hourAngleSin >= 1.0)
-      return { eventName: sunIsUp ? 'Sunset' : 'Sunrise', eventTime: null };
-
-    const hourAngle = Math.asin(hourAngleSin);
-    const sunriseHour = ((6.0 + hourAngle * 12.0 / Math.PI) % 24.0 + 24.0) % 24.0;
-    const sunsetHour = ((18.0 - hourAngle * 12.0 / Math.PI) % 24.0 + 24.0) % 24.0;
-    const upcomingEvents = [
-      {eventName: 'Sunrise', eventHour: sunriseHour},
-      {eventName: 'Sunset', eventHour: sunsetHour}
-    ].map(({eventName, eventHour}) => {
-      const eventTime = new Date(simDateTime);
-      eventTime.setHours(Math.floor(eventHour), Math.floor((eventHour % 1) * 60), 0, 0);
-
-      if (eventTime <= simDateTime)
-        eventTime.setDate(eventTime.getDate() + 1);
-
-      return {eventName, eventTime};
-    });
-
-    return upcomingEvents.reduce((nextEvent, event) =>
-      event.eventTime < nextEvent.eventTime ? event : nextEvent);
-  }
-
   function updateClockDisplay()
   {
     if (!clockEl)
       return;
-
-    if (!guiControls.dayNightCycle) {
-      clockEl.hidden = true;
+    clockEl.hidden = !guiControls.dayNightCycle;
+    if (clockEl.hidden)
       return;
-    }
 
-    clockEl.hidden = false; // in case the day/night toggle hid it in the meantime
-
-    // updateSunlight() calls this every frame; the visible strings change at
-    // most once per sim-minute, so only touch the DOM when they do.
-    const timeString = formatClockTime(simDateTime);
-    const dateString = simDateTime.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric'
-    });
-    const runningString = formatElapsedTime(simElapsedMilliseconds);
-    const cheapKey = timeString + '|' + dateString + '|' + runningString;
-    if (cheapKey === lastClockTextKey)
-      return; // nothing visible could have changed: not even the sun event
-    lastClockTextKey = cheapKey;
-    clockTimeEl.textContent = timeString;
-    clockDateEl.textContent = dateString;
-    clockRunningForEl.textContent = runningString;
-
-    const {eventName, eventTime} = getNextSolarEvent();
-    clockSolarEventEl.textContent = eventTime ? formatClockTime(eventTime) : `No ${eventName.toLowerCase()} today`;
-    clockSolarCountdownEl.textContent = eventTime ? `in ${formatElapsedTime(eventTime - simDateTime)}` : '';
-    if (clockSolarSunriseIconEl && clockSolarSunsetIconEl) {
-      clockSolarSunriseIconEl.hidden = eventName != 'Sunrise';
-      clockSolarSunsetIconEl.hidden = eventName != 'Sunset';
-    } else {
-      clockSolarIconEl.querySelector('[data-solar-icon="sunrise"]').hidden = eventName != 'Sunrise';
-      clockSolarIconEl.querySelector('[data-solar-icon="sunset"]').hidden = eventName != 'Sunset';
-    }
+    // Check primitive values before invoking the relatively costly locale formatters.
+    const key = [simDateTime.getFullYear(), simDateTime.getMonth(), simDateTime.getDate(),
+      simDateTime.getHours(), simDateTime.getMinutes(), guiControls.twelveHourClock].join('|');
+    if (key === lastClockTextKey)
+      return;
+    lastClockTextKey = key;
+    const time = guiControls.twelveHourClock
+      ? simDateTime.toLocaleString('en-US', {hour12: true, hour: 'numeric', minute: 'numeric'})
+      : simDateTime.toLocaleString('nl-NL', {hour12: false, hour: 'numeric', minute: 'numeric'});
+    const date = simDateTime.toLocaleString('en-US', {month: 'short', day: 'numeric'});
+    clockEl.textContent = time + '\u00a0 ' + date;
   }
 
   function onUpdateTimeOfDaySlider()
@@ -12715,7 +12590,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (deltaT_hours != 'MANUAL_ANGLE') {
       if (deltaT_hours != null) {                                                   // increment time
         simDateTime = new Date(simDateTime.getTime() + deltaT_hours * 3600 * 1000); // convert hours to ms and add to current date
-        simElapsedMilliseconds += deltaT_hours * 3600000;
         guiControls.timeOfDay = simDateTime.getHours() + simDateTime.getMinutes() / 60. + simDateTime.getSeconds() / 3600.;
         guiControls.month = simDateTime.getMonth() + 1 + simDateTime.getDate() / 30.5 + simDateTime.getHours() / 720.;
       } else {
@@ -12972,12 +12846,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       measuredSimulationStepsPerSecond = Math.round((iterNum - lastPerformanceIterationNum) / elapsed);
       lastPerformanceIterationNum = iterNum;
       updateCurrentPerformanceDisplay();
-      if (clockFpsEl) {
-        clockFpsEl.textContent = Math.round(FPS);
-        clockFpsEl.classList.toggle('simulation-clock-fps-good', FPS >= 50);
-        clockFpsEl.classList.toggle('simulation-clock-fps-warn', FPS >= 30 && FPS < 50);
-        clockFpsEl.classList.toggle('simulation-clock-fps-poor', FPS < 30);
-      }
+
 
       if (!guiControls.paused) {
         if (guiControls.auto_IterPerFrame && !airplaneMode) {

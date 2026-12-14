@@ -97,8 +97,8 @@ check('ambientLightDirty skips redundant 44-pass ambient light blur when emitted
   /ambientLightDirty = false;/.test(appSource));
 
 check('ambient pyramid refreshes every second frame (halved, invisible for sky/fire glow)',
-  /if \(ambientLightDirty\) \{\s*\/\/\s*Ambient Light Calculation[\s\S]{0,900}?frameNum % 2 !== 0/.test(appSource) &&
-  /\} else \{\s*\n\s*gpuProfiler\.begin\('ambient blur'\)/.test(appSource));
+  /if \(ambientLightDirty\) \{\s*\/\/\s*Ambient Light Calculation[\s\S]{0,900}?frameNum % 2 === 0/.test(appSource) &&
+  /if \(frameNum % 2 === 0\) \{\s*\n\s*gpuProfiler\.begin\('ambient blur'\)/.test(appSource));
 
 check('rodUploadedVersion avoids redundant lightning rod uniform uploads when rods have not changed',
   /const rodUploadedVersion = new WeakMap\(\);/.test(appSource) &&

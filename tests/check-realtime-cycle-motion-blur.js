@@ -52,9 +52,8 @@ check('Radiation folder adds the Real Time Cycle toggle after Day/Night Cycle',
 
 check('the frame loop syncs the simulation clock to the real wall clock (date and time)',
   /\} else if \(guiControls\.realTimeCycle\) \{\s*\n\s*const nowMs = Date\.now\(\);/.test(appSource) &&
-  /const elapsedMs = lastRealTimeCycleFrameMs >= 0 \? nowMs - lastRealTimeCycleFrameMs : 0\.0;/.test(appSource) &&
   /lastRealTimeCycleFrameMs = nowMs;\s*\n\s*simDateTime = new Date\(nowMs\);/.test(appSource) &&
-  /simElapsedMilliseconds \+= elapsedMs;\s*\n\s*updateSunlight\(0\);/.test(appSource) &&
+  /updateSunlight\(0\);/.test(appSource) &&
   /guiControls\.month = Math\.min\(guiControls\.month, 12\.99\);/.test(appSource));
 
 check('Accelerate Night is bypassed while Real Time Cycle is on, and the frame clock is reset on manual/legacy paths',
