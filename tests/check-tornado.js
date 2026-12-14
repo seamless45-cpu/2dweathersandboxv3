@@ -34,7 +34,7 @@ function check(name, condition, detail) {
 /* ------------------------------------------------------------------ the tool */
 
 check('the Tornado tool exists in the tool list',
-  /'Tornado'\s*:\s*'TOOL_TORNADO'/.test(appSource));
+  /'Tornado \/ Waterspout'\s*:\s*'TOOL_TORNADO'/.test(appSource));
 check('clicking roots a funnel on the terrain; right-click/shift-click removes it',
   /e\.button == 2 && !SETUP_MODE && guiControls\.tool == 'TOOL_TORNADO'/.test(appSource) &&
   /TOOL_TORNADO' && event\.changedTouches\.length/.test(appSource) &&
@@ -122,7 +122,7 @@ check('every funnel rolls a lifespan at spawn and ropes out over the last stretc
   /const ropeOut = clamp\(\(lifeFrac - 0\.72\) \/ 0\.28, 0, 1\);/.test(appSource) &&
   /target \*= 1\.0 - ropeOut;/.test(appSource));
 check('spawn strength is low; the storm does the intensifying',
-  /spawnTornado\(xTexCoord, 0\.18\);/.test(appSource));
+  /spawnTornado\(xTexCoord, 0\.18, best\.surface, best\.surfaceType\);/.test(appSource));
 
 /* ------------------------------------------------------- GPU: the vortex */
 
@@ -208,7 +208,7 @@ check('the Tornado cursor previews the funnel outline',
   /TOOL_TORNADO'\) \{\s*\n\s*cursorType = 7\.0/.test(appSource) &&
   /cursorType >= 7\.0 \? 8\.0/.test(appSource));
 check('the help text documents the Tornado tool and genesis',
-  /<b>Tornado<\/b>/.test(indexHtml));
+  /<b>Tornado \/ Waterspout<\/b>/.test(indexHtml));
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed === 0 ? 0 : 1);
