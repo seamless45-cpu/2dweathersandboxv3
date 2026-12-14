@@ -380,7 +380,6 @@ void main()
     // (f) pressure-deficit condensation of the local water vapor — the funnel
     // is condensation of real humidity, not a painted tube.
     if (tornadoCount > 0) {
-      const float influenceCells = 11.0;   // circulation fades out by this radius
       const float inflowGain = 0.045;      // horizontal convergence per iteration
       const float updraftGain = 0.030;     // core updraft per iteration (was 0.055: fed storms lofted the whole column through the ceiling)
       const float cycloGain = 0.022;       // cyclostrophic (v²/r) inward acceleration
@@ -401,7 +400,11 @@ void main()
         float dx = texCoord.x - tornado.x;
         float dxCells = (tornadoWrapHorizontally ? mod(dx + 0.5, 1.0) - 0.5 : dx) * resolution.x;
         float rCells = abs(dxCells);
-        float coreRadius = mix(2.0, 6.0, strength);   // solid-body core radius (cells)
+        // As a fed vortex strengthens, both its core and visible mist/debris
+        // circulation widen; a roping-out funnel contracts again.
+        float growth = smoothstep(0.15, 0.85, clamp(strength, 0.0, 1.0));
+        float coreRadius = mix(2.0, 9.0, growth);
+        float influenceCells = mix(8.0, 18.0, growth);
         if (rCells > influenceCells)
           continue;
         float heightT = clamp(dyCells / columnCells, 0.0, 1.0);
@@ -481,8 +484,21 @@ void main()
         if (dyCells < debrisHeight) {
           float groundFactor = clamp(1.0 - dyCells / debrisHeight, 0.0, 1.0);
           float loft = vTan * (inflowH + swirlWeight * 0.6) + 0.30 * strength * groundFactor;
-          float debrisHeadroom = max(debrisSmokeCap - water[SMOKE], 0.0);
-          water[SMOKE] += min(strength * debrisRate * (0.35 + loft) * groundFactor, debrisHeadroom);
+          // Identify the surface directly under the vortex, not under each
+          // affected pixel: a spout crossing a shoreline stays coherent.
+          ivec2 root = ivec2(clamp(int(tornado.x * resolution.x), 0, int(resolution.x) - 1),
+                             clamp(int(floor(baseY * resolution.y + 0.5)) - 1, 0, int(resolution.y) - 1));
+          int surfaceType = texelFetch(wallTex, root, 0)[TYPE];
+          bool waterspout = surfaceType == WALLTYPE_WATER || surfaceType == WALLTYPE_SUPER_LAKE;
+          if (waterspout) {
+            // Spray is represented by the existing advected precipitation
+            // visualization field, never smoke/fire or a new full-screen pass.
+            float mistHeadroom = max(1.2 - water[PRECIPITATION], 0.0);
+            water[PRECIPITATION] += min(strength * 0.045 * (0.35 + loft) * groundFactor, mistHeadroom);
+          } else {
+            float debrisHeadroom = max(debrisSmokeCap - water[SMOKE], 0.0);
+            water[SMOKE] += min(strength * debrisRate * (0.35 + loft) * groundFactor, debrisHeadroom);
+          }
         }
       }
     }

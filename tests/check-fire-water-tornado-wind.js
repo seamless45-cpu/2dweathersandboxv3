@@ -99,7 +99,7 @@ check('water / super lake wall cases never set WALLTYPE_FIRE',
 /* ------------------------------------------------- tornadoes ride the wind */
 
 check('steering-wind refresh cadence is defined',
-  /const TORNADO_WIND_INTERVAL = 12;/.test(appSource));
+  /const TORNADO_WIND_INTERVAL = 60;/.test(appSource));
 
 check('spawned tornadoes start with a zero wind estimate pending the first readback',
   /wind: 0\.0,\s*\n\s*windIter: -1000,/.test(appSource));
@@ -120,7 +120,7 @@ check('on devices without pack buffers the synchronous reader samples the same c
 check('the reader saves and restores the bound framebuffer',
   /readTornadoSteeringWindSync[\s\S]{0,500}previousFramebuffer/.test(appSource) &&
   /readTornadoSteeringWindSync[\s\S]{0,700}finally \{\s*\n\s*gl\.bindFramebuffer\(gl\.FRAMEBUFFER, previousFramebuffer\);/.test(appSource) &&
-  /requestTornadoSteering[\s\S]{0,2000}bindFramebuffer\(gl\.FRAMEBUFFER, previousFramebuffer\)/.test(appSource));
+  /requestTornadoSteering[\s\S]{0,3200}bindFramebuffer\(gl\.FRAMEBUFFER, previousFramebuffer\)/.test(appSource));
 
 check('steering row sits just below the parent cloud base, clamped to the column',
   /const steerRow = clamp\(Math\.floor\(t\.topY \* sim_res_y\) - 1, 1, sim_res_y - 1\);/.test(appSource));
@@ -130,12 +130,12 @@ check('steering wind is clamped and only finite values are accepted',
   /wind !== null && Number\.isFinite\(wind\)/.test(appSource));
 
 check('the funnel drifts with the steering wind, wrapping at the world edges',
-  /const step = \(Number\.isFinite\(t\.wind\) \? t\.wind : 0\.0\) \/ sim_res_x;/.test(appSource) &&
+  /const step = \(Number\.isFinite\(t\.wind\) \? t\.wind : 0\.0\) \* steps \/ sim_res_x;/.test(appSource) &&
   /guiControls\.wrapHorizontally \? mod\(t\.x \+ step, 1\.0\) : clamp\(t\.x \+ step, 0\.0, 0\.999999\)/.test(appSource));
 
 check('the column re-roots onto the terrain under the funnel after it drifts',
   /re-root the column if the terrain under/.test(appSource) &&
-  /const surfaceCell = findTerrainSurfaceCell\(cellX\);[\s\S]{0,400}const delta = newBaseY - t\.baseY;/.test(appSource));
+  /surfaceCell = findTerrainSurfaceCell\(cellX\);[\s\S]{0,800}const delta = newBaseY - t\.baseY;/.test(appSource));
 
 check('topY keeps the column depth while the base re-roots',
   /t\.topY = clamp\(t\.topY \+ delta, t\.baseY \+ 6 \/ sim_res_y, 0\.98\);/.test(appSource));

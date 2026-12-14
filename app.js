@@ -2910,7 +2910,11 @@ var tornadoSteerReadback = { batch : null, syncCapable : true };
 // Tornadoes ride the steering wind like real funnels: a 1-column readback of
 // the horizontal wind just below the parent cloud base refreshes every few
 // iterations, and the funnel drifts with it until the next sample.
-const TORNADO_WIND_INTERVAL = 12;   // iterations between steering-wind readbacks (~3.5 simulation-seconds)
+const TORNADO_WIND_INTERVAL = 60;   // ~17 simulation seconds between wind samples
+const TORNADO_WIND_MIN_MS = 500;    // limit driver flushes even at high iteration rates
+const TORNADO_SURFACE_INTERVAL = 240; // recheck stationary terrain; moved columns refresh immediately
+const TORNADO_SCAN_MIN_MS = 4000;   // full-grid scans cannot flood the GPU readback queue
+let lastTornadoScanTime = -Infinity;
 const tornadoWindValues = new Float32Array(4);
 var lastTornadoScanNote = '';
 var lastLightningGeneratorScanIteration = -1e9;
@@ -3293,6 +3297,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // A rod belongs to the terrain it was planted on, so a new simulation (or a
   // loaded save file) starts without any.
   lightningRods = [];
+  tornadoes = [];
+  lastTornadoScanIteration = -1e9;
+  lastTornadoScanTime = -Infinity;
+  lastTornadoGenesisIteration = -1e9;
   lightningRodsVersion++;
   lightningRodCaptures = 0;
   updateLightningRodStatus();
@@ -4052,7 +4060,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const now = performance.now();
       const camDistFromSim = cellHeight * sim_res_x * 0.5 / zoom; // assuming 90° HFOV
       if (!this.#ambientReadbackSync && camDistFromSim < 5000 &&
-          now - this.#lastAmbientReadbackRequest >= 100) {
+          now - this.#lastAmbientReadbackRequest >= 500) {
         const sampleWidth = Math.floor(clamp(camDistFromSim / cellHeight * 3, 30, 200));
         const sampleWidth_2 = Math.floor(sampleWidth / 2);
         const simXpos = Math.floor((-Xpos + 1) * 0.5 * sim_res_x);
@@ -6030,7 +6038,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         'Super Lightning Rod' : 'TOOL_SUPER_LIGHTNING_ROD',
         'Lightning Generator' : 'TOOL_LIGHTNING_GENERATOR',
         'Vapor Generator' : 'TOOL_VAPOR_GENERATOR',
-        'Tornado' : 'TOOL_TORNADO',
+        'Tornado / Waterspout' : 'TOOL_TORNADO',
         'Artificial Lightning' : 'TOOL_ARTIFICIAL_LIGHTNING',
       })
       .name('Tool')
@@ -6094,7 +6102,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const tornadoInput = tornadoController.domElement.querySelector('input');
     if (tornadoInput) {
       tornadoInput.readOnly = true;
-      tornadoInput.title = 'Tornadoes form on their own where deep convection meets strong wind shear and low-level rotation; pick Tornado and click the terrain to poke one in. Shift-click or right-click removes one. They rope out when cut off from the storm.';
+      tornadoInput.title = 'Funnel width grows with strength. Place one on land for a tornado or water for a waterspout; the latter throws up mist instead of dust. Shift-click or right-click removes it.';
     }
     UI_folder.add({ clearTornadoes : function() {
                       tornadoes = [];
@@ -7671,19 +7679,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       tornadoStatus.placed = lastTornadoScanNote || '0';
     else {
       const strongest = Math.max.apply(Math, tornadoes.map(t => t.strength));
-      tornadoStatus.placed = tornadoes.length + ' × ' + tornadoEfLabel(strongest);
+      const waterspouts = tornadoes.filter(t => t.isWaterspout).length;
+      tornadoStatus.placed = tornadoes.length + ' × ' + tornadoEfLabel(strongest) + (waterspouts ? ' (' + waterspouts + ' waterspout' + (waterspouts === 1 ? '' : 's') + ')' : '');
     }
   }
 
   // Root a funnel at the column under the click (tool path) or at the column a
   // formation scan elected (genesis path). The column top starts as a default
   // and is re-pinned to the actual cloud base at every formation scan.
-  function spawnTornado(xTexCoord, initialStrength)
+  function spawnTornado(xTexCoord, initialStrength, knownSurfaceCell, knownSurfaceType)
   {
     const cellX = clamp(Math.floor(clamp(xTexCoord, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
-    const surfaceCell = findTerrainSurfaceCell(cellX);
+    const surfaceCell = knownSurfaceCell === undefined ? findTerrainSurfaceCell(cellX) : knownSurfaceCell;
     if (surfaceCell < 0)
       return null; // no ground to root the funnel
+    const surfaceType = knownSurfaceType === undefined ? terrainColumnValues[surfaceCell * 4] : knownSurfaceType;
     const maxColumnCells = sim_res_y - 2 - surfaceCell;
     if (maxColumnCells < 8)
       return null; // terrain too tall for a funnel
@@ -7698,6 +7708,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       baseY: (surfaceCell + 1) / sim_res_y,
       topY: (surfaceCell + 1 + columnCells) / sim_res_y,
       strength: initialStrength,
+      isWaterspout: surfaceType === 2 || surfaceType === 7,
+      lastUpdateIteration: iterNum,
+      surfaceCellX: cellX,
+      surfaceCheckIter: iterNum,
+      windRequestTime: -Infinity,
       maxAge: Math.round(TORNADO_BASE_LIFESPAN * lifespanRoll),
       age: 0,
       fed: 0.35,
@@ -7854,7 +7869,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       for (let y = highBottom; y <= highTop; y++) { wHigh += base[(y * w + x) * 4 + 1]; nHigh++; }
       const stretch = (wHigh / Math.max(nHigh, 1)) - (wLow / Math.max(nLow, 1));
       const feed = clamp((cloudCells - 4) / 10, 0, 1) * clamp(cloudMax / 0.8, 0, 1);
-      columns.push({ x, surface, cloudBase, shear, rotation, coherence, stretch, feed, score: shear * rotation });
+      columns.push({ x, surface, surfaceType: wall[(surface * w + x) * 4], cloudBase, shear, rotation, coherence, stretch, feed, score: shear * rotation });
     }
     columns.sort((a, b) => b.score - a.score);
     return columns;
@@ -7975,7 +7990,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const xTexCoord = mod((best.x + 0.5) / sim_res_x, 1.0);
     if (tornadoes.some(t => Math.abs(mod(t.x - xTexCoord + 0.5, 1.0) - 0.5) * sim_res_x < 8))
       return; // another funnel already owns this column
-    const tornado = spawnTornado(xTexCoord, 0.18);
+    const tornado = spawnTornado(xTexCoord, 0.18, best.surface, best.surfaceType);
     if (tornado) {
       tornado.fed = best.feed;
       tornado.topY = (best.cloudBase + 0.5) / sim_res_y;
@@ -8016,7 +8031,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return false; // one steering batch in flight at a time
     const batch = { entries : [], packs : [] };
     // one entry per funnel that is due this iteration; at most MAX_TORNADOES
-    const due = tornadoes.filter(t => t.windIter === undefined || iterNum - t.windIter >= TORNADO_WIND_INTERVAL);
+    const now = performance.now();
+    const due = tornadoes.filter(t => (t.windIter === undefined || iterNum - t.windIter >= TORNADO_WIND_INTERVAL) &&
+                                     now - (t.windRequestTime ?? -Infinity) >= TORNADO_WIND_MIN_MS);
     if (due.length === 0)
       return false;
     const enqueueRead = (array, framebuffer, attachment, format, type, x, y, w, h) => {
@@ -8038,15 +8055,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const tCellX = clamp(Math.floor(mod(t.x, 1.0) * sim_res_x), 0, sim_res_x - 1);
       const tSteerRow = clamp(Math.floor(t.topY * sim_res_y) - 1, 1, sim_res_y - 1);
       const wind = new Float32Array(4);
-      const wall = new Int8Array(4 * sim_res_y);
+      // The terrain column is expensive on tile GPUs; reuse it while stationary.
+      const needsSurface = t.surfaceCellX !== tCellX || iterNum - t.surfaceCheckIter >= TORNADO_SURFACE_INTERVAL;
+      const wall = needsSurface ? new Int8Array(4 * sim_res_y) : null;
       const entry = { tornado : t, cellX : tCellX, wind, wall };
       const windOk = enqueueRead(wind, frameBuff_1, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT, tCellX, tSteerRow, 1, 1);
-      const wallOk = enqueueRead(wall, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE, tCellX, 0, 1, sim_res_y);
+      const wallOk = !wall || enqueueRead(wall, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE, tCellX, 0, 1, sim_res_y);
       if (!windOk || !wallOk) {
         ok = false;
         break;
       }
       t.windIter = iterNum; // do not re-request while this batch is in flight
+      t.windRequestTime = now;
       batch.entries.push(entry);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
@@ -8103,12 +8123,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const wind = entry.wind[0];
       if (Number.isFinite(wind))
         t.wind = clamp(wind, -2.0, 2.0);
+      if (!entry.wall) continue;
       let surface = -1;
       for (let y = h - 1; y >= 0; y--) {
         if (entry.wall[y * 4 + 1] === 0) { surface = y; break; }
       }
       if (surface < 0)
         continue;
+      t.surfaceCellX = entry.cellX;
+      t.surfaceCheckIter = iterNum;
+      t.isWaterspout = entry.wall[surface * 4] === 2 || entry.wall[surface * 4] === 7;
       const newBaseY = (surface + 1) / h;
       const delta = newBaseY - t.baseY;
       if (delta !== 0) {
@@ -8146,16 +8170,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     }
     for (const t of tornadoes) {
-      if (t.windIter !== undefined && iterNum - t.windIter < TORNADO_WIND_INTERVAL)
+      if ((t.windIter !== undefined && iterNum - t.windIter < TORNADO_WIND_INTERVAL) ||
+          performance.now() - (t.windRequestTime ?? -Infinity) < TORNADO_WIND_MIN_MS)
         continue;
       const steerRow = clamp(Math.floor(t.topY * sim_res_y) - 1, 1, sim_res_y - 1);
       const cellX = clamp(Math.floor(mod(t.x, 1.0) * sim_res_x), 0, sim_res_x - 1);
       const wind = readTornadoSteeringWindSync(cellX, steerRow);
       if (wind !== null && Number.isFinite(wind))
         t.wind = clamp(wind, -2.0, 2.0);
-      const preSurfaceFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-      const surfaceCell = findTerrainSurfaceCell(cellX);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, preSurfaceFramebuffer);
+      let surfaceCell = -1;
+      if (t.surfaceCellX !== cellX || iterNum - t.surfaceCheckIter >= TORNADO_SURFACE_INTERVAL) {
+        const preSurfaceFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        surfaceCell = findTerrainSurfaceCell(cellX);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, preSurfaceFramebuffer);
+        if (surfaceCell >= 0) {
+          t.isWaterspout = terrainColumnValues[surfaceCell * 4] === 2 || terrainColumnValues[surfaceCell * 4] === 7;
+          t.surfaceCellX = cellX;
+          t.surfaceCheckIter = iterNum;
+        }
+      }
       if (surfaceCell >= 0) {
         const newBaseY = (surfaceCell + 1) / sim_res_y;
         const delta = newBaseY - t.baseY;
@@ -8165,6 +8198,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         }
       }
       t.windIter = iterNum;
+      t.windRequestTime = performance.now();
     }
   }
 
@@ -8179,7 +8213,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // so the frame loop never waits on the GPU.
     refreshTornadoSteering(iterNum);
     for (const t of tornadoes) {
-      t.age++;
+      const steps = Math.max(0, iterNum - (t.lastUpdateIteration ?? iterNum));
+      t.lastUpdateIteration = iterNum;
+      t.age += steps;
       // Natural rope-out: over the last stretch of a funnel's rolled lifespan
       // its updraft strangles progressively, even under a feeding storm, so
       // every tornado dies the way real ones do instead of plateauing forever.
@@ -8192,10 +8228,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // real thing — a funnel can go from dust swirl to violent in minutes but
       // takes longer to rope out completely
       const rate = target > t.strength ? 0.016 : (ropeOut > 0 ? 0.014 : 0.009);
-      t.strength += (target - t.strength) * rate;
+      t.strength += (target - t.strength) * (1.0 - Math.pow(1.0 - rate, steps));
 
       // drift with the steering wind: wrap at the world edges like the rest of the sim
-      const step = (Number.isFinite(t.wind) ? t.wind : 0.0) / sim_res_x;
+      const step = (Number.isFinite(t.wind) ? t.wind : 0.0) * steps / sim_res_x;
       t.x = guiControls.wrapHorizontally ? mod(t.x + step, 1.0) : clamp(t.x + step, 0.0, 0.999999);
     }
     tornadoes = tornadoes.filter(t => t.strength >= 0.02 || t.age < 60);
@@ -8221,7 +8257,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return false;
     if (tornadoes.some(t => Math.abs(mod(t.x - mod((cellX + 0.5) / sim_res_x, 1.0) + 0.5, 1.0) - 0.5) * sim_res_x < 4))
       return false;
-    const tornado = spawnTornado(x, 0.35);
+    const tornado = spawnTornado(x, 0.35, surfaceCell, terrainColumnValues[surfaceCell * 4]);
     return tornado != null;
   }
 
@@ -8683,8 +8719,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.1'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.1')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.2'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.2')
   ]);
 
   const [
@@ -9697,7 +9733,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.1');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.2');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11002,8 +11038,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // every few hundred iterations scan the whole column to see whether deep
         // convection + wind shear + low-level rotation demand a new one.
         updateTornadoes(iterNum);
-        if (iterNum > lastTornadoScanIteration + TORNADO_SCAN_INTERVAL && iterNum % TORNADO_SCAN_INTERVAL === 0) {
+        if (guiControls.tornadoFormation && iterNum >= lastTornadoScanIteration + TORNADO_SCAN_INTERVAL &&
+            performance.now() - lastTornadoScanTime >= TORNADO_SCAN_MIN_MS) {
           lastTornadoScanIteration = iterNum;
+          lastTornadoScanTime = performance.now();
           tornadoFormationScan(iterNum);
         }
 
@@ -12391,7 +12429,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.1');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.2');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
