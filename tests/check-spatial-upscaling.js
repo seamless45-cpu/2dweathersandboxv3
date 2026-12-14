@@ -4,7 +4,7 @@ const app = fs.readFileSync('app.js','utf8');
 const post = fs.readFileSync('shaders/fragment/postProcessingShader.frag','utf8');
 assert.match(app, /spatialUpscalingEnabled : false/);
 assert.match(app, /guiControls\.spatialUpscalingEnabled = guiControls\.spatialUpscalingEnabled === true/);
-assert.match(app, /hdrRenderScale \* \(guiControls && guiControls\.spatialUpscalingEnabled \? 2 \/ 3 : 1\)/);
+assert.match(app, /\(preferred \|\| hdrRenderScale\) \* \(guiControls && guiControls\.spatialUpscalingEnabled \? 2 \/ 3 : 1\)/);
 assert.match(app, /performanceFolder\.add\(guiControls, 'spatialUpscalingEnabled'\)/);
 assert.match(app, /sceneHdrFBO\.width < canvas\.width \|\| sceneHdrFBO\.height < canvas\.height/);
 assert.match(post, /if \(!spatialUpscalingEnabled\) return center;/);

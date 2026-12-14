@@ -47,9 +47,10 @@ check('createHdrFBO verifies framebuffer completeness and steps down a ladder',
   /if \(gl\.checkFramebufferStatus\(gl\.FRAMEBUFFER\) == gl\.FRAMEBUFFER_COMPLETE\)/.test(appSource) &&
   /if \(width > maxTextureSize \|\| height > maxTextureSize\)\s*\n\s*continue;/.test(appSource));
 
-check('createHdrFBO demotion snaps the GUI quality to the achieved scale and warns',
-  /hdrRenderScale = scale;\s*\n\s*const label = renderQualityLabelForScale\(scale\);/.test(appSource) &&
-  /guiControls\.hdrQuality = label;/.test(appSource));
+check('createHdrFBO demotion preserves the user setting and warns',
+  /hdrRenderScale = scale;/.test(appSource) &&
+  !/guiControls\.hdrQuality = label;/.test(appSource) &&
+  /RENDER_QUALITY_SCALES\[guiControls\.hdrQuality\]/.test(appSource));
 
 check('createHdrFBO keeps the previous FBO when recreation fails (resize), throws only when none exists',
   /if \(hdrFBO\) \{\s*\n\s*\/\/ Resize could not recreate the target; the previous one still works\./.test(appSource) &&
