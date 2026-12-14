@@ -1,16 +1,14 @@
-// Taller trees with vegetation footprints, lit by lightning.
+// Original Niels747 trees with vegetation footprints, lit by lightning.
 //
 // Trees are the VEGETATION tier of the wall data: vegetation 51..127 is the
 // tree band, 0..50 is grass. They are drawn by the realistic display shader
-// as a stretched sprite from the FOREST band of the surface texture map, and
-// they react to the weather like everything else in the scene. This suite
-// pins the contract for the December 2026 "2x taller trees" rework:
+// as a sprite from the FOREST band of the surface texture map, and they react
+// to the weather like everything else in the scene. This suite pins:
 //
-//   - Trees span TWO cells of vertical resolution, twice the original
-//     maxTreeHeight (80 m, was 40 m). The horizontal footprint is pinned to
-//     the original one-cell sprite, so only the silhouette stretches.
-//   - The wind lean doubles with the extra height, so a crown in a gale
-//     sweeps twice the original arc per unit of height.
+//   - Trees match the original Niels747 single-cell sprite pass (maxTreeHeight
+//     40 m, wall[VERT_DISTANCE] == 1, treeTexCoordY height shift, 0.72 scaling,
+//     1x wind lean, texCol.a > 0.5 hard cutoff, and gl.LINEAR surfaceTextureMap
+//     filtering without mipmaps).
 //   - A cloud-to-ground stroke whose channel lands in the tree's column ALWAYS
 //     consumes the crown (vegetation zeroed — a direct strike destroys the
 //     tree). Only about 1 strike in 10 also sets the cell alight, via a stable
@@ -21,11 +19,6 @@
 //   - Intra-cloud flashes, cloud-to-cloud arcs, charge-particle discharges
 //     and the lightning generator never touch the forest (they never reach
 //     the ground).
-//   - The canopy composites as coverage (its alpha acts as the fraction of
-//     the ground line the foliage covers) rather than a hard alpha>0.5 test,
-//     and the surface map uploads with a full mip chain — at minified,
-//     sub-pixel scales the hard threshold dithered every screen pixel on
-//     both sides of the test and the distant forest rendered invisible.
 //
 // Usage: node tests/check-trees.js
 
@@ -46,37 +39,35 @@ function check(name, ok, detail) {
   else { failed++; console.log('FAIL ' + name + (detail ? '\n     ' + detail : '')); }
 }
 
-/* --------------------------------------------------- the taller trees */
+/* --------------------------------------------------- Niels747 original trees */
 
-check('maxTreeHeight is 80 m (twice the original 40 m)',
-  /#define maxTreeHeight 80\.\s*\/\/ height in meters when vegetation max = 127/.test(display));
-check('the tree pass covers the two cells above the surface',
-  /if \(wall\[VERT_DISTANCE\] >= 1 && wall\[VERT_DISTANCE\] <= 2\)/.test(display) &&
-  !/if \(wall\[VERT_DISTANCE\] == 1\) \{\s*\n\s*\/\/  if \(wallX0Ym\[VERT_DISTANCE\] == 0\) \{/.test(display));
-check('the sprite stretches over the full two cells (heightNorm)',
-  /float heightNorm = heightAboveGround \/ treeTexHeightNorm;/.test(display) &&
-  /float treeTexCoordY = 1\. - heightNorm \* treeHeightFrac \* \(1\.0 - treeTipsPos\);/.test(display));
-check('the horizontal footprint stays the original one-cell sprite',
-  /float treeTexFootprintNorm = 40\.0 \/ cellHeight;/.test(display) &&
-  /float treeTexCoordX = fragCoord\.x \* texAspect \/ treeTexFootprintNorm;/.test(display));
-check('height above ground counts both cells',
-  /float heightAboveGround = localY \+ float\(wall\[VERT_DISTANCE\] - 1\);/.test(display));
-check('the wind lean doubles with the taller crown',
-  /treeTexCoordX -= base\.x \* heightNorm \* 2\.0;/.test(display));
-check('vegetation-scaled tree height is anchored to the root strip (51..127 band)',
-  /float treeHeightFrac = map_rangeC\(float\(wallX0Ym\[VEGETATION\]\), 50\., 127\., 0\.45, 1\.0\);/.test(display));
-check('the crown never samples the transparent sky rows (silhouette boundary anchor)',
-  /treeTexCoordY = 1\. - heightNorm \* treeHeightFrac \* \(1\.0 - treeTipsPos\);/.test(display) &&
-  !/treeTexCoordY \+= map_rangeC/.test(display));
-check('snow caps measure against the stretched height',
+check('maxTreeHeight is reverted to original 40 m',
+  /#define maxTreeHeight 40\.\s*\/\/ height in meters when vegetation max = 127/.test(display));
+check('the tree pass covers the single cell above the surface (wall[VERT_DISTANCE] == 1)',
+  /if \(wall\[VERT_DISTANCE\] == 1\) \{/.test(display) &&
+  !/wall\[VERT_DISTANCE\] >= 1 && wall\[VERT_DISTANCE\] <= 2/.test(display));
+check('the sprite uses the original height shift, 0.72 scaling, and vertical flip',
+  /float treeTexCoordY = localY \/ treeTexHeightNorm;/.test(display) &&
+  /treeTexCoordY \+= map_rangeC\(float\(wallX0Ym\[VEGETATION\]\), 127\., 50\., 0\., 1\.0\);/.test(display) &&
+  /treeTexCoordX \*= 0\.72;/.test(display) &&
+  /treeTexCoordY \*= 0\.72;/.test(display) &&
+  /treeTexCoordY = 1\. - treeTexCoordY;/.test(display));
+check('the horizontal footprint uses treeTexHeightNorm (40 m / cellHeight)',
+  /float treeTexCoordX = fragCoord\.x \* texAspect \/ treeTexHeightNorm;/.test(display));
+check('heightAboveGround uses single-cell localY / treeTexHeightNorm',
+  /float heightAboveGround = localY \/ treeTexHeightNorm;/.test(display));
+check('the wind lean uses the original 1.00 multiplier',
+  /treeTexCoordX -= base\.x \* heightAboveGround \* 1\.00;/.test(display));
+check('snow caps measure against heightAboveGround',
   /if \(snow \* 0\.01 \/ cellHeight > heightAboveGround\)/.test(display));
-check('the 45-degree shore slopes above trees stay in the first cell only',
-  (display.match(/if \(wall\[VERT_DISTANCE\] == 1 && wallXmY0\[DISTANCE\] == 0/g) || []).length === 1 &&
-  (display.match(/if \(wall\[VERT_DISTANCE\] == 1 && wallXpY0\[DISTANCE\] == 0/g) || []).length === 1);
+check('the 45-degree shore slopes above trees stay in the single-cell pass with SUPER_LAKE check',
+  (display.match(/if \(wallXmY0\[DISTANCE\] == 0 && wall\[TYPE\] != WALLTYPE_WATER && wall\[TYPE\] != WALLTYPE_SUPER_LAKE\)/g) || []).length === 1 &&
+  (display.match(/if \(wallXpY0\[DISTANCE\] == 0 && wall\[TYPE\] != WALLTYPE_WATER && wall\[TYPE\] != WALLTYPE_SUPER_LAKE\)/g) || []).length === 1);
 check('burning trees still draw from the FIRE_FOREST band',
   /else if \(wallX0Ym\[TYPE\] == WALLTYPE_FIRE\) \{\s*\n\s*texCol = surfaceTexture\(FIRE_FOREST/.test(display));
-check('the tree sprite still comes from the FOREST band',
-  /surfaceTexture\(FOREST, vec2\(treeTexCoordX, treeTexCoordY\)\)/.test(display));
+check('the tree sprite still comes from the FOREST band (with SNOW_FOREST gated on snow > 0.0)',
+  /surfaceTexture\(FOREST, vec2\(treeTexCoordX, treeTexCoordY\)\)/.test(display) &&
+  /texCol = snow > 0\.0\s*\n\s*\? mix\(vegetationCol, surfaceTexture\(SNOW_FOREST/.test(display));
 check('the display still clears the flash behind the tree canopy',
   (display.match(/\/\/ opaque terrain foreground/g) || []).length === 7);
 
@@ -134,11 +125,12 @@ check('the advection pass keeps vegetation in the Int8 channel',
   /wall\[VEGETATION\] = min\(max\(wall\[VEGETATION\], 0\), 127\);/.test(read('shaders/fragment/advectionShader.frag')));
 check('the boundary lightning scan only runs for the near-surface cells that can be struck',
   /if \(wall\[VERT_DISTANCE\] >= 0 && wall\[VERT_DISTANCE\] <= 2\)\s*\n\s*for \(int i = 0; i < LIGHTNING_SLOTS; i\+\+\) \{/.test(boundary));
-check('the canopy composites as coverage, not behind a hard alpha threshold',
-  /float blendedOpacity = texCol\.a \+ opacity \* \(1\.0 - texCol\.a\);/.test(display) &&
-  !/if \(texCol\.a > 0\.5\) \{[^}]*surfaceTexture\(FOREST/.test(display));
-check('the surface texture map builds a mip chain so minified canopies sample a stable footprint',
-  /gl\.generateMipmap\(gl\.TEXTURE_2D\);\s*\n\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR_MIPMAP_LINEAR\);\s*\n\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MAG_FILTER, gl\.LINEAR\);/.test(appSource));
+check('the canopy uses the original hard alpha > 0.5 cutoff instead of coverage blending',
+  /if \(texCol\.a > 0\.5\)/.test(display) &&
+  !/float blendedOpacity = texCol\.a \+ opacity \* \(1\.0 - texCol\.a\);/.test(display));
+check('the surface texture map uses original LINEAR min/mag filtering without mipmaps',
+  /gl\.bindTexture\(gl\.TEXTURE_2D, surfaceTextureMap\);\s*\n\s*uploadSurfaceTextureMap\(surfaceTextureImage\);[\s\S]{0,300}?gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR\);\s*\n\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MAG_FILTER, gl\.LINEAR\);/.test(appSource) &&
+  !/gl\.bindTexture\(gl\.TEXTURE_2D, surfaceTextureMap\);[\s\S]{0,400}?generateMipmap/.test(appSource));
 
 /* ------------------------------------------------------- app consistency */
 

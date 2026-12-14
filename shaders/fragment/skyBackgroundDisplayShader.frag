@@ -142,7 +142,9 @@ void main()
   float sat = map_rangeC(texCoord.y, 0., 2.5, 0.7, 1.0); // more blue at the top
 
 
-  float val = pow(map_rangeC(texCoord.y, 0., 3.2, 1.0, 0.05), 5.0); // pow 5 map 1.0 to 0.1
+  float skyValBase = map_rangeC(texCoord.y, 0., 3.2, 1.0, 0.05); // pow 5 map 1.0 to 0.1
+  float skyVal2 = skyValBase * skyValBase;
+  float val = skyVal2 * skyVal2 * skyValBase;
 
   vec3 mixedCol = hsv2rgb(vec3(hue, sat, val));                     // blue air
 
