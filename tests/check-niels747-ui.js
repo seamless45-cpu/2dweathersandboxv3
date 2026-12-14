@@ -100,13 +100,11 @@ check('the GPU performance estimate is still wired and sits in the form',
 check('Install App stays hidden until the browser offers it (pwa.js hooks intact)',
   /id="installAppWrap"[^>]*hidden/.test(html) && /id="installAppButton"/.test(html) &&
   /getElementById\('installAppWrap'\)/.test(read('pwa.js')));
-check('the simulation clock is the upstream niels747 nav family (translucent dark bar + blur, fadeIn — no white panel chrome)',
-  /\.simulation-clock\s*\{[^}]*background:\s*rgba\(0, 0, 0, 0\.13\)/.test(css) &&
-  /\.simulation-clock\s*\{[^}]*backdrop-filter:\s*blur\(10px\)/.test(css) &&
-  /\.simulation-clock\s*\{[^}]*box-shadow:\s*0 2px 10px rgba\(0, 0, 0, 0\.3\)/.test(css) &&
-  /\.simulation-clock\s*\{[^}]*animation:\s*fadeIn/.test(css) &&
-  !/\.simulation-clock\s*\{[^}]*border-radius/.test(css) &&
-  /\.simulation-clock-primary/.test(css));
+check('the simulation clock uses the original white monospace artwork',
+  /\.simulation-clock\s*\{[^}]*font-family:\s*monospace/.test(css) &&
+  /\.simulation-clock\s*\{[^}]*font-size:\s*35px/.test(css) &&
+  /\.simulation-clock\s*\{[^}]*color:\s*white/.test(css) &&
+  !/\.simulation-clock\s*\{[^}]*(?:filter|background|shadow)/.test(css));
 check('the loading bar is the upstream niels747 original (green strip, black caption, no panel chrome)',
   app.indexOf("this.#screen.id = 'loadingScreen'") > 0 &&
   app.indexOf("backgroundColor: 'green'") > 0 &&
