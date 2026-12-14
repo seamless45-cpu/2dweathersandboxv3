@@ -135,7 +135,7 @@ check('superbolts keep their brightness and lifetime while using upstream color'
 check('app.js implements 40 Hz decaying random-axis camera shake triggered by superbolts and hyperbolts (even when sound is off)',
   /const SUPERBOLT_SHAKE_HZ = 40\.0;/.test(appSource) &&
   appSource.indexOf('let superboltShakeStartTimeMs = -1;') < appSource.indexOf('async function setupTextures()') &&
-  /const superboltCheckDue = lightningReadbackTick;/.test(appSource) &&
+  /const superboltCheckDue = guiControls\.cameraShakeEnabled !== false && lightningReadbackTick;/.test(appSource) &&
   /const strikeClass = lightningDataValues\[metaOffset \+ 3\];/.test(appSource) &&
   /if \(strikeClass >= 1\.5\) \{/.test(appSource) &&
   /\} else if \(strikeClass >= 0\.5\) \{/.test(appSource) &&

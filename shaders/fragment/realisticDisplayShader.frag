@@ -795,9 +795,13 @@ vec4 computeAirColor(vec2 bndFragCoord)
   float smokeOpacity = clamp(1. - (1. / (water[SMOKE] + 1.)), 0.0, 1.0);
   float fireIntensity = clamp((smokeOpacity - 0.8) * 25., 0.0, 1.0);
 
-  vec3 fireCol = hsv2rgb(vec3(fireIntensity * 0.008, 0.98, 5.0)) * 1.0; // 1.0, 0.7, 0.0
-
-  vec3 smokeOrFireCol = mix(mix(smokeThinCol, smokeThickCol, smokeOpacity), fireCol, fireIntensity);
+  vec3 smokeOrFireCol = mix(smokeThinCol, smokeThickCol, smokeOpacity);
+  // The fire mix has zero weight below the ignition threshold. Skip HSV
+  // conversion in clear air and non-burning smoke without changing its color.
+  if (fireIntensity > 0.0) {
+    vec3 fireCol = hsv2rgb(vec3(fireIntensity * 0.008, 0.98, 5.0));
+    smokeOrFireCol = mix(smokeOrFireCol, fireCol, fireIntensity);
+  }
 
   shadowLight += fireIntensity * 2.5;                                                                                 // 1.5
 
@@ -1070,33 +1074,40 @@ void main()
     case WALLTYPE_SUPER_LAKE: // super lake: same sea, noticeably deeper water color
     case WALLTYPE_WATER:
 
-      // Precomputed values (tweak to taste)
-      // Frequencies
-      const int numWaveComp = 5;
-      const float freqs[numWaveComp] = float[numWaveComp](2.3, 3.7, 5.1, 7.6, 21.7);
-      // Amplitudes
-      const float amps[numWaveComp] = float[numWaveComp](0.05, 0.03, 0.02, 0.015, 0.004);
-      // Speeds
-      const float speeds[numWaveComp] = float[numWaveComp](0.006, 0.011, 0.018, 0.025, 0.05);
-      // Phases (in radians)
-      const float phases[numWaveComp] = float[numWaveComp](1.2, 3.9, 0.7, 5.1, 3.1);
+      // Waves only decide whether a surface cell is air. Deep water never
+      // uses them, so avoid ten sine evaluations and the wind fetch there.
+      bool aboveWaterSurface = false;
+      if (wall[VERT_DISTANCE] == 0) {
+        // Precomputed values (tweak to taste)
+        // Frequencies
+        const int numWaveComp = 5;
+        const float freqs[numWaveComp] = float[numWaveComp](2.3, 3.7, 5.1, 7.6, 21.7);
+        // Amplitudes
+        const float amps[numWaveComp] = float[numWaveComp](0.05, 0.03, 0.02, 0.015, 0.004);
+        // Speeds
+        const float speeds[numWaveComp] = float[numWaveComp](0.006, 0.011, 0.018, 0.025, 0.05);
+        // Phases (in radians)
+        const float phases[numWaveComp] = float[numWaveComp](1.2, 3.9, 0.7, 5.1, 3.1);
 
-      // Sum up the components
-      float waveSignalL = 0.0;
-      float waveSignalR = 0.0;
+        // Sum up the components
+        float waveSignalL = 0.0;
+        float waveSignalR = 0.0;
 
-      for (int i = 0; i < numWaveComp; i++) {
-        waveSignalL += sin(fragCoord.x * freqs[i] + iterNum * speeds[i] + phases[i]) * amps[i];
-        waveSignalR += sin(fragCoord.x * freqs[i] - iterNum * speeds[i] + phases[i]) * amps[i];
+        for (int i = 0; i < numWaveComp; i++) {
+          waveSignalL += sin(fragCoord.x * freqs[i] + iterNum * speeds[i] + phases[i]) * amps[i];
+          waveSignalR += sin(fragCoord.x * freqs[i] - iterNum * speeds[i] + phases[i]) * amps[i];
+        }
+
+        vec4 baseX0Yp = texture(baseTex, texCoordX0Yp);
+        float windSpeed = baseX0Yp[VX] * 10.;
+
+        // combine based on wind direction
+        float waterLevel = 0.8 + waveSignalL * max(-windSpeed, 0.) + waveSignalR * max(windSpeed, 0.);
+
+        aboveWaterSurface = fract(fragCoord.y) > waterLevel;
       }
 
-      vec4 baseX0Yp = texture(baseTex, texCoordX0Yp);
-      float windSpeed = baseX0Yp[VX] * 10.;
-
-      // combine based on wind direction
-      float waterLevel = 0.8 + waveSignalL * max(-windSpeed, 0.) + waveSignalR * max(windSpeed, 0.);
-
-      if (wall[VERT_DISTANCE] == 0 && fract(fragCoord.y) > waterLevel) { // air
+      if (aboveWaterSurface) { // air
         terrainOcclusion = 0.0;
         vec4 airColor = getAirColor(fragCoord + vec2(0., 0.5));
 
