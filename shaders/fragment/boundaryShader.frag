@@ -43,6 +43,7 @@ uniform sampler2D lightningDataTex;
 // active vortex; RGBA = (x, baseTexCoord, strength, cloudBaseTexCoord).
 uniform sampler2D tornadoDataTex;
 uniform int tornadoCount;
+uniform bool tornadoWrapHorizontally;
 
 uniform float dryLapse;
 uniform float evapHeat;
@@ -161,10 +162,8 @@ void main()
     // positive (meta.y == 1), natural or artificial, and always above the
     // intra-cloud intensity ceiling. Intra-cloud flashes share meta.y == 0
     // with ordinary CG strokes, so intensity is what tells them apart; the
-    // ceiling test alone would misfire on charge-particle discharges, which
-    // is why the type test stays too. Cloud-to-cloud arcs, charge-particle
-    // discharges and the lightning generator (which lands on a mast, not on
-    // vegetation) never reach the ground, so they leave the forest alone.
+    // type test also excludes cloud-to-cloud arcs and the lightning generator,
+    // which lands on a mast rather than vegetation.
     bool reachesGround = strike[INTENSITY] > LIGHTNING_IC_MAX_INTENSITY &&
                          (abs(meta.y) < 0.25 || abs(meta.y - 1.0) < 0.25);
     if (!reachesGround)
@@ -399,7 +398,8 @@ void main()
         float dyCells = (texCoord.y - baseY) * resolution.y;
         if (dyCells < -0.5 || dyCells > columnCells + 2.0)
           continue; // below ground / above the funnel top
-        float dxCells = (mod(texCoord.x - tornado.x + 0.5, 1.0) - 0.5) * resolution.x;
+        float dx = texCoord.x - tornado.x;
+        float dxCells = (tornadoWrapHorizontally ? mod(dx + 0.5, 1.0) - 0.5 : dx) * resolution.x;
         float rCells = abs(dxCells);
         float coreRadius = mix(2.0, 6.0, strength);   // solid-body core radius (cells)
         if (rCells > influenceCells)
@@ -434,7 +434,10 @@ void main()
           : pow(coreRadius / max(rCells, 0.0001), 1.7);
         float stretch = mix(0.42, 1.05, heightT * heightT);
         stretch *= 1.0 - smoothstep(0.62, 1.0, heightT) * 0.62; // overshooting cap: the top of the funnel lifts slowest, not fastest
-        base[VY] += strength * updraftGain * core * stretch;
+        // Relax toward a finite updraft instead of accelerating without limit.
+        float targetUpdraft = 0.35 * strength * core * stretch;
+        base[VY] += min(strength * updraftGain * core * stretch,
+                        max(targetUpdraft - base[VY], 0.0));
         // (e) localized swirl: a screen-plane vortex rooted at the base of the
         // column — the dust dance at a tornado's base. Tangential velocity
         // perpendicular to the radius vector (CCW, cyclonic), Rankine magnitude

@@ -94,9 +94,9 @@ check('intra-cloud flashes never reach the ground gate (intensity ceiling)',
   /#define LIGHTNING_IC_MAX_INTENSITY 1\.0/.test(common));
 check('ground-reaching strokes are ordinary (0) and positive (1) CG only',
   /abs\(meta\.y\) < 0\.25 \|\| abs\(meta\.y - 1\.0\) < 0\.25/.test(boundary));
-check('cloud-to-cloud arcs (2/3), charge particles (6) and the generator (7) are excluded',
+check('cloud-to-cloud arcs (2/3) and the generator (7) are excluded',
   !/abs\(meta\.y - 2\.0\)/.test(boundary) && // no CC acceptance anywhere
-  /the lightning generator \(which lands on a mast, not on/.test(boundary));
+  /which lands on a mast rather than vegetation/.test(boundary));
 check('superbolts and hyperbolts are classified by the meta.w class field',
   /if \(meta\.w >= 0\.5\) \{\s*\/\/ superbolt \(0\.5\) or hyperbolt \(1\.5\)/.test(boundary) &&
   /burstHeat = max\(burstHeat, meta\.w >= 1\.5 \? 4\.0 : 2\.0\)/.test(boundary));

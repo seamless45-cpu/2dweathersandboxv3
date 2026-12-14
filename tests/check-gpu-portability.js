@@ -64,7 +64,7 @@ assert.match(app,/if \(values\[i\] < 0\) result\+\+/);
 assert.match(app,/gl\.uniform1f\(gl\.getUniformLocation\(precipitationProgram, 'inactiveDroplets'\), NUM_DROPLETS\)/);
 assert.match(precip,/compactFeedback \? 1\.0 : iterNum/);
 assert.match(precip,/compactFeedback \? vec4\(2\.0, 2\.0, 0\.0, 1\.0\)/);
-assert.match(location,/chargeParticleHit \? 1\.0 : max\(iterNum, 1\.0\)/);
+assert.match(location,/compactFeedback \? 1\.0 : max\(iterNum, 1\.0\)/);
 assert.match(app,/fixedPointPrecipitationFeedback \|\| compactPrecipitationFeedback \? gl.RGBA : gl.RED,/);
 assert.match(app,/precipitationFixed \? gl\[precipitationFixed\.type\] : gl.FLOAT/);
 assert.match(app,/new FixedArray\(dataLength\) : new Float32Array\(dataLength\)/);

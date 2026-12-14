@@ -256,13 +256,6 @@ float lightningFlickers(vec4 strike)
   if (strike[INTENSITY] > 7.0)
     return 0.0;
 
-  // A charge-particle discharge re-strikes as many times as the recombined
-  // charge floor allows: none right at the breakdown floor, up to three on a
-  // violent recombination. The intensity is charge-encoded by the particle
-  // system (6.25 .. 6.95), so the restroke count is charge-based.
-  if (strike[INTENSITY] > 6.25)
-    return clamp(floor((strike[INTENSITY] - 6.25) * 6.0), 0.0, 3.0);
-
   // Positive cloud-to-cloud (+CC) often fires as a single strike with an
   // occasional single restroke.
   if (strike[INTENSITY] > 5.45)
@@ -290,9 +283,6 @@ float lightningLifetimeScale(vec4 strike)
   // Lightning-generator discharge: its clock is already stretched (render pass);
   // do not stretch it again here or the slot end and the visible end diverge.
   if (i > 7.0)
-    return 1.0;
-  // Charge-particle discharge: the ordinary return-stroke clock fits it.
-  if (i > 6.25)
     return 1.0;
   if (i > 5.45)
     return 1.25; // +CC: the long single discharge

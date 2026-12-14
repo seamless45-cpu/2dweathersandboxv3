@@ -124,7 +124,6 @@ void main()
       return;
 
     vec2 lightningPos = lightningData.xy;
-    bool isChargeStrike = abs(lightningMeta.y - 6.0) < 0.25;
     bool isGeneratorStrike = abs(lightningMeta.y - 7.0) < 0.25;
     // metaArt timeline would run at 1/20 speed; the generator discharge runs on
     // its own stretched clock so the whole single-stroke event spans about
@@ -157,7 +156,7 @@ void main()
     bool isFlash = lightningData[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY;
     bool isPositiveIC = isFlash && lightningMeta.y >= 3.5;
     bool isExternalPositive = !isFlash && abs(lightningMeta.y - 1.0) < 0.25 && !isGeneratorStrike;
-    bool isCloudToCloud = !isFlash && lightningMeta.y >= 1.5 && !isChargeStrike && !isGeneratorStrike;
+    bool isCloudToCloud = !isFlash && lightningMeta.y >= 1.5 && !isGeneratorStrike;
     bool isPositiveCC = isCloudToCloud && lightningMeta.y >= 2.5;
     bool isSuperbolt = isExternalPositive && lightningMeta.w >= 0.5;
     bool isHyperbolt = isExternalPositive && lightningMeta.w >= 1.5;
@@ -222,9 +221,9 @@ void main()
       vec2 p0 = evalExtArc(float(first) / 3.0, Hw, V);
       vec2 p1 = evalExtArc(float(first + 1) / 3.0, Hw, V);
       stateOutput = vec4(p0, p1);
-    } else if (isFlash || isCloudToCloud || isChargeStrike) {
+    } else if (isFlash || isCloudToCloud) {
       float seed, shape;
-      if (isFlash || isChargeStrike) {
+      if (isFlash) {
         seed = random2d(vec2(lightningPos.x * 37.7 + lightningPos.y * 13.3, lightningPos.y * 29.1 + 3.17));
         shape = random2d(vec2(lightningPos.x * 61.3 + 7.9, lightningPos.y * 41.7 + 5.1));
       } else {
@@ -235,7 +234,7 @@ void main()
         shape = random2d(vec2(targetPos.y * 61.1 + 11.7, originPos.x * 47.9 + 8.3));
       }
       vec2 axis = vec2(0.0);
-      if (isFlash || isChargeStrike) {
+      if (isFlash) {
         float angle = mix(-0.70, 0.70, seed);
         float direction = shape < 0.5 ? -1.0 : 1.0;
         axis = direction * vec2(cos(angle), sin(angle));

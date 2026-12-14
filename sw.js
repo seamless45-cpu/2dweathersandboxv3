@@ -48,7 +48,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-13.33';
+const VERSION = '2026-12-14.1';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -71,9 +71,6 @@ const PRECACHE = [
   './pwa.js',
   './lightningGenerator.js',
   './upstreamLightningGenerator.js',
-  './physics/chargeSeparation.js',
-  './physics/chargeSeparationShader.frag',
-  './physics/README.md',
   './libraries/chart.js',
   './libraries/chartjs-adapter-date-fns.js',
   './libraries/dat.gui.min.js',
@@ -87,8 +84,6 @@ const PRECACHE = [
   './shaders/fragment/boundaryShader.frag',
   './shaders/fragment/capeColumnShader.frag',
   './shaders/fragment/capeDisplayShader.frag',
-  './shaders/fragment/chargeParticleDisplayShader.frag',
-  './shaders/fragment/chargeParticleShader.frag',
   './shaders/fragment/curlShader.frag',
   './shaders/fragment/humidityDisplayShader.frag',
   './shaders/fragment/isolateBrightPartsShader.frag',
@@ -111,8 +106,6 @@ const PRECACHE = [
   './shaders/vertex/dispShader.vert',
   './shaders/vertex/postProcessingShader.vert',
   './shaders/vertex/precipDisplayShader.vert',
-  './shaders/vertex/chargeParticleDisplayShader.vert',
-  './shaders/vertex/chargeParticleShader.vert',
   './shaders/vertex/precipitationShader.vert',
   './shaders/vertex/realDispShader.vert',
   './shaders/vertex/simShader.vert',
@@ -159,7 +152,7 @@ const SHELL_PATHS = new Set(
 );
 
 /**
- * Cache keys are query-stripped: the page requests `app.js?v=2026-12-13.33`
+ * Cache keys are query-stripped: the page requests `app.js?v=2026-12-14.1`
  * while the cache holds the plain `app.js` URL. Freshness for unversioned
  * assets comes from VERSION alone (the precache installs clean bytes and the
  * old shell is purged at activation); ?v=-versioned assets are additionally
