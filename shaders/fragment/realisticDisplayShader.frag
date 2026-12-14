@@ -1025,7 +1025,7 @@ void main()
 
   } else {
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
-    bilerpWallVisPair(baseTex, waterTex, wallTex, bndFragCoord, base, water, wall);
+    bilerpWallVisScene(baseTex, waterTex, wallTex, bndFragCoord, displayVectorField != 0.0, base, water, wall);
     lightIntensity = texture(lightTex, bndFragCoord * texelSize)[0] / standardSunBrightness;
 
     shadowLight = minShadowLight;
@@ -1352,7 +1352,7 @@ void main()
         }
       }
     }
-    float arrow = vectorField(base.xy, displayVectorField);
+    float arrow = displayVectorField != 0.0 ? vectorField(base.xy, displayVectorField) : 0.0;
 
     if (arrow > 0.5) {
       fragmentColor = vec4(vec3(1., 1., 0.), 1.);
