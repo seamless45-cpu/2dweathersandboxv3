@@ -77,14 +77,14 @@ void main()
         float absorbtion = min(water[SMOKE] * 0.020 * cellHeightCompensation, 1.);                                             // 0.025 dust/smoke
 
         float lightReflected = sunlight * reflection;
-        float lightAbsorbed = sunlight * (1.0 - reflection) * absorbtion;
+        float lightAbsorbed = sunlight * absorbtion;
 
         sunlight = max(0., sunlight - lightReflected - lightAbsorbed);
 
 
         // vec3 finalLight = sunColor(scatering)
 
-        reflectedLight.rgb += sunlightColor * lightReflected / standardSunBrightness; // sunlight reflected by clouds and precipitation
+        reflectedLight.rgb = sunlightColor * lightReflected / standardSunBrightness; // sunlight reflected by clouds and precipitation
 
 
         // float avgSunlight = (texture(lightTex, texCoordX0Ym)[SUNLIGHT] + texture(lightTex, texCoordX0Yp)[SUNLIGHT] + texture(lightTex, texCoordXmY0)[SUNLIGHT] + texture(lightTex,
@@ -178,7 +178,7 @@ void main()
 
         const vec3 groundCol = vec3(0.60, 0.5, 0.4);
 
-        vec3 lightReflected = sunlightColor * sunlight * groundCol;
+        vec3 lightReflected = vec3(sunlight) * groundCol;
 
         light = vec4(0.0, 0, 0, 0); // all light absorbed by ground
         reflectedLight.rgb += lightReflected / standardSunBrightness;

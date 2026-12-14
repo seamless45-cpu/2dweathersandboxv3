@@ -16,8 +16,8 @@ ctx.guiControls.dayNightCycle = true; ctx.updateClockDisplay(); assert(!ctx.cloc
 const clockCss = css.match(/\.simulation-clock\s*\{([^}]*)\}/)[1];
 assert.match(clockCss, /font-size:\s*35px/); assert.match(clockCss, /font-family:\s*monospace/);
 assert.doesNotMatch(clockCss, /filter|background|shadow/);
-assert.match(shader, /reflectedLight\.rgb \+= sunlightColor \* lightReflected/);
-assert.match(shader, /sunlight \* \(1\.0 - reflection\) \* absorbtion/);
-assert.match(shader, /sunlightColor \* sunlight \* groundCol/);
+assert.match(shader, /reflectedLight\.rgb = sunlightColor \* lightReflected/);
+assert.match(shader, /sunlight \* absorbtion/);
+assert.match(shader, /vec3\(sunlight\) \* groundCol/);
 assert.match(app, /if \(ambientLightDirty\)[\s\S]*?if \(frameNum % 2 === 0\)/);
-console.log('Original clock, cached updates, and energy-bounded sunlight checks passed');
+console.log('Original clock, cached updates, and restored sunlight checks passed');

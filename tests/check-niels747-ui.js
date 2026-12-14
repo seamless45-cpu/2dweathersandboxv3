@@ -23,8 +23,6 @@ const exists = p => fs.existsSync(path.join(ROOT, p));
 const html = read('index.html');
 const app = read('app.js');
 const sw = read('sw.js');
-const displayFrag = read('shaders/fragment/chargeParticleDisplayShader.frag');
-const displayVert = read('shaders/vertex/chargeParticleDisplayShader.vert');
 const cssMatch = html.match(/<style>([\s\S]*?)<\/style>/);
 const css = cssMatch ? cssMatch[1] : '';
 
@@ -116,10 +114,6 @@ check('the loading bar is the upstream niels747 original (green strip, black cap
 check('the Exclusive Features folder is gone; the LAN share lives in Advanced',
   !/addFolder\('Exclusive Features'\)/.test(app) &&
   /var advanced_folder = datGui\.addFolder\('Advanced'\);[\s\S]*?advanced_folder\.add\(guiControls, 'shareWeatherDataToLan'\)/.test(app));
-check('charge particles render as +/- charge signs',
-  /float signDistance = horizontal;/.test(displayFrag) &&
-  /min\(horizontal, vertical\)/.test(displayFrag) &&
-  !/streakH/.test(displayFrag));
 check('the reflectivity and CAPE legend scales keep their gradient (data graphics, not chrome)',
   /diagnostic-legend-reflectivity-scale \{\s*background: linear-gradient/.test(css) &&
   /diagnostic-legend-cape-scale \{\s*background: linear-gradient/.test(css));

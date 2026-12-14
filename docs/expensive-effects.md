@@ -1,5 +1,7 @@
 # Expensive effects & heavy calculations — audit (2026-12-06; refreshed 2026-12-08)
 
+> Historical audit: as of 2026-12-14 charge systems are removed, defaults are 75% HDR / 50% bloom, and lightning feedback is sampled every six frames. Earlier measurements and settings below describe the builds tested at the time.
+
 Inventory of every render pass and heavy calculation in 2D Weather Sandbox, what it
 costs, when it runs, and which knob turns it down. Measured against a canvas of
 ~1280×800 at a default new-simulation grid of 2000×300 cells (600,000 droplets,

@@ -25,7 +25,6 @@ uniform sampler2D lightningTex;        // the bolt: one channel, for a stroke
 uniform sampler2D lightningDataTex;
 uniform sampler2D lightningRenderStateTex;
 uniform sampler2D lightningActiveTex; // 1 x 1 flag from the render-state pass: is any slot animating?
-uniform sampler2D chargeLightningTex; // the charge-recombination pattern: a modified Niels747 network
 
 uniform sampler2D ambientLightTex;
 
@@ -530,8 +529,7 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
   return outputColor;
 }
 
-// Shared coverage sampler for the artwork tiles (the bolt and the charge
-// pattern). Bounds-checks before sampling, exactly like adaptedUpstreamArtwork.
+// Shared coverage sampler for bolt artwork; bounds-check before sampling.
 float sampleArtworkCoverage(sampler2D artworkTex, float u, float t, vec2 gradX, vec2 gradY)
 {
   if (u < 0.01 || u > 0.99 || t < 0.01 || t > 0.99)
@@ -723,36 +721,6 @@ vec3 displayCloudToCloudLightning(vec2 targetPos, vec2 originPos, bool isPositiv
   return upstreamLightningColor * pixVal * cloudChannelStage(lightningTime, t) * ccCurve * ccBaseBrightness;
 }
 
-// A charge-particle discharge: the whole pocket recombines along its own field
-// lines. Drawn with the charge-recombination tile — the Niels747 network
-// generator modified into a denser, finer, deeper-forking pattern — projected
-// onto the same asymmetric arch as an intra-cloud flash, spreading outward
-// from the discharge point. One leader train; the restroke count (set off the
-// recombined charge in lightningFlickers) re-illuminates the established
-// network.
-vec3 displayChargeDischarge(vec2 pos, float lightningTime, float currentLightningIntensity)
-{
-  if (!inLightningWorldTile()) return vec3(0.0);
-  float height = 0.085 * lightningHeightScale();
-  float lengthWorld = height * 2.0;
-  // A conservative square covers every angle, curve and artwork edge.
-  vec2 offset = vec2((texCoord.x - pos.x) * aspectRatios[0], texCoord.y - pos.y);
-  if (max(abs(offset.x), abs(offset.y)) > lengthWorld * 1.7) return vec3(0.0);
-  vec2 axis = lightningCloudShape.zw;
-  vec2 center = vec2(pos.x * aspectRatios[0], pos.y);
-  vec2 start = center - axis * lengthWorld * 0.5;
-  vec2 end = center + axis * lengthWorld * 0.5;
-  float bow = lightningCloudCurve.x;
-  float skew = lightningCloudCurve.y;
-  float u, t; vec2 gradX, gradY;
-  if (!cloudCurveProjection(start, end, bow, skew, u, t, gradX, gradY)) return vec3(0.0);
-  float coverage = sampleArtworkCoverage(chargeLightningTex, u, t, gradX, gradY);
-  if (coverage <= 0.0) return vec3(0.0);
-  float stage = cloudChannelStage(lightningTime, abs(t - 0.5) * 2.0);
-  const float chargeBrightness = 1500.0;
-  return upstreamLightningColor * coverage * currentLightningIntensity * chargeBrightness * stage;
-}
-
 // A lightning-generator discharge: the rod called a cloud down. The leader
 // leaves the cloud source and burns down toward the tip; the return stroke
 // runs back up the same channel, and there is only the one stroke. Drawn
@@ -875,17 +843,16 @@ vec4 computeAirColor(vec2 bndFragCoord)
     bool ordinaryCG = lightningData[INTENSITY] > LIGHTNING_IC_MAX_INTENSITY && abs(lightningMeta.y) < 0.25;
     bool isFlash = lightningData[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY;
     bool isPositiveIC = isFlash && lightningMeta.y >= 3.5;
-    bool isChargeStrike = abs(lightningMeta.y - 6.0) < 0.25;
     bool isGeneratorStrike = abs(lightningMeta.y - 7.0) < 0.25;
     bool isExternalPositive = !isFlash && abs(lightningMeta.y - 1.0) < 0.25 && !isGeneratorStrike;
-    bool isCloudToCloud = !isFlash && lightningMeta.y >= 1.5 && !isChargeStrike && !isGeneratorStrike;
+    bool isCloudToCloud = !isFlash && lightningMeta.y >= 1.5 && !isGeneratorStrike;
     bool isPositiveCC = isCloudToCloud && lightningMeta.y >= 2.5;
     bool isSuperbolt = isExternalPositive && lightningMeta.w >= 0.5;
     bool isHyperbolt = isExternalPositive && lightningMeta.w >= 1.5;
     vec3 lightningIlluminationTint = vec3(1.0);
     float strokeBrightnessMult = isHyperbolt ? 30.0 : 12.0;
     sampledStrikeCoverage = 0.0;
-    if (isFlash || isCloudToCloud || isChargeStrike || isGeneratorStrike) {
+    if (isFlash || isCloudToCloud || isGeneratorStrike) {
       lightningCloudShape = texelFetch(lightningRenderStateTex, ivec2(slot, 2), 0);
       lightningCloudCurve = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
     }
@@ -902,8 +869,6 @@ vec4 computeAirColor(vec2 bndFragCoord)
       strikeChannel += displayGeneratorStrike(vec2(lightningPos.x, metaRawZ),
                                               vec2(lightningMeta.x, lightningPos.y),
                                               lightningTime, currentLightningIntensity);
-    } else if (isChargeStrike) {
-      strikeChannel += displayChargeDischarge(lightningPos, lightningTime, currentLightningIntensity);
     } else if (isCloudToCloud) {
       strikeChannel += displayCloudToCloudLightning(vec2(lightningPos.x, metaRawZ),
                                                          vec2(lightningMeta.x, lightningPos.y),
@@ -944,7 +909,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
       // is dot(v, v): avoid a square root followed by a square for each lobe
       // of every active strike. Roundoff can differ by a few float32 ulps.
       float lightningOnLight;
-      if (isFlash || isChargeStrike) {
+      if (isFlash) {
         // A flash lights the whole slab it lives in, not a point below itself: its
         // lobe is centred on the strike, reaches twice as far and is twice as bright,
         // because what a player sees of an intra-cloud flash from outside the cloud is
