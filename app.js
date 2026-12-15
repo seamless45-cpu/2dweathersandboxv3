@@ -1644,7 +1644,6 @@ function createLightningReadback(gl, values, width, profiler, label)
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         if (sync) {
           pending = sample;
-          gl.flush();
           return {accepted: true, result: null};
         }
         disableAsync();
@@ -1666,6 +1665,7 @@ function createLightningEventGate(gl, program, framebuffer, vao)
 {
   let query = null, sample = null, ready = false, cutoff = 0, generation = -1;
   let supported = true;
+  let locTex = null, locAfter = null, locSuperboltOnly = null, cachedProgram = null;
   function reset(nextGeneration) {
     if (query) gl.deleteQuery(query);
     query = null; sample = null; ready = false; cutoff = 0; generation = nextGeneration;
@@ -1683,11 +1683,17 @@ function createLightningEventGate(gl, program, framebuffer, vao)
       }
       return ready;
     },
-    request(texture, iteration, currentGeneration) {
+    request(texture, iteration, currentGeneration, superboltOnly = false) {
       if (generation !== currentGeneration) reset(currentGeneration);
       if (!supported || query || ready) return;
       query = gl.createQuery();
       if (!query) { supported = false; return; }
+      if (cachedProgram !== program) {
+        cachedProgram = program;
+        locTex = gl.getUniformLocation(program, 'lightningDataTex');
+        locAfter = gl.getUniformLocation(program, 'afterIteration');
+        locSuperboltOnly = gl.getUniformLocation(program, 'superboltOnly');
+      }
       const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
       const previousProgram = gl.getParameter(gl.CURRENT_PROGRAM);
       const previousViewport = gl.getParameter(gl.VIEWPORT);
@@ -1701,8 +1707,10 @@ function createLightningEventGate(gl, program, framebuffer, vao)
       gl.viewport(0, 0, 1, 1);
       gl.colorMask(false, false, false, false);
       gl.useProgram(program);
-      gl.uniform1i(gl.getUniformLocation(program, 'lightningDataTex'), 0);
-      gl.uniform1f(gl.getUniformLocation(program, 'afterIteration'), cutoff);
+      gl.uniform1i(locTex, 0);
+      gl.uniform1f(locAfter, cutoff);
+      if (locSuperboltOnly !== null && typeof gl.uniform1i === 'function')
+        gl.uniform1i(locSuperboltOnly, superboltOnly ? 1 : 0);
       gl.bindVertexArray(vao);
       gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1791,7 +1799,7 @@ function createPrecipitationCountReadback(gl, numDroplets, compact)
           gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         }
         sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (sync) { pending = generation; gl.flush(); return null; }
+        if (sync) { pending = generation; return null; }
         disableAsync();
       }
       // Preserve the original counter if staging or synchronization fails.
@@ -1887,6 +1895,76 @@ function selectZoomHdrFBO(zoom, enabled)
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   zoomHdrFBO = candidate;
   return zoomHdrFBO;
+}
+
+// Query a sim_res_x x 1 GPU predicate before downloading the four full-grid
+// tornado genesis textures. Clear or thin-cloud skies pass zero fragments and
+// avoid multi-megabyte readbacks completely.
+function createTornadoEventGate(gl, program, framebuffer, vao)
+{
+  let query = null, generation = -1, supported = true, pendingIter = -1;
+  let locTex = null, locSimSize = null, locMaxRow = null, cachedProgram = null;
+  function reset(nextGeneration) {
+    if (query) gl.deleteQuery(query);
+    query = null; pendingIter = -1; generation = nextGeneration;
+  }
+  return {
+    isPending() { return query !== null; },
+    poll(currentGeneration) {
+      if (generation !== currentGeneration) reset(currentGeneration);
+      if (!supported) return 'fallback';
+      if (!query) return null;
+      if (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) return 'pending';
+      const found = gl.getQueryParameter(query, gl.QUERY_RESULT);
+      const iter = pendingIter;
+      gl.deleteQuery(query); query = null; pendingIter = -1;
+      return found ? { found: true, iteration: iter } : { found: false, iteration: iter };
+    },
+    request(waterTex, simWidth, simHeight, maxScanRow, iteration, currentGeneration) {
+      if (generation !== currentGeneration) reset(currentGeneration);
+      if (!supported) return false;
+      if (query) return true;
+      query = gl.createQuery();
+      if (!query) { supported = false; return false; }
+      if (cachedProgram !== program) {
+        cachedProgram = program;
+        locTex = gl.getUniformLocation(program, 'waterTex');
+        locSimSize = gl.getUniformLocation(program, 'simSize');
+        locMaxRow = gl.getUniformLocation(program, 'maxScanRow');
+      }
+      const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+      const previousProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+      const previousViewport = gl.getParameter(gl.VIEWPORT);
+      const previousVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+      const colorMask = gl.getParameter(gl.COLOR_WRITEMASK);
+      const activeTexture = gl.getParameter(gl.ACTIVE_TEXTURE);
+      gl.activeTexture(gl.TEXTURE0);
+      const previousTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+      gl.bindTexture(gl.TEXTURE_2D, waterTex);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.viewport(0, 0, simWidth, 1);
+      gl.colorMask(false, false, false, false);
+      gl.useProgram(program);
+      gl.uniform1i(locTex, 0);
+      gl.uniform2i(locSimSize, simWidth, simHeight);
+      gl.uniform1i(locMaxRow, maxScanRow);
+      gl.bindVertexArray(vao);
+      gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.endQuery(gl.ANY_SAMPLES_PASSED);
+      gl.colorMask(...colorMask);
+      gl.bindTexture(gl.TEXTURE_2D, previousTexture);
+      gl.activeTexture(activeTexture);
+      gl.bindVertexArray(previousVao);
+      gl.useProgram(previousProgram);
+      gl.viewport(...previousViewport);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+      pendingIter = iteration;
+      return true;
+    },
+    reset() { reset(generation); },
+    dispose() { reset(-1); }
+  };
 }
 
 // Sharper mip filtering along oblique lightning paths where supported.
@@ -2978,6 +3056,13 @@ let lastTornadoGenesisIteration = -1e9;
 // the harvest runs on a later frame once the fence signals (see pollTornado*).
 var tornadoScanReadback = { batch : null, syncCapable : true };
 var tornadoSteerReadback = { batch : null, syncCapable : true };
+let tornadoGate = null;
+let tornadoMaxSurfaceRow = -1;
+let tornadoScanPool = null;
+let tornadoSteerPool = null;
+let stationReadbackPool = null;
+const MAX_IN_FLIGHT_GPU_FRAMES = 2;
+let gpuFrameFences = [];
 // Tornadoes ride the steering wind like real funnels: a 1-column readback of
 // the horizontal wind just below the parent cloud base refreshes every few
 // iterations, and the funnel drifts with it until the next sample.
@@ -3378,7 +3463,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const artificialLightningStatus = { status : 'Ready' };
 
   let loadedShaderCount = 0;
-  const totalShaderCount = 37;
+  const totalShaderCount = 38;
 
   await setLoadingBar();
 
@@ -3412,7 +3497,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // that stalled every queued frame behind it. The sample now goes into one
   // pack buffer behind a fence; the harvest runs on a later frame, and the
   // tooltip keeps showing the previous numbers until the new column lands.
-  const capeHoverReadback = { batch : null, syncCapable : true, column : -1 };
+  const capeHoverReadback = { batch : null, syncCapable : true, column : -1, pbo : null };
   let measuredSimulationStepsPerSecond = 0;
   let lastPerformanceIterationNum = iterNum;
 
@@ -3619,6 +3704,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     const status = gl.clientWaitSync(batch.sync, 0, 0);
     if (status === gl.WAIT_FAILED) {
+      if (capeHoverReadback.pbo === batch.pbo)
+        capeHoverReadback.pbo = null;
       gl.deleteBuffer(batch.pbo);
       gl.deleteSync(batch.sync);
       capeHoverReadback.batch = null;
@@ -3629,24 +3716,29 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return; // still in flight
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, batch.pbo);
     gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, capeHoverValues);
-    gl.deleteBuffer(batch.pbo);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     gl.deleteSync(batch.sync);
     capeHoverReadback.batch = null;
     capeHoverReadback.column = batch.column;
   }
 
-  // Issue the next column sample into a pack buffer behind a fence; never a
-  // synchronous read. One sample can be in flight at a time.
+  // Issue the next column sample into one reusable pack buffer behind a fence;
+  // never a synchronous read. One sample can be in flight at a time.
   function requestCapeHoverReadback(column)
   {
-    const pbo = gl.createBuffer();
+    let pbo = capeHoverReadback.pbo;
     if (!pbo) {
-      capeHoverReadback.syncCapable = false;
-      return false;
+      pbo = gl.createBuffer();
+      if (!pbo) {
+        capeHoverReadback.syncCapable = false;
+        return false;
+      }
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
+      capeHoverReadback.pbo = pbo;
+    } else {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
     }
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
     gl.bindFramebuffer(gl.FRAMEBUFFER, capeColumnFBO.frameBuffer);
     gl.readBuffer(gl.COLOR_ATTACHMENT0);
     gl.readPixels(column, 0, 1, 1, gl.RGBA, gl.FLOAT, 0);
@@ -3655,11 +3747,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (!sync) {
       gl.deleteBuffer(pbo);
+      capeHoverReadback.pbo = null;
       capeHoverReadback.syncCapable = false;
       return false;
     }
     capeHoverReadback.batch = { pbo, sync, column };
-    gl.flush();
     return true;
   }
 
@@ -4149,7 +4241,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.readBuffer(gl.COLOR_ATTACHMENT2);
         gl.readPixels(simXpos - sampleWidth_2, simYpos, sampleWidth, 1, gl.RGBA_INTEGER, gl.BYTE, 0);
         const readbackSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-        gl.flush();
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         if (!readbackSync) {
           gl.deleteBuffer(this.#ambientWallReadbackBuffer);
@@ -4227,7 +4318,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.readBuffer(gl.COLOR_ATTACHMENT1);
         gl.readPixels(sample.simXpos, sample.justAboveSurfaceCellY, 1, 1, gl.RGBA, gl.FLOAT, 16);
         this.#ambientReadbackSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-        gl.flush();
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         if (!this.#ambientReadbackSync) {
           gl.deleteBuffer(this.#ambientWeatherReadbackBuffer);
@@ -5181,6 +5271,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     #gearStatus; // UP EXTENDING DOWN RETRACTING
     #autopilotEnabled;
+    #baseSample = new Float32Array(4 * 2 * 2);
+    #wallSample = new Int8Array(4 * 3 * 1);
+    #runwayWallSample = null;
 
     jetEngine;
 
@@ -5197,7 +5290,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, wallFrameBuff);
       gl.readBuffer(gl.COLOR_ATTACHMENT2); // walltexture
-      var wallTextureValues = new Int8Array(sim_res_x * 4);
+      if (!this.#runwayWallSample || this.#runwayWallSample.length !== sim_res_x * 4)
+        this.#runwayWallSample = new Int8Array(sim_res_x * 4);
+      var wallTextureValues = this.#runwayWallSample;
       gl.readPixels(0, Ypos, sim_res_x, 1, gl.RGBA_INTEGER, gl.BYTE, wallTextureValues);
 
       if (this.directionIsLeft) {
@@ -5391,7 +5486,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
       gl.readBuffer(gl.COLOR_ATTACHMENT0);                                   // basetexture
-      var baseTextureValues = new Float32Array(4 * 2 * 2);
+      var baseTextureValues = this.#baseSample;
       gl.readPixels(Xpos, Ypos, 2, 2, gl.RGBA, gl.FLOAT, baseTextureValues); // order bottem up: x0y0 x1y0 x0y1 x1y1
 
       let temperature = KtoC(potentialToRealT(baseTextureValues[3], Ypos));
@@ -5428,7 +5523,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, wallFrameBuff);
       gl.readBuffer(gl.COLOR_ATTACHMENT2);
-      var wallTextureValues = new Int8Array(4 * 3 * 1);
+      var wallTextureValues = this.#wallSample;
       gl.readPixels(Xpos, Ypos, 3, 1, gl.RGBA_INTEGER, gl.BYTE, wallTextureValues);
 
       // wrap arround the edge of the sim area
@@ -5828,12 +5923,31 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
    * than leaving a black tab behind. preventDefault() keeps the door open for a
    * browser that restores the context on its own.
    */
+  function clearGpuFrameFences()
+  {
+    for (let i = 0; i < gpuFrameFences.length; i++)
+      gl.deleteSync(gpuFrameFences[i]);
+    gpuFrameFences.length = 0;
+  }
+
   let graphicsContextLost = false;
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault();
     if (graphicsContextLost)
       return;
     graphicsContextLost = true;
+    clearGpuFrameFences();
+    if (tornadoGate) tornadoGate.dispose();
+    if (typeof resetTornadoScanPool === 'function') resetTornadoScanPool();
+    if (typeof resetTornadoSteerPool === 'function') resetTornadoSteerPool();
+    if (typeof resetStationReadbackPool === 'function') resetStationReadbackPool();
+    if (typeof resetGeneratorRodReadback === 'function') resetGeneratorRodReadback();
+    if (typeof soundingGraph !== 'undefined' && soundingGraph && typeof soundingGraph.reset === 'function')
+      soundingGraph.reset();
+    if (capeHoverReadback.pbo) {
+      gl.deleteBuffer(capeHoverReadback.pbo);
+      capeHoverReadback.pbo = null;
+    }
     // The budget was exceeded. Remember it, so the next load asks for one bolt
     // tile instead of two (see numLightningTextures in app.js).
     try {
@@ -6902,9 +7016,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   }
 
   // Sounding-graph throttling state. Reading a column of cells back from the
-  // GPU every frame (three synchronous gl.readPixels) stalled the pipeline —
-  // the graph repaints at 5 Hz instead, indistinguishable to the eye, and the
-  // snapshot arrays are allocated once instead of on every frame.
+  // GPU used to issue three synchronous gl.readPixels calls that drained the
+  // pipeline. The reads now use three persistent PIXEL_PACK_BUFFERs behind one
+  // fence at ~5 Hz; renderColumn() runs when the fence signals.
   var soundingGraph = {
     graphCanvas : null,
     ctx : null,
@@ -6912,6 +7026,22 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     baseTextureValues : null,
     waterTextureValues : null,
     wallTextureValues : null,
+    syncCapable : true,
+    sync : null,
+    pending : null,
+    pbos : null,
+    pboHeight : 0,
+    reset : function() {
+      if (this.sync) gl.deleteSync(this.sync);
+      if (this.pbos) {
+        for (const pbo of this.pbos)
+          gl.deleteBuffer(pbo);
+      }
+      this.sync = null;
+      this.pending = null;
+      this.pbos = null;
+      this.pboHeight = 0;
+    },
     init : function() {
       this.graphCanvas = document.getElementById('graphCanvas');
       this.graphCanvas.height = window.innerHeight;
@@ -6923,33 +7053,98 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       else
         style.display = 'none';
     },
+    poll : function() {
+      if (!this.sync) return false;
+      const status = gl.clientWaitSync(this.sync, 0, 0);
+      if (status === gl.WAIT_FAILED) {
+        this.reset();
+        this.syncCapable = false;
+        return false;
+      }
+      if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
+        return false;
+      gl.deleteSync(this.sync);
+      this.sync = null;
+      const sample = this.pending;
+      this.pending = null;
+      const targets = [this.baseTextureValues, this.waterTextureValues, this.wallTextureValues];
+      for (let i = 0; i < 3; i++) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbos[i]);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, targets[i]);
+      }
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      if (sample && sample.height === sim_res_y)
+        this.renderColumn(sample.simXpos, sample.simYpos);
+      return true;
+    },
     draw : function(simXpos, simYpos) {
-      // draw graph
-      // mouse positions in sim coordinates
+      this.poll();
       const nowMs = performance.now();
-      if (nowMs - this.lastDrawMs < 200)
-        return; // throttled: the profile below this line repaints the graph at ~5 Hz
+      if (nowMs - this.lastDrawMs < 200 || this.sync)
+        return; // throttled: repaints at ~5 Hz without stalling queued frames
       this.lastDrawMs = nowMs;
+
+      if (!this.baseTextureValues || this.baseTextureValues.length != 4 * sim_res_y)
+        this.baseTextureValues = new Float32Array(4 * sim_res_y);
+      if (!this.waterTextureValues || this.waterTextureValues.length != 4 * sim_res_y)
+        this.waterTextureValues = new Float32Array(4 * sim_res_y);
+      if (!this.wallTextureValues || this.wallTextureValues.length != 4 * sim_res_y)
+        this.wallTextureValues = new Int32Array(4 * sim_res_y);
+
+      if (this.syncCapable) {
+        if (!this.pbos || this.pboHeight !== sim_res_y) {
+          this.reset();
+          const pbos = [gl.createBuffer(), gl.createBuffer(), gl.createBuffer()];
+          if (pbos.some(b => !b)) {
+            for (const b of pbos) if (b) gl.deleteBuffer(b);
+            this.syncCapable = false;
+          } else {
+            const byteLen = 4 * sim_res_y * 4;
+            for (const pbo of pbos) {
+              gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+              gl.bufferData(gl.PIXEL_PACK_BUFFER, byteLen, gl.STREAM_READ);
+            }
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+            this.pbos = pbos;
+            this.pboHeight = sim_res_y;
+          }
+        }
+        if (this.syncCapable && this.pbos) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbos[0]);
+          gl.readBuffer(gl.COLOR_ATTACHMENT0);
+          gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA, gl.FLOAT, 0);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbos[1]);
+          gl.readBuffer(gl.COLOR_ATTACHMENT1);
+          gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA, gl.FLOAT, 0);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbos[2]);
+          gl.readBuffer(gl.COLOR_ATTACHMENT2);
+          gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA_INTEGER, gl.INT, 0);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          this.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+          if (this.sync) {
+            this.pending = { simXpos, simYpos, height : sim_res_y };
+            return;
+          }
+          this.reset();
+          this.syncCapable = false;
+        }
+      }
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
       gl.readBuffer(gl.COLOR_ATTACHMENT0);
-      if (!this.baseTextureValues || this.baseTextureValues.length != 4 * sim_res_y)
-        this.baseTextureValues = new Float32Array(4 * sim_res_y);
-      var baseTextureValues = this.baseTextureValues;
       gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA, gl.FLOAT,
-                    baseTextureValues); // read a vertical culumn of cells
-
+                    this.baseTextureValues); // read a vertical culumn of cells
       gl.readBuffer(gl.COLOR_ATTACHMENT1);
-      if (!this.waterTextureValues || this.waterTextureValues.length != 4 * sim_res_y)
-        this.waterTextureValues = new Float32Array(4 * sim_res_y);
-      var waterTextureValues = this.waterTextureValues;
-      gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA, gl.FLOAT, waterTextureValues); // read a vertical culumn of cells
-
+      gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA, gl.FLOAT, this.waterTextureValues);
       gl.readBuffer(gl.COLOR_ATTACHMENT2);
-      if (!this.wallTextureValues || this.wallTextureValues.length != 4 * sim_res_y)
-        this.wallTextureValues = new Int32Array(4 * sim_res_y);
+      gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA_INTEGER, gl.INT, this.wallTextureValues);
+      this.renderColumn(simXpos, simYpos);
+    },
+    renderColumn : function(simXpos, simYpos) {
+      var baseTextureValues = this.baseTextureValues;
+      var waterTextureValues = this.waterTextureValues;
       var wallTextureValues = this.wallTextureValues;
-      gl.readPixels(simXpos, 0, 1, sim_res_y, gl.RGBA_INTEGER, gl.INT, wallTextureValues); // read a vertical column of cells
 
 
       const graphBottem = this.graphCanvas.height - 40; // in pixels
@@ -7575,6 +7770,75 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const LIGHTNING_GENERATOR_COOLDOWN_ITERATIONS = 90;  // ~26 simulation-seconds between discharges
   const LIGHTNING_GENERATOR_SWEEP_CELLS = 6;           // horizontal search half-width, in cells
   let lightningGeneratorColumnValues = new Float32Array(0);
+  const generatorRodReadback = { pbo : null, byteCapacity : 0, sync : null, pending : null, syncCapable : true };
+
+  function resetGeneratorRodReadback()
+  {
+    if (generatorRodReadback.sync) gl.deleteSync(generatorRodReadback.sync);
+    if (generatorRodReadback.pbo) gl.deleteBuffer(generatorRodReadback.pbo);
+    generatorRodReadback.sync = null;
+    generatorRodReadback.pbo = null;
+    generatorRodReadback.byteCapacity = 0;
+    generatorRodReadback.pending = null;
+  }
+
+  function evaluateGeneratorRodCloudHit(rod, x0, tipCell, tipY, w, h, values)
+  {
+    for (let row = 0; row < h; row++) { // nearest cloud wins: the channel reaches no higher than the deck above
+      let bestCloud = LIGHTNING_GENERATOR_CLOUD_THRESHOLD;
+      let bestCol = -1;
+      for (let col = 0; col < w; col++) {
+        const cloud = values[(row * w + col) * 4 + 1];
+        if (cloud > bestCloud) {
+          bestCloud = cloud;
+          bestCol = col;
+        }
+      }
+      if (bestCol >= 0) {
+        const sourceX = mod((x0 + bestCol + 0.5) / sim_res_x, 1.0);
+        const sourceY = (tipCell + 1 + row + 0.5) / sim_res_y;
+        return { sourceX : sourceX, sourceY : sourceY, tipY : tipY };
+      }
+    }
+    return null;
+  }
+
+  function pollGeneratorRodReadback()
+  {
+    if (!generatorRodReadback.sync)
+      return;
+    const status = gl.clientWaitSync(generatorRodReadback.sync, 0, 0);
+    if (status === gl.WAIT_FAILED) {
+      resetGeneratorRodReadback();
+      generatorRodReadback.syncCapable = false;
+      return;
+    }
+    if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
+      return;
+    gl.deleteSync(generatorRodReadback.sync);
+    generatorRodReadback.sync = null;
+    const pending = generatorRodReadback.pending;
+    generatorRodReadback.pending = null;
+    if (!pending || pending.generation !== lightningReadbackGeneration ||
+        pendingArtificialLightning.length > 0 || !lightningRods.includes(pending.rod))
+      return;
+    const view = lightningGeneratorColumnValues.subarray(0, pending.count);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, generatorRodReadback.pbo);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, view);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const hit = evaluateGeneratorRodCloudHit(pending.rod, pending.x0, pending.tipCell, pending.tipY, pending.w, pending.h, view);
+    if (!hit)
+      return;
+    pendingArtificialLightning.push({
+      x : mod(pending.rod.x, 1.0),
+      y : hit.sourceY,
+      tipY : hit.tipY,
+      variant : 'lightning_generator',
+      cloudSource : { x : hit.sourceX }
+    });
+    pending.rod.lastGeneratorIteration = iterNum;
+    artificialLightningStatus.status = 'Generator discharge queued';
+  }
 
   function findCloudOverGeneratorRod(rod)
   {
@@ -7591,51 +7855,76 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const x1 = clamp(cellX + sweep, 0, sim_res_x - 1);
     const w = x1 - x0 + 1;
     const h = reachCells;
-    if (lightningGeneratorColumnValues.length !== w * h * 4)
-      lightningGeneratorColumnValues = new Float32Array(w * h * 4);
+    const count = w * h * 4;
+    if (lightningGeneratorColumnValues.length < count)
+      lightningGeneratorColumnValues = new Float32Array(count);
     const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    if (generatorRodReadback.syncCapable) {
+      if (generatorRodReadback.sync)
+        return null;
+      const byteLength = count * 4;
+      if (!generatorRodReadback.pbo || generatorRodReadback.byteCapacity < byteLength) {
+        if (!generatorRodReadback.pbo)
+          generatorRodReadback.pbo = gl.createBuffer();
+        if (!generatorRodReadback.pbo) {
+          generatorRodReadback.syncCapable = false;
+        } else {
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, generatorRodReadback.pbo);
+          gl.bufferData(gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          generatorRodReadback.byteCapacity = byteLength;
+        }
+      }
+      if (generatorRodReadback.syncCapable && generatorRodReadback.pbo) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
+        gl.readBuffer(gl.COLOR_ATTACHMENT1);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, generatorRodReadback.pbo);
+        gl.readPixels(x0, tipCell + 1, w, h, gl.RGBA, gl.FLOAT, 0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+        if (sync) {
+          generatorRodReadback.sync = sync;
+          generatorRodReadback.pending = { rod, x0, tipCell, tipY, w, h, count, generation : lightningReadbackGeneration };
+          return null;
+        }
+        resetGeneratorRodReadback();
+        generatorRodReadback.syncCapable = false;
+      }
+    }
+    const syncView = lightningGeneratorColumnValues.subarray(0, count);
     try {
       gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
       gl.readBuffer(gl.COLOR_ATTACHMENT1); // water texture
-      gl.readPixels(x0, tipCell + 1, w, h, gl.RGBA, gl.FLOAT, lightningGeneratorColumnValues);
+      gl.readPixels(x0, tipCell + 1, w, h, gl.RGBA, gl.FLOAT, syncView);
     } catch (error) {
       console.warn('Lightning generator could not read the cloud field.', error);
       gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
       return null;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
-
-    for (let row = 0; row < h; row++) { // nearest cloud wins: the channel reaches no higher than the deck above
-      let bestCloud = LIGHTNING_GENERATOR_CLOUD_THRESHOLD;
-      let bestCol = -1;
-      for (let col = 0; col < w; col++) {
-        const cloud = lightningGeneratorColumnValues[(row * w + col) * 4 + 1];
-        if (cloud > bestCloud) {
-          bestCloud = cloud;
-          bestCol = col;
-        }
-      }
-      if (bestCol >= 0) {
-        const sourceX = mod((x0 + bestCol + 0.5) / sim_res_x, 1.0);
-        const sourceY = (tipCell + 1 + row + 0.5) / sim_res_y;
-        return { sourceX : sourceX, sourceY : sourceY, tipY : tipY };
-      }
-    }
-    return null;
+    return evaluateGeneratorRodCloudHit(rod, x0, tipCell, tipY, w, h, syncView);
   }
+
+  let generatorRodScanIndex = 0;
 
   function tryLightningGeneratorStrike()
   {
-    if (pendingArtificialLightning.length > 0)
+    pollGeneratorRodReadback();
+    if (pendingArtificialLightning.length > 0 || generatorRodReadback.sync || lightningRods.length === 0)
       return; // the queue is busy with a user click or a pending discharge
-    for (let r = 0; r < lightningRods.length; r++) {
-      const rod = lightningRods[r];
+    for (let offset = 0; offset < lightningRods.length; offset++) {
+      const idx = (generatorRodScanIndex + offset) % lightningRods.length;
+      const rod = lightningRods[idx];
       if (!rod.isGenerator)
         continue;
       const lastFire = rod.lastGeneratorIteration === undefined ? -Infinity : rod.lastGeneratorIteration;
       if (iterNum - lastFire < LIGHTNING_GENERATOR_COOLDOWN_ITERATIONS)
         continue;
+      generatorRodScanIndex = (idx + 1) % lightningRods.length;
       const hit = findCloudOverGeneratorRod(rod);
+      if (generatorRodReadback.sync)
+        return; // fenced async read enqueued; pollGeneratorRodReadback() harvests it
       if (!hit)
         continue;
       pendingArtificialLightning.push({
@@ -7781,6 +8070,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       topY: (surfaceCell + 1 + columnCells) / sim_res_y,
       strength: initialStrength,
       isWaterspout: surfaceType === 2 || surfaceType === 7,
+      originWasLand: !(surfaceType === 2 || surfaceType === 7),
+      landfallDissipating: false,
+      waterIterations: 0,
       lastUpdateIteration: iterNum,
       surfaceCellX: cellX,
       surfaceCheckIter: iterNum,
@@ -7796,47 +8088,81 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return tornado;
   }
 
-  // The formation scan reads the whole world once (cloud, wind, curl,
-  // terrain) and judges every column on the ingredients of a tornadic
-  // supercell: boundary-layer wind shear, rotation that is COHERENT through
-  // the lowest layer of the storm (a mesocyclone, not random turbulence),
-  // low-level vortex stretching (the updraft has to strengthen away from the
-  // surface — the mechanism that actually spins a funnel up), all beneath
-  // deep convection.
-  //
-  // The readback is asynchronous: four PIXEL_PACK_BUFFERs behind a single
-  // fence. pollTornadoScan() harvests them on a later frame and runs the
-  // (CPU-only) column analysis on the copy. Nothing in the frame loop ever
-  // waits for the GPU. When pack buffers are unavailable the scan falls back
-  // to the original synchronous reads, so it still works, just with the old
-  // stall behavior.
-  function requestTornadoScan()
+  function resetTornadoScanPool()
   {
-    const w = sim_res_x, h = sim_res_y;
+    if (!tornadoScanPool) return;
+    for (const pbo of Object.values(tornadoScanPool.pbos)) {
+      if (pbo) gl.deleteBuffer(pbo);
+    }
+    tornadoScanPool = null;
+  }
+
+  function acquireTornadoScanPool(w, h)
+  {
+    if (tornadoScanPool && tornadoScanPool.w === w && tornadoScanPool.h === h)
+      return tornadoScanPool;
+    resetTornadoScanPool();
     const water = new Float32Array(w * h * 4);
     const base = new Float32Array(w * h * 4);
     const wall = new Int8Array(w * h * 4);
     const curl = new Float32Array(w * h);
-    const batch = { water, base, wall, curl, packs : [] };
-    const enqueueRead = (array, framebuffer, attachment, format, type, name) => {
+    const pbos = {};
+    const specs = [
+      ['water', water.byteLength],
+      ['base', base.byteLength],
+      ['wall', wall.byteLength],
+      ['curl', curl.byteLength]
+    ];
+    for (const [name, byteLength] of specs) {
       const pbo = gl.createBuffer();
-      if (!pbo)
-        return false;
+      if (!pbo) {
+        for (const created of Object.values(pbos))
+          gl.deleteBuffer(created);
+        return null;
+      }
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-      gl.bufferData(gl.PIXEL_PACK_BUFFER, array.byteLength, gl.STREAM_READ);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ);
+      pbos[name] = pbo;
+    }
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    tornadoScanPool = { w, h, water, base, wall, curl, pbos };
+    return tornadoScanPool;
+  }
+
+  // The formation scan reads the active lower troposphere once (cloud, wind,
+  // curl, terrain) using persistent pack buffers behind one fence, cropped to
+  // the highest observed surface + lookahead when known.
+  function requestTornadoScan()
+  {
+    const w = sim_res_x, h = sim_res_y;
+    const scanRows = tornadoMaxSurfaceRow >= 0
+      ? Math.min(h, tornadoMaxSurfaceRow + TORNADO_SCAN_LOOKAHEAD + 2)
+      : h;
+    const pool = acquireTornadoScanPool(w, h);
+    if (!pool) {
+      tornadoScanReadback.syncCapable = false;
+      return false;
+    }
+    const water = scanRows === h ? pool.water : pool.water.subarray(0, w * scanRows * 4);
+    const base = scanRows === h ? pool.base : pool.base.subarray(0, w * scanRows * 4);
+    const wall = scanRows === h ? pool.wall : pool.wall.subarray(0, w * scanRows * 4);
+    const curl = scanRows === h ? pool.curl : pool.curl.subarray(0, w * scanRows);
+    const batch = { water, base, wall, curl, scanRows, packs : [] };
+    const enqueueRead = (array, pbo, framebuffer, attachment, format, type, name) => {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.readBuffer(attachment);
-      gl.readPixels(0, 0, w, h, format, type, 0);
+      gl.readPixels(0, 0, w, scanRows, format, type, 0);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      batch.packs.push({ array, pbo, name });
+      batch.packs.push({ array, pbo, name, reusable : true });
       return true;
     };
     const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     let ok = true;
-    ok = enqueueRead(water, frameBuff_1, gl.COLOR_ATTACHMENT1, gl.RGBA, gl.FLOAT, 'water') && ok;
-    ok = enqueueRead(base, frameBuff_1, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT, 'base') && ok;
-    ok = enqueueRead(wall, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE, 'wall') && ok;
-    ok = enqueueRead(curl, curlFrameBuff, gl.COLOR_ATTACHMENT0, gl.RED, gl.FLOAT, 'curl') && ok;
+    ok = enqueueRead(water, pool.pbos.water, frameBuff_1, gl.COLOR_ATTACHMENT1, gl.RGBA, gl.FLOAT, 'water') && ok;
+    ok = enqueueRead(base, pool.pbos.base, frameBuff_1, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT, 'base') && ok;
+    ok = enqueueRead(wall, pool.pbos.wall, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE, 'wall') && ok;
+    ok = enqueueRead(curl, pool.pbos.curl, curlFrameBuff, gl.COLOR_ATTACHMENT0, gl.RED, gl.FLOAT, 'curl') && ok;
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
     if (!ok || !batch.packs.length) {
       abortTornadoScanBatch(batch);
@@ -7849,14 +8175,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     batch.sync = sync;
     tornadoScanReadback.batch = batch;
-    gl.flush();
     return true;
   }
 
   function abortTornadoScanBatch(batch)
   {
-    for (const pack of batch.packs)
-      gl.deleteBuffer(pack.pbo);
+    for (const pack of batch.packs) {
+      if (!pack.reusable)
+        gl.deleteBuffer(pack.pbo);
+    }
+    resetTornadoScanPool();
     tornadoScanReadback.syncCapable = false; // one failure is enough: scan synchronously from now on
     return false;
   }
@@ -7866,43 +8194,48 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function readTornadoScanSync()
   {
     const w = sim_res_x, h = sim_res_y;
-    const water = new Float32Array(w * h * 4);
-    const base = new Float32Array(w * h * 4);
-    const wall = new Int8Array(w * h * 4);
-    const curl = new Float32Array(w * h);
+    const scanRows = tornadoMaxSurfaceRow >= 0
+      ? Math.min(h, tornadoMaxSurfaceRow + TORNADO_SCAN_LOOKAHEAD + 2)
+      : h;
+    const water = new Float32Array(w * scanRows * 4);
+    const base = new Float32Array(w * scanRows * 4);
+    const wall = new Int8Array(w * scanRows * 4);
+    const curl = new Float32Array(w * scanRows);
     const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     try {
       gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
       gl.readBuffer(gl.COLOR_ATTACHMENT1); // water: cloud water in .g
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, water);
+      gl.readPixels(0, 0, w, scanRows, gl.RGBA, gl.FLOAT, water);
       gl.readBuffer(gl.COLOR_ATTACHMENT0); // base: horizontal wind in .r, vertical in .g
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, base);
+      gl.readPixels(0, 0, w, scanRows, gl.RGBA, gl.FLOAT, base);
       gl.readBuffer(gl.COLOR_ATTACHMENT2); // wall: DISTANCE == 0 -> solid
-      gl.readPixels(0, 0, w, h, gl.RGBA_INTEGER, gl.BYTE, wall);
+      gl.readPixels(0, 0, w, scanRows, gl.RGBA_INTEGER, gl.BYTE, wall);
       gl.bindFramebuffer(gl.FRAMEBUFFER, curlFrameBuff);
       gl.readBuffer(gl.COLOR_ATTACHMENT0); // curl: out-of-plane vorticity in .r
-      gl.readPixels(0, 0, w, h, gl.RED, gl.FLOAT, curl);
+      gl.readPixels(0, 0, w, scanRows, gl.RED, gl.FLOAT, curl);
     } catch (error) {
       console.warn('Tornado scan could not read the fields.', error);
       gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
       return null;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
-    return { water, base, wall, curl };
+    return { water, base, wall, curl, scanRows };
   }
 
   // The CPU half of the scan, on data that is already on the CPU. Pure: no
   // GL state is touched, so it can run whenever the numbers arrive.
-  function analyzeTornadoScan(water, base, wall, curl)
+  function analyzeTornadoScan(water, base, wall, curl, scanRows)
   {
-    const w = sim_res_x, h = sim_res_y;
+    const w = sim_res_x, h = Math.min(sim_res_y, scanRows || sim_res_y);
     const columns = [];
+    let maxSurface = -1;
     for (let x = 0; x < w; x++) {
       let surface = -1;
       for (let y = h - 1; y >= 0; y--) { // sky down to the ground: first solid cell is the surface
         if (wall[(y * w + x) * 4 + 1] === 0) { surface = y; break; }
       }
       if (surface < 0) continue;
+      if (surface > maxSurface) maxSurface = surface;
       // cloud base = lowest row above the surface holding real cloud water;
       // a funnel needs deep convection to feed on
       let cloudBase = -1, cloudMax = 0, cloudCells = 0;
@@ -7943,6 +8276,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const feed = clamp((cloudCells - 4) / 10, 0, 1) * clamp(cloudMax / 0.8, 0, 1);
       columns.push({ x, surface, surfaceType: wall[(surface * w + x) * 4], cloudBase, shear, rotation, coherence, stretch, feed, score: shear * rotation });
     }
+    if (maxSurface >= 0)
+      tornadoMaxSurfaceRow = maxSurface;
     columns.sort((a, b) => b.score - a.score);
     return columns;
   }
@@ -7957,7 +8292,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // A disabled scan has no consumers; release staging buffers without any
     // CPU downloads, including when disabled partway through a harvest.
     if (!guiControls.tornadoFormation) {
-      for (const pack of batch.packs) gl.deleteBuffer(pack.pbo);
+      for (const pack of batch.packs) {
+        if (!pack.reusable)
+          gl.deleteBuffer(pack.pbo);
+      }
       gl.deleteSync(batch.sync);
       tornadoScanReadback.batch = null;
       lastTornadoScanNote = '';
@@ -7965,8 +8303,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     const status = gl.clientWaitSync(batch.sync, 0, 0);
     if (status === gl.WAIT_FAILED) {
-      for (const pack of batch.packs)
-        gl.deleteBuffer(pack.pbo);
+      for (const pack of batch.packs) {
+        if (!pack.reusable)
+          gl.deleteBuffer(pack.pbo);
+      }
+      if (typeof resetTornadoScanPool === 'function')
+        resetTornadoScanPool();
       gl.deleteSync(batch.sync);
       tornadoScanReadback.batch = null;
       tornadoScanReadback.syncCapable = false;
@@ -7983,7 +8325,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack.pbo);
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pack.array);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      gl.deleteBuffer(pack.pbo);
+      if (!pack.reusable)
+        gl.deleteBuffer(pack.pbo);
       gpuProfiler.cpuEnd('tornado ' + pack.name + ' download');
     }
     if (batch.packs.length) return;
@@ -7996,7 +8339,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       lastTornadoScanNote = '';
       return;
     }
-    spawnTornadoFromColumns(analyzeTornadoScan(batch.water, batch.base, batch.wall, batch.curl), iterNum);
+    spawnTornadoFromColumns(analyzeTornadoScan(batch.water, batch.base, batch.wall, batch.curl, batch.scanRows), iterNum);
   }
 
   // Judge the columns (from either the fenced harvest or the synchronous
@@ -8090,7 +8433,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
   }
 
-  function tornadoFormationScan(iterNum)
+  function runTornadoScanNow(scanIter)
   {
     if (!guiControls.tornadoFormation) {
       lastTornadoScanNote = '';
@@ -8104,15 +8447,107 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const fields = readTornadoScanSync();
     if (!fields)
       return;
-    spawnTornadoFromColumns(analyzeTornadoScan(fields.water, fields.base, fields.wall, fields.curl), iterNum);
+    spawnTornadoFromColumns(analyzeTornadoScan(fields.water, fields.base, fields.wall, fields.curl, fields.scanRows), scanIter);
+  }
+
+  function pollTornadoGate()
+  {
+    if (!tornadoGate)
+      return;
+    const gate = tornadoGate.poll(lightningReadbackGeneration);
+    if (!gate || gate === 'pending' || gate === 'fallback')
+      return;
+    if (!guiControls.tornadoFormation) {
+      lastTornadoScanNote = '';
+      return;
+    }
+    if (!gate.found) {
+      spawnTornadoFromColumns([], gate.iteration);
+      return;
+    }
+    runTornadoScanNow(gate.iteration);
+  }
+
+  function tornadoFormationScan(iterNum)
+  {
+    if (!guiControls.tornadoFormation) {
+      lastTornadoScanNote = '';
+      return;
+    }
+    const vorticityGenesis = clamp(guiControls.vorticity / TORNADO_VORTICITY_REFERENCE, 0.0, 2.0);
+    if (vorticityGenesis <= 0.05) {
+      lastTornadoScanNote = 'Watching: vorticity is zero - no mesocyclones form';
+      updateTornadoStatus();
+      return;
+    }
+    if (tornadoScanReadback.batch)
+      return; // a scan is already flying; pollTornadoScan() harvests it
+    if (tornadoGate) {
+      const maxScanRow = tornadoMaxSurfaceRow >= 0
+        ? Math.min(sim_res_y, tornadoMaxSurfaceRow + TORNADO_SCAN_LOOKAHEAD + 2)
+        : sim_res_y;
+      if (tornadoGate.request(waterTexture_1, sim_res_x, sim_res_y, maxScanRow, iterNum, lightningReadbackGeneration))
+        return; // pollTornadoGate() handles empty vs deep-convection skies next frame
+    }
+    runTornadoScanNow(iterNum);
+  }
+
+  function resetTornadoSteerPool()
+  {
+    if (!tornadoSteerPool) return;
+    for (const slot of tornadoSteerPool.slots) {
+      if (slot.windPbo) gl.deleteBuffer(slot.windPbo);
+      if (slot.wallPbo) gl.deleteBuffer(slot.wallPbo);
+    }
+    tornadoSteerPool = null;
+  }
+
+  function acquireTornadoSteerSlot(slotIdx, wallLength)
+  {
+    if (!tornadoSteerPool)
+      tornadoSteerPool = { slots : [] };
+    let slot = tornadoSteerPool.slots[slotIdx];
+    if (!slot) {
+      const windPbo = gl.createBuffer();
+      if (!windPbo) return null;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, windPbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      slot = { windPbo, wind : new Float32Array(4), wallPbo : null, wall : null, wallLength : 0 };
+      tornadoSteerPool.slots[slotIdx] = slot;
+    }
+    if (wallLength > 0 && (!slot.wallPbo || slot.wallLength !== wallLength)) {
+      if (!slot.wallPbo)
+        slot.wallPbo = gl.createBuffer();
+      if (!slot.wallPbo) return null;
+      slot.wall = new Int8Array(wallLength);
+      slot.wallLength = wallLength;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.wallPbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, slot.wall.byteLength, gl.STREAM_READ);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    }
+    return slot;
+  }
+
+  function applyTornadoSurfaceTransition(t, wasWaterspout)
+  {
+    if (wasWaterspout === t.isWaterspout)
+      return;
+    if (!t.isWaterspout && !t.originWasLand && t.strength < 0.72) {
+      // Pure waterspouts lose warm water vapor flux when crossing onshore and
+      // spin down over rough terrain; violent tornadic spouts stay active.
+      t.landfallDissipating = true;
+    } else {
+      t.landfallDissipating = false;
+    }
+    updateTornadoStatus();
   }
 
   // Read the horizontal wind in the cell just under the parent cloud base —
   // the level a real funnel is steered by — in cells per iteration, plus the
   // wall column under the axis so the funnel can be re-rooted if the terrain
-  // changed. Both go into PIXEL_PACK_BUFFERs behind one fence; pollTornadoSteering()
-  // applies them once the fence signals. The grid stores raw velocity in cells
-  // per iteration, so no unit conversion is needed beyond texture coordinates.
+  // changed. Both go into persistent PIXEL_PACK_BUFFERs behind one fence;
+  // pollTornadoSteering() applies them once the fence signals.
   function requestTornadoSteering(iterNum)
   {
     if (tornadoSteerReadback.batch)
@@ -8120,35 +8555,43 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const batch = { entries : [], packs : [] };
     // one entry per funnel that is due this iteration; at most MAX_TORNADOES
     const now = performance.now();
-    const due = tornadoes.filter(t => (t.windIter === undefined || iterNum - t.windIter >= TORNADO_WIND_INTERVAL) &&
-                                     now - (t.windRequestTime ?? -Infinity) >= TORNADO_WIND_MIN_MS);
+    const due = tornadoes.filter(t => {
+      const elapsed = now - (t.windRequestTime ?? -Infinity);
+      const cellX = clamp(Math.floor(mod(t.x, 1.0) * sim_res_x), 0, sim_res_x - 1);
+      if (t.surfaceCellX !== cellX && elapsed >= 150)
+        return true; // crossed into a new column: refresh surface quickly for shoreline transitions
+      return (t.windIter === undefined || iterNum - t.windIter >= TORNADO_WIND_INTERVAL) &&
+             elapsed >= TORNADO_WIND_MIN_MS;
+    });
     if (due.length === 0)
       return false;
-    const enqueueRead = (array, framebuffer, attachment, format, type, x, y, w, h) => {
-      const pbo = gl.createBuffer();
-      if (!pbo)
-        return false;
+    const enqueueRead = (array, pbo, framebuffer, attachment, format, type, x, y, w, h) => {
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-      gl.bufferData(gl.PIXEL_PACK_BUFFER, array.byteLength, gl.STREAM_READ);
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.readBuffer(attachment);
       gl.readPixels(x, y, w, h, format, type, 0);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      batch.packs.push({ array, pbo });
+      batch.packs.push({ array, pbo, reusable : true });
       return true;
     };
     const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     let ok = true;
-    for (const t of due) {
+    for (let i = 0; i < due.length; i++) {
+      const t = due[i];
       const tCellX = clamp(Math.floor(mod(t.x, 1.0) * sim_res_x), 0, sim_res_x - 1);
       const tSteerRow = clamp(Math.floor(t.topY * sim_res_y) - 1, 1, sim_res_y - 1);
-      const wind = new Float32Array(4);
       // The terrain column is expensive on tile GPUs; reuse it while stationary.
       const needsSurface = t.surfaceCellX !== tCellX || iterNum - t.surfaceCheckIter >= TORNADO_SURFACE_INTERVAL;
-      const wall = needsSurface ? new Int8Array(4 * sim_res_y) : null;
+      const slot = acquireTornadoSteerSlot(i, needsSurface ? 4 * sim_res_y : 0);
+      if (!slot) {
+        ok = false;
+        break;
+      }
+      const wind = slot.wind;
+      const wall = needsSurface ? slot.wall : null;
       const entry = { tornado : t, cellX : tCellX, wind, wall };
-      const windOk = enqueueRead(wind, frameBuff_1, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT, tCellX, tSteerRow, 1, 1);
-      const wallOk = !wall || enqueueRead(wall, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE, tCellX, 0, 1, sim_res_y);
+      const windOk = enqueueRead(wind, slot.windPbo, frameBuff_1, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT, tCellX, tSteerRow, 1, 1);
+      const wallOk = !wall || enqueueRead(wall, slot.wallPbo, frameBuff_1, gl.COLOR_ATTACHMENT2, gl.RGBA_INTEGER, gl.BYTE, tCellX, 0, 1, sim_res_y);
       if (!windOk || !wallOk) {
         ok = false;
         break;
@@ -8159,21 +8602,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
     if (!ok || batch.entries.length === 0) {
-      for (const pack of batch.packs)
-        gl.deleteBuffer(pack.pbo);
+      resetTornadoSteerPool();
       tornadoSteerReadback.syncCapable = false;
       return false;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (!sync) {
-      for (const pack of batch.packs)
-        gl.deleteBuffer(pack.pbo);
+      resetTornadoSteerPool();
       tornadoSteerReadback.syncCapable = false;
       return false;
     }
     batch.sync = sync;
     tornadoSteerReadback.batch = batch;
-    gl.flush();
     return true;
   }
 
@@ -8186,8 +8626,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     const status = gl.clientWaitSync(batch.sync, 0, 0);
     if (status === gl.WAIT_FAILED) {
-      for (const pack of batch.packs)
-        gl.deleteBuffer(pack.pbo);
+      for (const pack of batch.packs) {
+        if (!pack.reusable)
+          gl.deleteBuffer(pack.pbo);
+      }
+      resetTornadoSteerPool();
       gl.deleteSync(batch.sync);
       tornadoSteerReadback.batch = null;
       tornadoSteerReadback.syncCapable = false;
@@ -8198,7 +8641,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     for (const pack of batch.packs) {
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack.pbo);
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pack.array);
-      gl.deleteBuffer(pack.pbo);
+      if (!pack.reusable)
+        gl.deleteBuffer(pack.pbo);
     }
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     gl.deleteSync(batch.sync);
@@ -8218,9 +8662,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       }
       if (surface < 0)
         continue;
+      const wasWaterspout = t.isWaterspout;
       t.surfaceCellX = entry.cellX;
       t.surfaceCheckIter = iterNum;
       t.isWaterspout = entry.wall[surface * 4] === 2 || entry.wall[surface * 4] === 7;
+      applyTornadoSurfaceTransition(t, wasWaterspout);
       const newBaseY = (surface + 1) / h;
       const delta = newBaseY - t.baseY;
       if (delta !== 0) {
@@ -8272,9 +8718,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         surfaceCell = findTerrainSurfaceCell(cellX);
         gl.bindFramebuffer(gl.FRAMEBUFFER, preSurfaceFramebuffer);
         if (surfaceCell >= 0) {
+          const wasWaterspout = t.isWaterspout;
           t.isWaterspout = terrainColumnValues[surfaceCell * 4] === 2 || terrainColumnValues[surfaceCell * 4] === 7;
           t.surfaceCellX = cellX;
           t.surfaceCheckIter = iterNum;
+          applyTornadoSurfaceTransition(t, wasWaterspout);
         }
       }
       if (surfaceCell >= 0) {
@@ -8304,6 +8752,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const steps = Math.max(0, iterNum - (t.lastUpdateIteration ?? iterNum));
       t.lastUpdateIteration = iterNum;
       t.age += steps;
+      if (t.isWaterspout) {
+        t.waterIterations = (t.waterIterations || 0) + steps;
+        t.landfallDissipating = false;
+      }
+      if (t.landfallDissipating)
+        t.fed = Math.min(t.fed, 0.15);
       // Natural rope-out: over the last stretch of a funnel's rolled lifespan
       // its updraft strangles progressively, even under a feeding storm, so
       // every tornado dies the way real ones do instead of plateauing forever.
@@ -8807,8 +9261,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.8'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.8')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.9'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.9')
   ]);
 
   const [
@@ -8828,6 +9282,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningRenderStateShader,
     lightningActiveShader,
     lightningEventShader,
+    tornadoGateShader,
     setupShader,
     temperatureDisplayShader,
     airQualityDisplayShader,
@@ -8862,6 +9317,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     'lightningRenderStateShader.frag',
     'lightningActiveShader.frag',
     'lightningEventShader.frag',
+    'tornadoGateShader.frag',
     'setupShader.frag',
     'temperatureDisplayShader.frag',
     'airQualityDisplayShader.frag',
@@ -8895,6 +9351,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightningRenderStateProgram = createProgram(simVertexShader, lightningRenderStateShader);
   const lightningActiveProgram = createProgram(simVertexShader, lightningActiveShader);
   const lightningEventProgram = createProgram(simVertexShader, lightningEventShader);
+  const tornadoGateProgram = createProgram(simVertexShader, tornadoGateShader);
 
   const setupProgram = createProgram(simVertexShader, setupShader);
 
@@ -9398,6 +9855,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // Initialised to 255 (active) so the first frames behave exactly like the
   // unconditional scan until the flag pass runs.
   const lightningActiveTexture = gl.createTexture();
+  const tornadoGateFrameBuff = gl.createFramebuffer();
+  const tornadoGateTexture = gl.createTexture();
 
   let lastSuperboltCheckIteration = 0;
   let lightningReadbackGeneration = 0;
@@ -9413,6 +9872,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   async function setupTextures()
   {
     lightningReadbackGeneration++;
+    clearGpuFrameFences();
+    tornadoMaxSurfaceRow = -1;
+    if (tornadoGate) tornadoGate.reset();
+    if (typeof resetTornadoScanPool === 'function') resetTornadoScanPool();
+    if (typeof resetTornadoSteerPool === 'function') resetTornadoSteerPool();
+    if (typeof resetStationReadbackPool === 'function') resetStationReadbackPool();
+    if (typeof resetGeneratorRodReadback === 'function') resetGeneratorRodReadback();
+    if (typeof soundingGraph !== 'undefined' && soundingGraph && typeof soundingGraph.reset === 'function')
+      soundingGraph.reset();
     ambientLightDirty = true;
     superboltShakeStartTimeMs = -1;
     pendingArtificialLightning.length = 0;
@@ -9598,6 +10066,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.bindFramebuffer(gl.FRAMEBUFFER, lightningActiveFrameBuff);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, lightningActiveTexture, 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+
+  gl.bindTexture(gl.TEXTURE_2D, tornadoGateTexture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, sim_res_x, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tornadoGateFrameBuff);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tornadoGateTexture, 0);
   gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
 
   // Load images together so one request does not delay the rest.
@@ -9819,7 +10297,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.8');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.9');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10375,6 +10853,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightningDataValues = new Float32Array(numLightningSlots * 2 * 4);
   const lightningReadback = createLightningReadback(gl, lightningDataValues, numLightningSlots, gpuProfilerEnabled ? gpuProfiler : null, 'lightning');
   const lightningEventGate = createLightningEventGate(gl, lightningEventProgram, lightningActiveFrameBuff, fluidVao);
+  tornadoGate = createTornadoEventGate(gl, tornadoGateProgram, tornadoGateFrameBuff, fluidVao);
   const manualSlotReadback = new Float32Array(numLightningSlots * 2 * 4);
   const manualLightningReadback = createLightningReadback(gl, manualSlotReadback, numLightningSlots, gpuProfilerEnabled ? gpuProfiler : null, 'manual lightning');
   let manualLightningReadbackPending = false;
@@ -10514,6 +10993,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   await loadingBar.remove(true);
   resizeSimulationCanvases();
 
+  function pollPendingGpuReadbacks()
+  {
+    acknowledgeManualLightning(manualLightningReadback.poll());
+    pollTornadoGate();
+    pollTornadoScan();
+    pollTornadoSteering();
+    pollWeatherStationReadback();
+    pollCapeHoverReadback();
+    pollGeneratorRodReadback();
+    if (!guiControls.paused)
+      applyPrecipitationCount(precipitationCountReadback.poll());
+  }
+
   function draw()
   { // Runs for every frame
     if (graphicsContextLost) // nothing left to draw with; the overlay explains why
@@ -10523,6 +11015,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // must never stop the loop. A stopped loop is a permanently black canvas
     // with no visible symptom, which is exactly the failure this guards.
     requestAnimationFrame(draw);
+
+    // Non-blocking GPU queue pacing: keep at most MAX_IN_FLIGHT_GPU_FRAMES
+    // unfinished frames in Chromium's command queue so a high-Hz display never
+    // builds a multi-hundred-millisecond backlog on slower GPUs.
+    while (gpuFrameFences.length > 0) {
+      const status = gl.clientWaitSync(gpuFrameFences[0], 0, 0);
+      if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+        gl.deleteSync(gpuFrameFences.shift());
+      } else if (status === gl.WAIT_FAILED) {
+        clearGpuFrameFences();
+        break;
+      } else {
+        break;
+      }
+    }
+    if (gpuFrameFences.length >= MAX_IN_FLIGHT_GPU_FRAMES) {
+      pollPendingGpuReadbacks();
+      return;
+    }
 
     gpuProfiler.frame(frameNum);
     try {
@@ -10669,6 +11180,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform2f(getUniformLoc(advectionProgram, 'userInputMove'), moveX, moveY);
         gl.uniform1i(getUniformLoc(advectionProgram, 'wrapHorizontally'), guiControls.wrapHorizontally);
       }
+      if (inputType >= 10 && inputType !== 23)
+        tornadoMaxSurfaceRow = -1;
       gl.uniform1i(getUniformLoc(advectionProgram, 'userInputType'), inputType);
 
 
@@ -10679,6 +11192,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // batch requested just before the pause can never strand itself. Both
       // polls are a single clientWaitSync when nothing is in flight.
       gpuProfiler.cpuBegin('tornado readbacks');
+      pollTornadoGate();
       pollTornadoScan();
       pollTornadoSteering();
       gpuProfiler.cpuEnd('tornado readbacks');
@@ -11011,7 +11525,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gpuProfiler.cpuEnd('lightning event query poll');
         if (lightningSoundDue || rodCaptureCheckDue || superboltCheckDue) {
           gpuProfiler.cpuBegin('lightning event query request');
-          lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration);
+          const lightningSuperboltOnly = !guiControls.sound && lightningRods.length === 0 && guiControls.cameraShakeEnabled !== false;
+          lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, lightningSuperboltOnly);
           gpuProfiler.cpuEnd('lightning event query request');
         }
         if (!completedLightning && lightningEventReady &&
@@ -11134,6 +11649,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // the slot manager pulls it from the bounded artificial queue and the
         // strike lands on the rod's tip. Runs once per frame (not per
         // iteration), throttled further by the per-rod cooldown.
+        pollGeneratorRodReadback();
         if (iterNum > lastLightningGeneratorScanIteration + 2 && iterNum % 15 === 0) {
           lastLightningGeneratorScanIteration = iterNum;
           tryLightningGeneratorStrike();
@@ -11922,6 +12438,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     updateDiagnosticOverlays();
     frameNum++;
     drawFrameErrorStreak = 0;
+    const frameFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (frameFence)
+      gpuFrameFences.push(frameFence);
     } catch (error) {
       drawFrameErrorStreak++;
       console.error('draw() failed (consecutive frames: ' + drawFrameErrorStreak + ')', error);
@@ -12043,51 +12562,91 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
              cloudXStart, cloudWidth, rainRegions };
   }
 
+  function resetStationReadbackPool()
+  {
+    if (!stationReadbackPool) return;
+    for (const slot of stationReadbackPool.slots) {
+      if (slot && slot.pbo) gl.deleteBuffer(slot.pbo);
+    }
+    stationReadbackPool = null;
+  }
+
+  function acquireStationSlot(index, ArrayCtor, length)
+  {
+    if (!stationReadbackPool)
+      stationReadbackPool = { slots : [] };
+    let slot = stationReadbackPool.slots[index];
+    if (!slot) {
+      const pbo = gl.createBuffer();
+      if (!pbo) return null;
+      slot = { pbo, array : null, byteCapacity : 0 };
+      stationReadbackPool.slots[index] = slot;
+    }
+    if (!slot.array || slot.array.constructor !== ArrayCtor || slot.array.length < length) {
+      slot.array = new ArrayCtor(length);
+      if (slot.array.byteLength > slot.byteCapacity) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, slot.array.byteLength, gl.STREAM_READ);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        slot.byteCapacity = slot.array.byteLength;
+      }
+    }
+    const array = slot.array.length === length ? slot.array : slot.array.subarray(0, length);
+    return { array, pbo : slot.pbo };
+  }
+
   function abortStationBatch(batch)
   {
-    for (const pack of batch.packs)
-      gl.deleteBuffer(pack.pbo);
+    for (const pack of batch.packs) {
+      if (!pack.reusable)
+        gl.deleteBuffer(pack.pbo);
+    }
+    resetStationReadbackPool();
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     weatherStationReadback.syncCapable = false; // one failure is enough: sample synchronously from now on
     return false;
   }
 
-  // Enqueue every read of a sample into pack buffers and fence them. Returns
-  // false when a buffer cannot be created (the caller then samples
-  // synchronously instead).
+  // Enqueue every read of a sample into persistent pack buffers and fence
+  // them. Returns false when a buffer cannot be created (the caller then
+  // samples synchronously instead).
   function tryEnqueueWeatherStationReadback(geometry)
   {
     const batch = Object.assign({ packs : [] }, geometry);
-    const addPack = (array) => {
-      const pbo = gl.createBuffer();
-      if (!pbo) return false;
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-      gl.bufferData(gl.PIXEL_PACK_BUFFER, array.byteLength, gl.STREAM_READ);
-      batch.packs.push({ array, pbo });
-      return true;
+    const pendingSlots = [];
+    let slotIndex = 0;
+    const allocSlot = (ArrayCtor, length) => {
+      const slot = acquireStationSlot(slotIndex++, ArrayCtor, length);
+      if (!slot) return null;
+      pendingSlots.push(slot);
+      return slot.array;
     };
     const enqueueRead = (array, framebuffer, attachment, format, type, x, y, w, h) => {
-      if (!addPack(array)) return false;
+      const slot = pendingSlots[batch.packs.length];
+      if (!array || !slot) return false;
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.readBuffer(attachment);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, batch.packs[batch.packs.length - 1].pbo);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo);
       gl.readPixels(x, y, w, h, format, type, 0);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      batch.packs.push({ array : slot.array, pbo : slot.pbo, reusable : true });
       return true;
     };
 
     const stationDataLength = geometry.width * geometry.height * 4;
-    const baseData = new Float32Array(stationDataLength);
-    const waterData = new Float32Array(stationDataLength);
-    const lightData = new Float32Array(stationDataLength);
+    const baseData = allocSlot(Float32Array, stationDataLength);
+    const waterData = allocSlot(Float32Array, stationDataLength);
+    const lightData = allocSlot(Float32Array, stationDataLength);
+    if (!baseData || !waterData || !lightData) return abortStationBatch(batch);
     if (!enqueueRead(baseData, frameBuff_0, gl.COLOR_ATTACHMENT0, gl.RGBA, gl.FLOAT,
                      geometry.xStart, geometry.yStart, geometry.width, geometry.height)) return abortStationBatch(batch);
     if (!enqueueRead(waterData, frameBuff_0, gl.COLOR_ATTACHMENT1, gl.RGBA, gl.FLOAT,
                      geometry.xStart, geometry.yStart, geometry.width, geometry.height)) return abortStationBatch(batch);
 
     const cloudDataLength = geometry.cloudWidth * sim_res_y * 4;
-    const cloudWaterData = new Float32Array(cloudDataLength);
-    const cloudWallData = new Int8Array(cloudDataLength);
+    const cloudWaterData = allocSlot(Float32Array, cloudDataLength);
+    const cloudWallData = allocSlot(Int8Array, cloudDataLength);
+    if (!cloudWaterData || !cloudWallData) return abortStationBatch(batch);
     // overhead-cloud channel: the water texture's cloud component, like the
     // synchronous sampler (water attachment of frameBuff_0)
     if (!enqueueRead(cloudWaterData, frameBuff_0, gl.COLOR_ATTACHMENT1, gl.RGBA, gl.FLOAT,
@@ -12104,15 +12663,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const rainReadChannels = fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? 4 : 1;
       const dataLength = width * height * rainReadChannels;
       const FixedArray = globalThis[precipitationFixed ? precipitationFixed.arrayType : 'Float32Array'];
-      const regionData = precipitationFixed ? new FixedArray(dataLength) : new Float32Array(dataLength);
-      if (!addPack(regionData)) return abortStationBatch(batch);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
-      gl.readBuffer(gl.COLOR_ATTACHMENT2);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, batch.packs[batch.packs.length - 1].pbo);
-      gl.readPixels(region.xStart, region.yStart, width, height,
-                    fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? gl.RGBA : gl.RED,
-                    precipitationFixed ? gl[precipitationFixed.type] : gl.FLOAT, 0);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      const regionData = allocSlot(precipitationFixed ? FixedArray : Float32Array, dataLength);
+      if (!enqueueRead(regionData, precipitationFeedbackFrameBuff, gl.COLOR_ATTACHMENT2,
+                       fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? gl.RGBA : gl.RED,
+                       precipitationFixed ? gl[precipitationFixed.type] : gl.FLOAT,
+                       region.xStart, region.yStart, width, height)) return abortStationBatch(batch);
       region.data = regionData;
       region.width = width;
       region.height = height;
@@ -12128,7 +12683,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (!sync) return abortStationBatch(batch);
     batch.sync = sync;
     weatherStationReadback.batch = batch;
-    gl.flush();
     clearRainGaugeAccumulation(); // queue-ordered after the reads, like the synchronous sampler
     return true;
   }
@@ -12193,8 +12747,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return true;
     const status = gl.clientWaitSync(pending.sync, 0, 0);
     if (status === gl.WAIT_FAILED) {
-      for (const pack of pending.packs)
-        gl.deleteBuffer(pack.pbo);
+      for (const pack of pending.packs) {
+        if (!pack.reusable)
+          gl.deleteBuffer(pack.pbo);
+      }
+      resetStationReadbackPool();
       gl.deleteSync(pending.sync);
       weatherStationReadback.batch = null;
       weatherStationReadback.syncCapable = false;
@@ -12206,7 +12763,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     for (const pack of pending.packs) {
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack.pbo);
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pack.array);
-      gl.deleteBuffer(pack.pbo);
+      if (!pack.reusable)
+        gl.deleteBuffer(pack.pbo);
     }
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     gl.deleteSync(pending.sync);
@@ -12546,7 +13104,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.8');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.9');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
