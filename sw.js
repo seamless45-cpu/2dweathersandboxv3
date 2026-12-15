@@ -48,7 +48,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-14.9';
+const VERSION = '2026-12-14.10';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -154,7 +154,7 @@ const SHELL_PATHS = new Set(
 );
 
 /**
- * Cache keys are query-stripped: the page requests `app.js?v=2026-12-14.9`
+ * Cache keys are query-stripped: the page requests `app.js?v=2026-12-14.10`
  * while the cache holds the plain `app.js` URL. Freshness for unversioned
  * assets comes from VERSION alone (the precache installs clean bytes and the
  * old shell is purged at activation); ?v=-versioned assets are additionally

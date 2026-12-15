@@ -430,7 +430,11 @@ float dT_saturated(float dTdry,
 
 float maxWater(float T)
 {
-  return pow(clamp(T / wf_devider, 0.0, 4.0), wf_pow); // T in Kelvin, w in grams per m^3
+  float x = clamp(T / wf_devider, 0.0, 4.0);
+  float x2 = x * x;
+  float x4 = x2 * x2;
+  float x8 = x4 * x4;
+  return x8 * x8 * x; // T in Kelvin, w in grams per m^3
 }
 
 float dewpoint(float W)
@@ -553,11 +557,72 @@ void bilerpWallPair(sampler2D firstTex, sampler2D secondTex, isampler2D wallTex,
   second = mix(mix(a2, b2, mixAB), mix(c2, d2, mixCD), mixAB_CD);
 }
 
+// Compute bilerpWallPair(firstTex, secondTex, wallTex, pos) AND reuse the
+// exact same 4 wallTex + 4 secondTex fetches for the +vec2(0, 0.05) shifted
+// precipitation sample whenever the shifted coordinate lands in the same row.
+void bilerpWallPairWithShift(sampler2D firstTex, sampler2D secondTex, isampler2D wallTex, vec2 pos,
+                             float shiftFy, out vec4 first, out vec4 second, out float shiftedSecondPrecip)
+{
+  vec2 st = pos - 0.5;
+  vec2 ipos = vec2(floor(st));
+  vec2 fpos = fract(st);
+
+  vec2 uv00 = (ipos + vec2(0.5, 0.5)) / resolution;
+  vec2 uv10 = (ipos + vec2(1.5, 0.5)) / resolution;
+  vec2 uv01 = (ipos + vec2(0.5, 1.5)) / resolution;
+  vec2 uv11 = (ipos + vec2(1.5, 1.5)) / resolution;
+
+  vec4 a = texture(firstTex, uv00);
+  vec4 b = texture(firstTex, uv10);
+  vec4 c = texture(firstTex, uv01);
+  vec4 d = texture(firstTex, uv11);
+  vec4 a2 = texture(secondTex, uv00);
+  vec4 b2 = texture(secondTex, uv10);
+  vec4 c2 = texture(secondTex, uv01);
+  vec4 d2 = texture(secondTex, uv11);
+
+  ivec4 wa = texture(wallTex, uv00);
+  ivec4 wb = texture(wallTex, uv10);
+  ivec4 wc = texture(wallTex, uv01);
+  ivec4 wd = texture(wallTex, uv11);
+
+  float mixAB = fpos.x;
+  float mixCD = fpos.x;
+  float mixAB_CD = fpos.y;
+  float mixAB_CD_shift = shiftFy;
+
+  if (wa[DISTANCE] == 0)
+    mixAB = 1.;
+  else if (wb[DISTANCE] == 0)
+    mixAB = 0.;
+
+  if (wc[DISTANCE] == 0)
+    mixCD = 1.;
+  else if (wd[DISTANCE] == 0)
+    mixCD = 0.;
+
+  if (wa[DISTANCE] == 0 && wb[1] == 0) {
+    mixAB_CD = 1.;
+    mixAB_CD_shift = 1.;
+  } else if (wc[DISTANCE] == 0 && wd[DISTANCE] == 0) {
+    mixAB_CD = 0.;
+    mixAB_CD_shift = 0.;
+  }
+
+  first = mix(mix(a, b, mixAB), mix(c, d, mixCD), mixAB_CD);
+  vec4 row0 = mix(a2, b2, mixAB);
+  vec4 row1 = mix(c2, d2, mixCD);
+  second = mix(row0, row1, mixAB_CD);
+  shiftedSecondPrecip = mix(row0[PRECIPITATION], row1[PRECIPITATION], mixAB_CD_shift);
+}
+
 #define IR_constant 5.670374419 // ×10−8
 
 float IR_emitted(float T)
 {
-  return pow(max(T, 0.0) * 0.01, 4.) * IR_constant; // Stefan–Boltzmann law
+  float t = max(T, 0.0) * 0.01;
+  float t2 = t * t;
+  return t2 * t2 * IR_constant; // Stefan–Boltzmann law
 }
 
 float IR_temp(float IR) // inversed Stefan–Boltzmann law
