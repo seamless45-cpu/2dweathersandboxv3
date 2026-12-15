@@ -56,43 +56,33 @@ void main()
 
     vec2 sunRay = vec2(sin(sunAngle) * texelSize.x, cos(sunAngle) * texelSize.y);
     float sunlight = texture(lightTex, texCoord + sunRay)[SUNLIGHT];
-    // float sunlight = bilerp(lightTex, fragCoord + vec2(sin(sunAngle) ,
 
-    float realTemp = potentialToRealT(texture(baseTex, texCoord)[TEMPERATURE]);
-    vec4 water = texture(waterTex, texCoord);
     ivec4 wall = texture(wallTex, texCoord);
 
-    float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.); // how red the sunlight is
-    vec3 sunlightColor = sunColor(scatering);
-
     if (wall[DISTANCE] != 0) {                                                                          // is not wall
+      float realTemp = potentialToRealT(texture(baseTex, texCoord)[TEMPERATURE]);
+      vec4 water = texture(waterTex, texCoord);
 
-      reflectedLight.rgb += sunlightColor * sunlight * (1. - texCoord.y) * 2.0 / standardSunBrightness; // scatering in air
+      float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.); // how red the sunlight is
+      vec3 sunlightColor = sunColor(scatering);
 
       float net_heating = 0.0;
 
       if (fragCoord.y < resolution.y - 2.) {                                                                                   // prevent shadow bug above simulation area
-        float reflection = min(pow(water[CLOUD] * 0.0010 + water[PRECIPITATION] * 0.00020, 0.5) * cellHeightCompensation, 1.); // 0.035 cloud + 0.35 precipitation
-        reflection += 0.0002;                                                                                                  // clear air scattering
-        float absorbtion = min(water[SMOKE] * 0.020 * cellHeightCompensation, 1.);                                             // 0.025 dust/smoke
+        float scatterSource = water[CLOUD] * 0.0010 + water[PRECIPITATION] * 0.00020;
+        float reflection = scatterSource > 0.0 ? min(pow(scatterSource, 0.5) * cellHeightCompensation, 1.) + 0.0002 : 0.0002; // 0.035 cloud + 0.35 precipitation + clear air scattering
+        float absorbtion = water[SMOKE] > 0.0 ? min(water[SMOKE] * 0.020 * cellHeightCompensation, 1.) : 0.0;           // 0.025 dust/smoke
 
         float lightReflected = sunlight * reflection;
         float lightAbsorbed = sunlight * absorbtion;
 
         sunlight = max(0., sunlight - lightReflected - lightAbsorbed);
 
-
-        // vec3 finalLight = sunColor(scatering)
-
         reflectedLight.rgb = sunlightColor * lightReflected / standardSunBrightness; // sunlight reflected by clouds and precipitation
 
-
-        // float avgSunlight = (texture(lightTex, texCoordX0Ym)[SUNLIGHT] + texture(lightTex, texCoordX0Yp)[SUNLIGHT] + texture(lightTex, texCoordXmY0)[SUNLIGHT] + texture(lightTex,
-        // texCoordXpY0)[SUNLIGHT]) / 4.0;
-
-        // sunlight -= (sunlight - avgSunlight) * 0.8; // smooth
-
         net_heating += lightAbsorbed * lightHeatingConst; // dust/smoke being heated
+      } else {
+        reflectedLight.rgb += sunlightColor * sunlight * (1. - texCoord.y) * 2.0 / standardSunBrightness; // scatering in air
       }
 
       // longwave / IR calculation

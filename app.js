@@ -5410,6 +5410,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       this.phys.pos.y = -99.0;
       this.#camFollow = false;
       this.display(); // run display function one more time to update uniforms
+      gl.useProgram(skyBackgroundDisplayProgram);
+      gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'planePos'), 0.0, -10.0, 0.0);
       this.#instrumentPanel.remove();
       document.body.style.cursor = 'default';
       soundSystem.jetEngineSound.stop();
@@ -8831,6 +8833,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const pendingArtificialLightning = [];
   let manualLightningActiveUntil = -1;
   let precipToolForcedUntil = 0; // iteration until which the droplet pass stays on after a Precipitation-tool stroke
+  let precipFeedbackCleared = false;
+  let lastPrecipBrushActive = -1;
+  let lastLightningSlotIter = -1e9;
+  let lightningRenderStateCleared = false;
   function queueArtificialLightningAtClientPoint(clientX, clientY)
   {
     if (pendingArtificialLightning.length >= 16) {
@@ -9261,9 +9267,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.9'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.9')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.10'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.10')
   ]);
+
+  let realisticDisplayShaderSource = '';
+  let postProcessingShaderSource = '';
 
   const [
     simVertexShader,
@@ -9886,6 +9895,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     pendingArtificialLightning.length = 0;
     artificialLightningStatus.status = 'Ready';
     manualLightningActiveUntil = -1;
+    precipFeedbackCleared = false;
+    lastPrecipBrushActive = -1;
+    lastLightningSlotIter = -1e9;
+    lightningRenderStateCleared = false;
     gl.bindTexture(gl.TEXTURE_2D, baseTexture_0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, sim_res_x, sim_res_y, 0, gl.RGBA, gl.FLOAT, initialBaseTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -10297,7 +10310,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.9');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.10');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10557,6 +10570,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(skyBackgroundDisplayProgram, 'precipFeedbackTex'), 7);
   gl.uniform1i(gl.getUniformLocation(skyBackgroundDisplayProgram, 'planeTex'), 8);
   gl.uniform1i(gl.getUniformLocation(skyBackgroundDisplayProgram, 'planeGearTex'), 10);
+  gl.uniform3f(gl.getUniformLocation(skyBackgroundDisplayProgram, 'planePos'), 0.0, -10.0, 0.0);
 
   gl.useProgram(universalDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(universalDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
@@ -10568,24 +10582,70 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1f(gl.getUniformLocation(universalDisplayProgram, 'fixedPointScale'), 1.0);
   gl.uniform1f(gl.getUniformLocation(universalDisplayProgram, 'precipFeedbackSigned'), 0.0);
 
-  gl.useProgram(realisticDisplayProgram);
-  gl.uniform2f(gl.getUniformLocation(realisticDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
-  gl.uniform2f(gl.getUniformLocation(realisticDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
-  gl.uniform1f(gl.getUniformLocation(realisticDisplayProgram, 'minShadowLight'), minShadowLight);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'baseTex'), 0);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'waterTex'), 1);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'wallTex'), 2);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'lightTex'), 3);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'noiseTex'), 4);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'surfaceTextureMap'), 5);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'curlTex'), 6);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'lightningTex'), 7);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'lightningDataTex'), 8);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'lightningRenderStateTex'), 11);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'lightningActiveTex'), 12);
-  gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'ambientLightTex'), 9);
-  gl.uniform1f(gl.getUniformLocation(realisticDisplayProgram, 'dryLapse'), dryLapse);
-  gl.uniform1f(gl.getUniformLocation(realisticDisplayProgram, 'cellHeight'), cellHeight);
+  let currentRealisticSunAngle = (guiControls.sunAngle - 90) * degToRad;
+  const realisticDisplayVariants = new Array(8).fill(null);
+  const realisticDisplaySolarCache = new WeakMap();
+  function initRealisticDisplayProgram(program)
+  {
+    gl.useProgram(program);
+    gl.uniform2f(getUniformLoc(program, 'resolution'), sim_res_x, sim_res_y);
+    gl.uniform2f(getUniformLoc(program, 'texelSize'), texelSizeX, texelSizeY);
+    gl.uniform1f(getUniformLoc(program, 'sunAngle'), currentRealisticSunAngle);
+    gl.uniform1f(getUniformLoc(program, 'minShadowLight'), minShadowLight);
+    gl.uniform1i(getUniformLoc(program, 'baseTex'), 0);
+    gl.uniform1i(getUniformLoc(program, 'waterTex'), 1);
+    gl.uniform1i(getUniformLoc(program, 'wallTex'), 2);
+    gl.uniform1i(getUniformLoc(program, 'lightTex'), 3);
+    gl.uniform1i(getUniformLoc(program, 'noiseTex'), 4);
+    gl.uniform1i(getUniformLoc(program, 'surfaceTextureMap'), 5);
+    gl.uniform1i(getUniformLoc(program, 'curlTex'), 6);
+    gl.uniform1i(getUniformLoc(program, 'lightningTex'), 7);
+    gl.uniform1i(getUniformLoc(program, 'lightningDataTex'), 8);
+    gl.uniform1i(getUniformLoc(program, 'lightningRenderStateTex'), 11);
+    gl.uniform1i(getUniformLoc(program, 'lightningActiveTex'), 12);
+    gl.uniform1i(getUniformLoc(program, 'ambientLightTex'), 9);
+    gl.uniform1f(getUniformLoc(program, 'dryLapse'), dryLapse);
+    gl.uniform1f(getUniformLoc(program, 'cellHeight'), cellHeight);
+    realisticDisplaySolarCache.set(program, { sunAngle: currentRealisticSunAngle, minShadowLight });
+  }
+  function selectRealisticDisplayProgram(noLightning, noRods, noCursor)
+  {
+    const key = (noLightning ? 1 : 0) | (noRods ? 2 : 0) | (noCursor ? 4 : 0);
+    let program = realisticDisplayVariants[key];
+    if (!program) {
+      const defs = [];
+      if (noLightning) defs.push('#define DISABLE_LIGHTNING_DISPLAY');
+      if (noRods) defs.push('#define DISABLE_RODS_DISPLAY');
+      if (noCursor) defs.push('#define DISABLE_CURSOR_DISPLAY');
+      if (!defs.length) {
+        realisticDisplayVariants[key] = realisticDisplayProgram;
+        return realisticDisplayProgram;
+      }
+      const src = realisticDisplayShaderSource.replace('#version 300 es\n', '#version 300 es\n' + defs.join('\n') + '\n');
+      const fragShader = gl.createShader(gl.FRAGMENT_SHADER);
+      if (!fragShader)
+        throw new Error('Unable to allocate shader variant: realisticDisplayShader.frag');
+      gl.shaderSource(fragShader, src);
+      gl.compileShader(fragShader);
+      if (!gl.getShaderParameter(fragShader, gl.COMPILE_STATUS)) {
+        const error = new Error('shaders/fragment/realisticDisplayShader.frag COMPILATION ' + gl.getShaderInfoLog(fragShader));
+        gl.deleteShader(fragShader);
+        throw error;
+      }
+      program = createProgram(realDispVertexShader, fragShader);
+      gl.deleteShader(fragShader);
+      initRealisticDisplayProgram(program);
+      realisticDisplayVariants[key] = program;
+    }
+    return program;
+  }
+  initRealisticDisplayProgram(realisticDisplayProgram);
+  realisticDisplayVariants[0] = realisticDisplayProgram;
+  // Precompile the common rod-free scene variants so mode/tool switches never stall.
+  selectRealisticDisplayProgram(false, true, false);
+  selectRealisticDisplayProgram(false, true, true);
+  selectRealisticDisplayProgram(true, true, false);
+  selectRealisticDisplayProgram(true, true, true);
 
   gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
@@ -10625,6 +10685,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'dryLapse'), dryLapse);
   gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'simHeightM'), guiControls.simHeight);
   gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'secondsPerIteration'), 0.288);
+  gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'legacyLightningGate'), 1.0);
+  const uPrecipSkipInactiveCount = gl.getUniformLocation(precipitationProgram, 'skipInactiveCount');
+
+  gl.useProgram(bloomBlurProgram);
+  gl.uniform1i(gl.getUniformLocation(bloomBlurProgram, 'bloomTexture'), 0);
+  const uBloomBlurTexelSize = gl.getUniformLocation(bloomBlurProgram, 'texelSize');
+
+  gl.useProgram(lightningRenderStateProgram);
+  gl.uniform1i(gl.getUniformLocation(lightningRenderStateProgram, 'lightningDataTex'), 0);
+  gl.uniform2f(gl.getUniformLocation(lightningRenderStateProgram, 'resolution'), sim_res_x, sim_res_y);
+
+  gl.useProgram(lightningActiveProgram);
+  gl.uniform1i(gl.getUniformLocation(lightningActiveProgram, 'lightningRenderStateTex'), 0);
   gl.useProgram(IRtempDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(IRtempDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
   gl.uniform2f(gl.getUniformLocation(IRtempDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
@@ -10651,10 +10724,64 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(capeColumnProgram, 'waterTex'), 1);
   gl.uniform1i(gl.getUniformLocation(capeColumnProgram, 'wallTex'), 2);
 
-  gl.useProgram(postProcessingProgram);
-  gl.uniform1i(gl.getUniformLocation(postProcessingProgram, 'hdrTex'), 0);
-  gl.uniform1i(gl.getUniformLocation(postProcessingProgram, 'bloomTex'), 1);
-  gl.uniform1i(gl.getUniformLocation(postProcessingProgram, 'historyTex'), 2);
+  const postProcessingVariants = new Array(64).fill(null);
+  const postExposureCache = new WeakMap();
+  function initPostProcessingProgram(program)
+  {
+    gl.useProgram(program);
+    gl.uniform1i(getUniformLoc(program, 'hdrTex'), 0);
+    gl.uniform1i(getUniformLoc(program, 'bloomTex'), 1);
+    gl.uniform1i(getUniformLoc(program, 'historyTex'), 2);
+    gl.uniform1i(getUniformLoc(program, 'velocityTex'), 3);
+    gl.uniform1i(getUniformLoc(program, 'motionBlurWallTex'), 4);
+    gl.uniform1i(getUniformLoc(program, 'lightningCoverageTex'), 5);
+    gl.uniform1i(getUniformLoc(program, 'lightningBackgroundTex'), 6);
+    gl.uniform2f(getUniformLoc(program, 'motionBlurResolution'), sim_res_x, sim_res_y);
+    gl.uniform1f(getUniformLoc(program, 'exposure'), guiControls.exposure);
+    postExposureCache.set(program, guiControls.exposure);
+  }
+  function selectPostProcessingProgram(hasCoverage, hasSpatial, hasZoom, hasFxaa, hasTaa, hasMotionBlur)
+  {
+    const key = (hasCoverage ? 1 : 0) | (hasSpatial ? 2 : 0) | (hasZoom ? 4 : 0) |
+                (hasFxaa ? 8 : 0) | (hasTaa ? 16 : 0) | (hasMotionBlur ? 32 : 0);
+    let program = postProcessingVariants[key];
+    if (!program) {
+      if (key === 63) {
+        postProcessingVariants[63] = postProcessingProgram;
+        return postProcessingProgram;
+      }
+      const defs = [];
+      if (!hasCoverage) defs.push('#define DISABLE_LIGHTNING_COVERAGE_POST');
+      if (!hasSpatial) defs.push('#define DISABLE_SPATIAL_UPSCALING_POST');
+      if (!hasZoom) defs.push('#define DISABLE_ZOOM_SUPERSAMPLE_POST');
+      if (!hasFxaa) defs.push('#define DISABLE_FXAA_POST');
+      if (!hasTaa) defs.push('#define DISABLE_TAA_POST');
+      if (!hasMotionBlur) defs.push('#define DISABLE_MOTION_BLUR_POST');
+      const src = postProcessingShaderSource.replace('#version 300 es\n', '#version 300 es\n' + defs.join('\n') + '\n');
+      const fragShader = gl.createShader(gl.FRAGMENT_SHADER);
+      if (!fragShader)
+        throw new Error('Unable to allocate shader variant: postProcessingShader.frag');
+      gl.shaderSource(fragShader, src);
+      gl.compileShader(fragShader);
+      if (!gl.getShaderParameter(fragShader, gl.COMPILE_STATUS)) {
+        const error = new Error('shaders/fragment/postProcessingShader.frag COMPILATION ' + gl.getShaderInfoLog(fragShader));
+        gl.deleteShader(fragShader);
+        throw error;
+      }
+      program = createProgram(postProcessingVertexShader, fragShader);
+      gl.deleteShader(fragShader);
+      initPostProcessingProgram(program);
+      postProcessingVariants[key] = program;
+    }
+    return program;
+  }
+  initPostProcessingProgram(postProcessingProgram);
+  gl.uniform1i(getUniformLoc(postProcessingProgram, 'velocityTex'), 3);
+  gl.uniform2f(getUniformLoc(postProcessingProgram, 'motionBlurResolution'), sim_res_x, sim_res_y);
+  postProcessingVariants[63] = postProcessingProgram;
+  // Precompile the fast default variants (optional post filters off, coverage on/off).
+  selectPostProcessingProgram(false, false, false, false, false, false);
+  selectPostProcessingProgram(true, false, false, false, false, false);
 
 
   gl.useProgram(isolateBrightPartsProgram);
@@ -11232,6 +11359,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           let numIterations = guiControls.IterPerFrame;
           if (airplaneMode)
             numIterations = 1;
+          gl.useProgram(boundaryProgram);
+          gl.uniform1i(getUniformLoc(boundaryProgram, 'tornadoWrapHorizontally'), guiControls.wrapHorizontally);
+          uploadLightningRodUniforms(boundaryProgram); // vapor generators emit at the tip (cheap no-op unless the mast list changed)
+
           gpuProfiler.begin('simulation batch');
           for (var i = 0; i < numIterations; i++) { // Simulation loop
             motionBlurSimulationSteps++;
@@ -11286,11 +11417,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             gl.bindTexture(gl.TEXTURE_2D, precipitationDepositionTexture);
             gl.activeTexture(gl.TEXTURE7); // lightning slot array: the boundary pass ignites tree crowns from CG strokes
             gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
-            gl.activeTexture(gl.TEXTURE10); // rod slot array (vapor generators emit; sampler set by uploadLightningRodUniforms)
+            gl.activeTexture(gl.TEXTURE10); // rod slot array (vapor generators emit; sampler set before batch)
             gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
-            uploadLightningRodUniforms(boundaryProgram); // vapor generators emit at the tip (cheap no-op unless the mast list changed)
-            gl.uniform1i(getUniformLoc(boundaryProgram, 'tornadoWrapHorizontally'), guiControls.wrapHorizontally);
-            uploadTornadoUniforms(boundaryProgram, 11); // tornadoes: inflow, updraft, cyclostrophic suction, debris
+            gl.activeTexture(gl.TEXTURE11);
+            gl.bindTexture(gl.TEXTURE_2D, tornadoDataTexture);
+            if (i === 0) uploadTornadoUniforms(boundaryProgram, 11); // tornadoes: inflow, updraft, cyclostrophic suction, debris
 
             gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
             gl.drawBuffers([ gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2 ]);
@@ -11350,11 +11481,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             ambientLightDirty = true;
 
 
-            gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
-            gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
-            gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
-            gl.clearBufferfv(gl.COLOR, 1, zeroColorClearValue);
-
             // move precipitation (HUGE PERFORMANCE BOTTLENECK). The Precipitation
             // tool paints real droplets, so painting forces the pass on, and it
             // stays on for a full-column fall time after the last stroke so
@@ -11362,7 +11488,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             const paintingPrecipNow = leftMousePressed && guiControls.tool == 'TOOL_PRECIPITATION' && iterNum > 0;
             if (paintingPrecipNow)
               precipToolForcedUntil = iterNum + 3600;
+            if (guiControls.enablePrecipitation || iterNum <= precipToolForcedUntil || !precipFeedbackCleared) {
+              gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
+              gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
+              gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
+              gl.clearBufferfv(gl.COLOR, 1, zeroColorClearValue);
+              precipFeedbackCleared = !(guiControls.enablePrecipitation || iterNum <= precipToolForcedUntil);
+            }
             if (guiControls.enablePrecipitation || iterNum <= precipToolForcedUntil) {
+              precipFeedbackCleared = false;
               if (precipitationEven) {
                 srcVAO = precipitationVao_0;
                 destTF = precipitationTF_1;
@@ -11373,18 +11507,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
               gl.useProgram(precipitationProgram);
               gl.uniform1f(getUniformLoc(precipitationProgram, 'iterNum'), iterNum);
-              gl.uniform1f(getUniformLoc(precipitationProgram, 'legacyLightningGate'), 1.0);
+              gl.uniform1i(uPrecipSkipInactiveCount, (iterNum % 600 === 0) ? 0 : 1);
               // Precipitation tool: release droplets inside the brush even without
               // cloud cover, so painting the tool makes it rain/snow there. Ctrl
               // erases the painted precipitation field instead.
               const precipToolPainting = leftMousePressed && guiControls.tool == 'TOOL_PRECIPITATION' && iterNum > 0;
-              const precipBrushX = guiControls.wrapHorizontally ? mod(mouseXinSim, 1.0) : clamp(mouseXinSim, 0.0, 1.0);
-              const precipBrushIntensity = ctrlPressed ? -guiControls.brushIntensity : guiControls.brushIntensity;
-              gl.uniform4f(getUniformLoc(precipitationProgram, 'precipBrush'),
-                           precipToolPainting ? precipBrushX : 0.0, precipToolPainting ? mouseYinSim : 0.0,
-                           guiControls.brushSize * 0.5, precipToolPainting ? precipBrushIntensity : 0.0);
-              gl.uniform1i(getUniformLoc(precipitationProgram, 'precipBrushActive'), precipToolPainting ? 1 : 0);
-              gl.uniform1i(getUniformLoc(precipitationProgram, 'precipBrushWrap'), guiControls.wrapHorizontally ? 1 : 0);
+              if (precipToolPainting || lastPrecipBrushActive !== 0) {
+                const precipBrushX = guiControls.wrapHorizontally ? mod(mouseXinSim, 1.0) : clamp(mouseXinSim, 0.0, 1.0);
+                const precipBrushIntensity = ctrlPressed ? -guiControls.brushIntensity : guiControls.brushIntensity;
+                gl.uniform4f(getUniformLoc(precipitationProgram, 'precipBrush'),
+                             precipToolPainting ? precipBrushX : 0.0, precipToolPainting ? mouseYinSim : 0.0,
+                             guiControls.brushSize * 0.5, precipToolPainting ? precipBrushIntensity : 0.0);
+                gl.uniform1i(getUniformLoc(precipitationProgram, 'precipBrushActive'), precipToolPainting ? 1 : 0);
+                gl.uniform1i(getUniformLoc(precipitationProgram, 'precipBrushWrap'), guiControls.wrapHorizontally ? 1 : 0);
+                lastPrecipBrushActive = precipToolPainting ? 1 : 0;
+              }
               gl.enable(gl.BLEND);
               gl.blendFunc(gl.ONE, gl.ONE); // add everything together
               gl.activeTexture(gl.TEXTURE0);
@@ -11459,6 +11596,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               if (i === 0) gpuProfiler.end('lightning slots');
               gl.viewport(0, 0, sim_res_x, sim_res_y);
               lightningDataSrc = lightningDst;
+              lastLightningSlotIter = iterNum;
+              lightningRenderStateCleared = false;
               if (manualStrike) {
                 artificialAttemptedThisFrame = true;
                 // Keep the click queued until its fenced GPU snapshot confirms
@@ -11814,37 +11953,38 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     previousZoomSupersampleActive = zoomSupersampleActive;
     if (guiControls.displayMode == 'DISP_REAL') {
-      // Only 24 fragments compute strike age, lifetime, flicker, intensity
-      // and variant curves; scene pixels consume the resulting state directly.
-      gl.bindVertexArray(fluidVao);
-      gl.disable(gl.BLEND);
-      gl.useProgram(lightningRenderStateProgram);
-      gl.uniform1i(getUniformLoc(lightningRenderStateProgram, 'lightningDataTex'), 0);
-      gl.uniform1f(getUniformLoc(lightningRenderStateProgram, 'iterNum'), iterNum);
-      gl.uniform2f(getUniformLoc(lightningRenderStateProgram, 'resolution'), sim_res_x, sim_res_y);
-      gl.uniform2f(getUniformLoc(lightningRenderStateProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
-      uploadLightningRodUniforms(lightningRenderStateProgram);
-      gl.activeTexture(gl.TEXTURE10);
-      gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, lightningRenderStateFrameBuff);
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-      gl.viewport(0, 0, numLightningSlots, 4);
-      gpuProfiler.begin('lightning render state');
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      gpuProfiler.end('lightning render state');
+      const lightningStateNeeded = guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil || iterNum <= lastLightningSlotIter + 2048;
+      if (lightningStateNeeded || !lightningRenderStateCleared) {
+        // Only 24 fragments compute strike age, lifetime, flicker, intensity
+        // and variant curves; scene pixels consume the resulting state directly.
+        gl.bindVertexArray(fluidVao);
+        gl.disable(gl.BLEND);
+        gl.useProgram(lightningRenderStateProgram);
+        gl.uniform1f(getUniformLoc(lightningRenderStateProgram, 'iterNum'), iterNum);
+        gl.uniform2f(getUniformLoc(lightningRenderStateProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
+        uploadLightningRodUniforms(lightningRenderStateProgram);
+        gl.activeTexture(gl.TEXTURE10);
+        gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, lightningRenderStateFrameBuff);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+        gl.viewport(0, 0, numLightningSlots, 4);
+        gpuProfiler.begin('lightning render state');
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gpuProfiler.end('lightning render state');
 
-      // Fold the six slot states into a 1 x 1 flag the full-screen scene pass
-      // can test with a single texelFetch instead of scanning every slot per
-      // pixel. Cheap (six taps on a 1 x 1 target) and exact.
-      gl.useProgram(lightningActiveProgram);
-      gl.uniform1i(getUniformLoc(lightningActiveProgram, 'lightningRenderStateTex'), 0);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, lightningActiveFrameBuff);
-      gl.viewport(0, 0, 1, 1);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        // Fold the six slot states into a 1 x 1 flag the full-screen scene pass
+        // can test with a single texelFetch instead of scanning every slot per
+        // pixel. Cheap (six taps on a 1 x 1 target) and exact.
+        gl.useProgram(lightningActiveProgram);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, lightningActiveFrameBuff);
+        gl.viewport(0, 0, 1, 1);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        lightningRenderStateCleared = !lightningStateNeeded;
+      }
 
       if (ambientLightDirty) { //  Ambient Light Calculation
         // The emitted-light pyramid is two full down/up rounds of a sim-res
@@ -11866,14 +12006,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         let prevFBO = emittedLightFBO; // the previous FBO
 
         gl.useProgram(bloomBlurProgram);
-        gl.uniform1i(getUniformLoc(bloomBlurProgram, 'bloomTexture'), 0);
 
         for (let blurTimes = 0; blurTimes < 2; blurTimes++) { // blur twice for smoother result
 
           // downsample
           for (let i = 1; i < ambientLightFBOs.length; i++) {
             let destFBO = ambientLightFBOs[i];
-            gl.uniform2f(getUniformLoc(bloomBlurProgram, 'texelSize'), prevFBO.texelSizeX, prevFBO.texelSizeY);
+            gl.uniform2f(uBloomBlurTexelSize, prevFBO.texelSizeX, prevFBO.texelSizeY);
 
             gl.viewport(0, 0, destFBO.width, destFBO.height);
 
@@ -11895,7 +12034,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           for (let i = ambientLightFBOs.length - 2; i >= 0; i--) {
             let destFBO = ambientLightFBOs[i];
 
-            gl.uniform2f(getUniformLoc(bloomBlurProgram, 'texelSize'), prevFBO.texelSizeX, prevFBO.texelSizeY);
+            gl.uniform2f(uBloomBlurTexelSize, prevFBO.texelSizeX, prevFBO.texelSizeY);
 
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, prevFBO.texture);
@@ -11995,7 +12134,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
 
       // draw clouds and terrain
+      const realisticDisplayProgram = selectRealisticDisplayProgram(!lightningStateNeeded, lightningRods.length === 0, cursorType === 0);
       gl.useProgram(realisticDisplayProgram);
+      const prevRealisticSolar = realisticDisplaySolarCache.get(realisticDisplayProgram);
+      if (!prevRealisticSolar || prevRealisticSolar.sunAngle !== currentRealisticSunAngle || prevRealisticSolar.minShadowLight !== minShadowLight) {
+        gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'sunAngle'), currentRealisticSunAngle);
+        gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'minShadowLight'), minShadowLight);
+        realisticDisplaySolarCache.set(realisticDisplayProgram, { sunAngle: currentRealisticSunAngle, minShadowLight });
+      }
       gl.uniform2f(getUniformLoc(realisticDisplayProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
       gl.uniform3f(getUniformLoc(realisticDisplayProgram, 'view'), renderViewX, renderViewY, cam.curZoom);
       setBrushCursor(realisticDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
@@ -12074,13 +12220,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       let prevFBO = bloomFBOs[0]; // the previous FBO
 
       gl.useProgram(bloomBlurProgram);
-      gl.uniform1i(getUniformLoc(bloomBlurProgram, 'bloomTexture'), 0);
 
 
       // downsample
       for (let i = 1; i < bloomFBOs.length; i++) {
         let destFBO = bloomFBOs[i];
-        gl.uniform2f(getUniformLoc(bloomBlurProgram, 'texelSize'), prevFBO.texelSizeX, prevFBO.texelSizeY);
+        gl.uniform2f(uBloomBlurTexelSize, prevFBO.texelSizeX, prevFBO.texelSizeY);
 
         gl.viewport(0, 0, destFBO.width, destFBO.height);
 
@@ -12102,7 +12247,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       for (let i = bloomFBOs.length - 2; i >= 0; i--) {
         let destFBO = bloomFBOs[i];
 
-        gl.uniform2f(getUniformLoc(bloomBlurProgram, 'texelSize'), prevFBO.texelSizeX, prevFBO.texelSizeY);
+        gl.uniform2f(uBloomBlurTexelSize, prevFBO.texelSizeX, prevFBO.texelSizeY);
 
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, prevFBO.texture);
@@ -12121,7 +12266,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       if ((guiControls.temporalAAEnabled || guiControls.motionBlurEnabled) && !temporalHistoryTexture)
         createTemporalHistoryTexture();
+      const postSpatialUpscaling = guiControls.spatialUpscalingEnabled && (sceneHdrFBO.width < canvas.width || sceneHdrFBO.height < canvas.height);
+      const postProcessingProgram = selectPostProcessingProgram(
+        hasLightningCoverage,
+        postSpatialUpscaling,
+        zoomSupersampleActive,
+        guiControls.fxaaEnabled,
+        guiControls.temporalAAEnabled,
+        guiControls.motionBlurEnabled
+      );
+      const targetPostExposure = SETUP_MODE ? 50.0 : ((cursorType != 0 && cursorType < 4.0 && !sunIsUp) ? 2.0 : guiControls.exposure);
       gl.useProgram(postProcessingProgram);
+      if (postExposureCache.get(postProcessingProgram) !== targetPostExposure) {
+        gl.uniform1f(getUniformLoc(postProcessingProgram, 'exposure'), targetPostExposure);
+        postExposureCache.set(postProcessingProgram, targetPostExposure);
+      }
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, sceneHdrFBO.texture);
       // draw-time sampler validation covers every statically used sampler, even
@@ -12145,18 +12304,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.bindTexture(gl.TEXTURE_2D, sceneHdrFBO.texture);
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, baseTexture_1); // fluid state: scene velocity for motion blur
-      gl.uniform1i(getUniformLoc(postProcessingProgram, 'velocityTex'), 3);
       gl.activeTexture(gl.TEXTURE4);
       gl.bindTexture(gl.TEXTURE_2D, wallTexture_1);
-      gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurWallTex'), 4);
       gl.activeTexture(gl.TEXTURE5);
       gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningCoverageTexture : sceneHdrFBO.texture);
-      gl.uniform1i(getUniformLoc(postProcessingProgram, 'lightningCoverageTex'), 5);
       gl.activeTexture(gl.TEXTURE6);
       gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningBackgroundTexture : sceneHdrFBO.texture);
-      gl.uniform1i(getUniformLoc(postProcessingProgram, 'lightningBackgroundTex'), 6);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'lightningCoverageEnabled'), hasLightningCoverage);
-      gl.uniform2f(getUniformLoc(postProcessingProgram, 'motionBlurResolution'), sim_res_x, sim_res_y);
       gl.uniform1f(getUniformLoc(postProcessingProgram, 'motionBlurIterPerFrame'), motionBlurSimulationSteps);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurWrap'), guiControls.wrapHorizontally);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'bloomEnabled'), guiControls.bloomEnabled);
@@ -12948,9 +13102,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.useProgram(lightingProgram);
     gl.uniform1f(getUniformLoc(lightingProgram, 'sunIntensity'), sunIntensity);
     gl.uniform1f(getUniformLoc(lightingProgram, 'sunAngle'), solarZenithAngle);
+    currentRealisticSunAngle = solarZenithAngle;
     gl.useProgram(realisticDisplayProgram);
     gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'sunAngle'), solarZenithAngle);
     gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'minShadowLight'), minShadowLight);
+    realisticDisplaySolarCache.set(realisticDisplayProgram, { sunAngle: solarZenithAngle, minShadowLight });
     gl.useProgram(skyBackgroundDisplayProgram);
     gl.uniform1f(getUniformLoc(skyBackgroundDisplayProgram, 'minShadowLight'), minShadowLight);
 
@@ -13104,13 +13260,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.9');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.10');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
 
     if (shaderSource.includes('#include "commonDisplay.glsl"')) {
       shaderSource = shaderSource.replace('#include "commonDisplay.glsl"', commonDisplaySource);
+    }
+
+    if (nameIn === 'realisticDisplayShader.frag') {
+      shaderSource = shaderSource.replace('#version 300 es\n', '#version 300 es\n#define MERGE_WATER_AIR\n');
+      realisticDisplayShaderSource = shaderSource;
+    } else if (nameIn === 'postProcessingShader.frag') {
+      postProcessingShaderSource = shaderSource;
     }
 
     const shader = gl.createShader(shaderType);

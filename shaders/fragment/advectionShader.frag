@@ -122,15 +122,26 @@ void main()
     base[VX] = bilerp(baseTex, fragCoord - velAtVx).x;
     base[VY] = bilerp(baseTex, fragCoord - velAtVy).y;
 
+    vec2 advectPos = fragCoord - velAtP;
+    vec2 advectSt = advectPos - 0.5;
+    float advectFyShift = advectSt.y + 0.05 - floor(advectSt.y);
     vec4 advectedBase, advectedWater;
-    bilerpWallPair(baseTex, waterTex, wallTex, fragCoord - velAtP, advectedBase, advectedWater);
-    base[PRESSURE] = advectedBase[PRESSURE];
-    base[TEMPERATURE] = advectedBase[TEMPERATURE];
-    water.xyw = advectedWater.xyw; // centered
+    if (advectFyShift < 1.0) {
+      float advectedPrecip;
+      bilerpWallPairWithShift(baseTex, waterTex, wallTex, advectPos, advectFyShift, advectedBase, advectedWater, advectedPrecip);
+      base[PRESSURE] = advectedBase[PRESSURE];
+      base[TEMPERATURE] = advectedBase[TEMPERATURE];
+      water.xyw = advectedWater.xyw; // centered
+      water[PRECIPITATION] = advectedPrecip;
+    } else {
+      bilerpWallPair(baseTex, waterTex, wallTex, fragCoord - velAtP, advectedBase, advectedWater);
+      base[PRESSURE] = advectedBase[PRESSURE];
+      base[TEMPERATURE] = advectedBase[TEMPERATURE];
+      water.xyw = advectedWater.xyw; // centered
 
-                                                                       //   water.z = bilerpWall(waterTex, wallTex, fragCoord + vec2(0.0, +0.01)).z;
-    // // precipitation visualization
-    water[PRECIPITATION] = bilerpWall(waterTex, wallTex, fragCoord - velAtP + vec2(0, 0.05))[PRECIPITATION]; // precipitation visualization advected with flow, and downward
+      // precipitation visualization advected with flow, and downward
+      water[PRECIPITATION] = bilerpWall(waterTex, wallTex, fragCoord - velAtP + vec2(0, 0.05))[PRECIPITATION];
+    }
 
     // Backtraces entering from above sample clear ambient air, not a repeated
     // copy of the top row. Outgoing parcels use the interior sample unchanged.

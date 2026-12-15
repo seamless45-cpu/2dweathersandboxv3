@@ -127,41 +127,32 @@ void main()
   vec2 lightTexCoord = vec2(texCoord.x, min(texCoord.y + texelSize.y * 0.5, 1.0 - texelSize.y)); // limit vertical sample position to top of simulation
 
   light = texture(lightTex, lightTexCoord)[0] / standardSunBrightness;
-  ambientLight = texture(ambientLightTex, texCoord).rgb;
 
-  // vec3 topBackgroundCol = vec3(0.0, 0.0, 0.0);      // 0.15 dark blue
-  // vec3 bottemBackgroundCol = vec3(0.20, 0.66, 1.0); // vec3(0.35, 0.58, 0.80) milky white blue
-  // vec3 bottemBackgroundCol = vec3(0.40, 0.76, 1.0); // vec3(0.35, 0.58, 0.80) milky white blue
-
-  // vec3 mixedCol = mix(bottemBackgroundCol, topBackgroundCol, clamp(pow(texCoord.y * 0.35, 0.5), 0., 1.)); // 0.2
-
-  // vec3 mixedCol = mix(bottemBackgroundCol, topBackgroundCol, clamp(texCoord.y, 0., 1.)); // 0.2
-
-
-  float hue = 0.6;
   float sat = map_rangeC(texCoord.y, 0., 2.5, 0.7, 1.0); // more blue at the top
-
 
   float skyValBase = map_rangeC(texCoord.y, 0., 3.2, 1.0, 0.05); // pow 5 map 1.0 to 0.1
   float skyVal2 = skyValBase * skyValBase;
   float val = skyVal2 * skyVal2 * skyValBase;
 
-  vec3 mixedCol = hsv2rgb(vec3(hue, sat, val));                     // blue air
+  // Constant hue = 0.6 specialization of hsv2rgb(vec3(0.6, sat, val)).
+  vec3 mixedCol = val * vec3(1.0 - sat, 1.0 - 0.6 * sat, 1.0); // blue air
 
   vec3 airplaneLights = vec3(0.0);
-
   vec3 airplaneOnLight = vec3(0.0);
 
-  vec4 A380Col = displayA380(planePos.xy, planePos.z, airplaneLights, airplaneOnLight);
-
-  mixedCol *= 1.0 - A380Col.a;
-  mixedCol += A380Col.rgb * A380Col.a;
+  if (planePos.y > -1.0 && abs(texCoord.y - planePos.y) < 0.15) {
+    vec4 A380Col = displayA380(planePos.xy, planePos.z, airplaneLights, airplaneOnLight);
+    mixedCol *= 1.0 - A380Col.a;
+    mixedCol += A380Col.rgb * A380Col.a;
+  }
 
   vec3 finalColor = mixedCol * (light + minShadowLight + airplaneOnLight);
 
-  float airDensityFactor = clamp(1.0 - texCoord.y, 0., 1.);
-
-  finalColor += ambientLight * 0.1 * airDensityFactor / standardSunBrightness;
+  if (texCoord.y < 1.0) {
+    float airDensityFactor = clamp(1.0 - texCoord.y, 0., 1.);
+    ambientLight = texture(ambientLightTex, texCoord).rgb;
+    finalColor += ambientLight * 0.1 * airDensityFactor / standardSunBrightness;
+  }
 
   finalColor += airplaneLights;
 

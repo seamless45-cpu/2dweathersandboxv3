@@ -32,6 +32,7 @@ uniform float iterNum;          // used as seed for random function
 uniform float legacyLightningGate; // 1.0 = legacy random lightning on, 0.0 = storm physics engine owns lightning
 uniform float numDroplets;      // total number of droplets
 uniform bool compactFeedback; // fixed-point fallback uses a count rather than summed iteration numbers
+uniform bool skipInactiveCount; // true on 599/600 iterations when inactive counter is not polled
 uniform bool fixedPointFeedback; // true when blending is only available on normalized fixed-point targets
 uniform bool precipUnormSigned;  // RGBA8_UNORM last-resort tier: fragment stage splits signed channels +/-
 out float isStrike;              // 1.0 when this splat writes the corner strike mailbox (UNORM tier encode)
@@ -119,7 +120,8 @@ void main()
       gl_PointSize = 1.0;
       feedback[MASS] = 1.0;
       gl_Position = compactFeedback ? vec4(2.0, 2.0, 0.0, 1.0) :
-                    vec4(vec2(-1. + texelSize.x, -1. + texelSize.y), 0.0, 1.0);
+                    (skipInactiveCount ? vec4(2.0, 2.0, 0.0, 1.0) :
+                     vec4(vec2(-1. + texelSize.x, -1. + texelSize.y), 0.0, 1.0));
       if (precipUnormSigned) {
         // raw values pass through; the fragment stage encodes
       } else if (fixedPointFeedback)
@@ -260,7 +262,8 @@ void main()
       gl_PointSize = 1.0;
       feedback[MASS] = 1.0;                                                     // count 1 inactive droplet
       gl_Position = compactFeedback ? vec4(2.0, 2.0, 0.0, 1.0) :
-                    vec4(vec2(-1. + texelSize.x, -1. + texelSize.y), 0.0, 1.0); // CPU counts compact-mode inactive droplets
+                    (skipInactiveCount ? vec4(2.0, 2.0, 0.0, 1.0) :
+                     vec4(vec2(-1. + texelSize.x, -1. + texelSize.y), 0.0, 1.0)); // CPU counts compact-mode inactive droplets
                                                                                 // return;
     }
   }
@@ -340,7 +343,7 @@ void main()
                          1.0); // density increases upto 1.0 as snow melts
       }
 
-      float dropletTemp = potentialToRealT(base[TEMPERATURE]);                                       // should be wetbulb temperature...
+      float dropletTemp = realTemp;                                                                   // should be wetbulb temperature...
 
       if (newMass[ICE] > 0.0)                                                                        // if any ice
         dropletTemp = min(dropletTemp, CtoK(0.0));                                                   // temp can not be more than 0 C
@@ -378,7 +381,7 @@ void main()
       float dropDensity = 1000.0 * clamp(newDensity, 0.05, 4.0);   // kg/m^3: rain/ice 1000, snow slider-scaled
       const float massUnitKg = 6.5e-5;                             // kg per mass unit
       float massKg = totalMass * massUnitKg;
-      float diameter = pow(6.0 * massKg / (pi * dropDensity), 1.0 / 3.0);
+      float diameter = dropDensity == 1000.0 ? surfaceArea * 0.0049885184 : pow(6.0 * massKg / (pi * dropDensity), 1.0 / 3.0);
       float altitudeM = clamp(newPos.y * 0.5 + 0.5, 0.0, 1.0) * simHeightM;
       float rhoAir = 1.225 * exp(-altitudeM / 8434.0);             // kg/m^3
       const float muAir = 1.81e-5;                                 // Pa s, dynamic viscosity

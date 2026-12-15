@@ -73,7 +73,8 @@ vec3 safeSample(vec3 value)
 vec3 mapRadiance(vec3 color)
 {
   float hdrPeak = max(color.r, max(color.g, color.b));
-  color *= min(1.0, hdrReadCeiling / max(hdrPeak, 1e-6));
+  if (hdrPeak > hdrReadCeiling)
+    color *= hdrReadCeiling / max(hdrPeak, 1e-6);
   color *= exposure;
   if (toneMappingEnabled) {
     float peak = max(color.r, max(color.g, color.b));
@@ -91,6 +92,7 @@ vec3 sourceMappedColor(vec2 uv)
   if (bloomEnabled) {
     bloom = safeSample(texture(bloomTex, uv).rgb) * 0.990;
   }
+#ifndef DISABLE_LIGHTNING_COVERAGE_POST
   if (lightningCoverageEnabled) {
     float coverage = clamp(texture(lightningCoverageTex, uv).r, 0.0, 1.0);
     if (coverage > 1e-6) {
@@ -103,6 +105,7 @@ vec3 sourceMappedColor(vec2 uv)
       return mix(mapRadiance(background), mapRadiance(core), coverage);
     }
   }
+#endif
   return mapRadiance(scene + bloom);
 }
 
@@ -116,6 +119,9 @@ vec3 mappedColor(vec2 uv)
 {
   vec3 center = sourceMappedColor(uv);
   if (!spatialUpscalingEnabled) return center;
+#ifdef DISABLE_SPATIAL_UPSCALING_POST
+  return center;
+#else
   vec2 d = outputTexelSize;
   vec3 left = sourceMappedColor(uv - vec2(d.x, 0.0));
   vec3 right = sourceMappedColor(uv + vec2(d.x, 0.0));
@@ -128,11 +134,15 @@ vec3 mappedColor(vec2 uv)
   // Zero sharpening on near-flat neighbourhoods; up to 0.55 on strong edges.
   float strength = 0.55 * smoothstep(0.02, 0.20, localContrast);
   return clamp(center + strength * laplacian, low, high);
+#endif
 }
 
 void main()
 {
   vec3 outputCol;
+#ifdef DISABLE_ZOOM_SUPERSAMPLE_POST
+  outputCol = mappedColor(texCoord);
+#else
   if (zoomSupersampleEnabled) {
     // Resolve display-mapped samples, not HDR averages: clipping HDR first
     // turns subpixel lightning into fully white square pixels.
@@ -144,6 +154,7 @@ void main()
   } else {
     outputCol = mappedColor(texCoord);
   }
+#endif
   // World-space reprojection of the previous frame, shared by TAA and the
   // motion-blur shutter. Unproject the current fragment into an absolute
   // world position, backtrace it by the fluid advection that acted since the
@@ -156,6 +167,7 @@ void main()
   vec2 historyUV = texCoord;
   vec2 ndc = vec2(0.0);
   vec2 previousNdc = vec2(0.0);
+#if !defined(DISABLE_TAA_POST) || !defined(DISABLE_MOTION_BLUR_POST)
   if ((temporalAAEnabled && temporalHistoryValid) || (motionBlurEnabled && motionBlurHistoryValid)) {
     ndc = texCoord * 2.0 - 1.0;
     float sa = motionBlurAspects.x;
@@ -187,7 +199,9 @@ void main()
       historyUV.x = fract(historyUV.x);
     historyValid = all(greaterThanEqual(historyUV, vec2(0.0))) && all(lessThanEqual(historyUV, vec2(1.0)));
   }
+#endif
 
+#ifndef DISABLE_TAA_POST
   // Only TAA needs a five-tap neighborhood to clamp its history.
   bool needsNeighborhood = temporalAAEnabled && temporalHistoryValid;
   vec3 neighborhoodMin = outputCol;
@@ -214,7 +228,9 @@ void main()
     float historyWeight = 0.12 * (1.0 - smoothstep(0.025, 0.12, historyDifference));
     outputCol = mix(outputCol, historyColor, historyWeight);
   }
+#endif
 
+#ifndef DISABLE_FXAA_POST
   if (fxaaEnabled) {
     vec2 pixel = outputTexelSize;
     vec3 northWest = mappedColor(texCoord + vec2(-pixel.x, pixel.y));
@@ -245,7 +261,9 @@ void main()
       outputCol = edgeBLuma < minLuma || edgeBLuma > maxLuma ? edgeA : edgeB;
     }
   }
+#endif
 
+#ifndef DISABLE_MOTION_BLUR_POST
   if (motionBlurEnabled && motionBlurHistoryValid) {
     vec2 flow = (previousNdc - ndc) * 0.5;
 
@@ -291,6 +309,7 @@ void main()
     if (historyValid && temporalShutter > 0.0)
       outputCol = mix(outputCol, texture(historyTex, historyUV).rgb, temporalShutter);
   }
+#endif
 
   /*
     { // Gamma correction test: left without, right with gamma correction

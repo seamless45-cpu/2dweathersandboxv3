@@ -845,6 +845,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
   // Slots are independent, so a new strike never truncates a running one.
   vec3 lightningBoltLight = vec3(0.0); // special discharge channels
   vec3 upstreamGroundLight = vec3(0.0); // ordinary CG retains upstream radiance
+#ifndef DISABLE_LIGHTNING_DISPLAY
   // Quiet sky: six texelFetches across every scene pixel saved for free.
   for (int slot = 0; lightningStrikeActive && slot < LIGHTNING_SLOTS; slot++) {
     if (!inLightningWorldTile())
@@ -929,7 +930,11 @@ vec4 computeAirColor(vec2 bndFragCoord)
     // Transparent, unobstructed air has no surface for this illumination to
     // light. Keep the channel and bloom above, and retain lighting anywhere a
     // later terrain, vegetation or rod overlay can make the pixel opaque.
+#ifdef DISABLE_RODS_DISPLAY
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10) {
+#else
     if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || rodCount > 0) {
+#endif
       // The light a strike throws on the clouds around it. Squared distance
       // is dot(v, v): avoid a square root followed by a square for each lobe
       // of every active strike. Roundoff can differ by a few float32 ulps.
@@ -982,15 +987,22 @@ vec4 computeAirColor(vec2 bndFragCoord)
     float visiblePeak = max(visibleLightning.r, max(visibleLightning.g, visibleLightning.b));
     lightningBloomLight = glowColor * (visiblePeak / max(glowPeak, 1e-6));
   }
+#endif
 
   return vec4(color, opacity);
 }
 
+void prepareAirSample(vec2 fragCoordIn, out vec2 bndFragCoordOut)
+{
+  bndFragCoordOut = vec2(fragCoordIn.x, clamp(fragCoordIn.y, 0., resolution.y)); // bound y within range
+  bilerpWallVisPair(baseTex, waterTex, wallTex, bndFragCoordOut, base, water, wall);
+  lightSampleCoord = bndFragCoordOut * texelSize;
+}
+
 vec4 getAirColor(vec2 fragCoordIn)
 {
-  vec2 bndFragCoord = vec2(fragCoordIn.x, clamp(fragCoordIn.y, 0., resolution.y)); // bound y within range
-  bilerpWallVisPair(baseTex, waterTex, wallTex, bndFragCoord, base, water, wall);
-  lightSampleCoord = bndFragCoord * texelSize;
+  vec2 bndFragCoord;
+  prepareAirSample(fragCoordIn, bndFragCoord);
   lightIntensityLoaded = false;
   return computeAirColor(bndFragCoord);
 }
@@ -999,8 +1011,10 @@ float rand(float n) { return fract(sin(n) * 43758.5453123); }
 
 void main()
 {
+#ifndef DISABLE_LIGHTNING_DISPLAY
   screenTexDx = dFdx(texCoord);
   screenTexDy = dFdy(texCoord);
+#endif
   color = vec3(0.0);
   opacity = 1.0;
   emittedLight = vec3(0.0);
@@ -1015,26 +1029,38 @@ void main()
   lightIntensity = 0.0;
   lightSampleCoord = texCoord;
   lightIntensityLoaded = false;
-  lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
+  lightningStrikeActive = false;
   // Precise per-pixel terrain coverage for the flash: how much solid geometry
   // stands in front of this fragment, from the same wall data the silhouette is
   // drawn from - 1 deep inside solid ground, 0 in open air, and the foliage/
   // building texture's alpha across the edges. The flash is multiplied by
   // (1 - coverage) at the composite, so it stops at the silhouette exactly.
   float terrainOcclusion = 0.0;
+  bool skipAboveSky = false;
+  bool clearAirCursorCheck = false;
+  vec3 cursorBaseScene = vec3(0.0);
 
-  if (texCoord.y > 1.0) { // above simulation area
+  // above simulation area
+  if (texCoord.y > 1.0) {
+#ifdef DISABLE_RODS_DISPLAY
+    opacity = 0.0; fragmentColor = vec4(0.0); skipAboveSky = true;
+#else
     if (rodCount == 0) {
       // Pure additive transient over the sky background: alpha 0 so a premultiplied
       // blend leaves the destination untouched and adds the emitted light on top.
+      opacity = 0.0;
       fragmentColor = vec4(0.0);
-      drawCursor(cursor, view);
-      return;
+      skipAboveSky = true;
+    } else {
+#ifndef DISABLE_LIGHTNING_DISPLAY
+      lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
+#endif
+      opacity = 0.0;
+      lightIntensity = 0.0;
+      lightIntensityLoaded = true;
+      shadowLight = minShadowLight;
     }
-    opacity = 0.0;
-    lightIntensity = 0.0;
-    lightIntensityLoaded = true;
-    shadowLight = minShadowLight;
+#endif
   } else if (texCoord.y < 0.) { // < texelSize.y below simulation area
     terrainOcclusion = 1.0;
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
@@ -1058,12 +1084,21 @@ void main()
     lightIntensityLoaded = true;
 
   } else {
+#ifndef DISABLE_LIGHTNING_DISPLAY
+    lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
+#endif
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
     vec2 nearestCellUV;
     bilerpWallVisScene(baseTex, waterTex, wallTex, bndFragCoord, displayVectorField != 0.0, base, water, wall, nearestCellUV);
     lightSampleCoord = bndFragCoord * texelSize;
 
     shadowLight = minShadowLight;
+
+    bool runAir = false;
+    bool isOpenAir = false;
+    bool waterSlopeLeft = false;
+    bool waterSlopeRight = false;
+    vec3 slopeColor = vec3(0.0);
 
     if (wall[DISTANCE] == 0) { // is wall
       terrainOcclusion = 1.0;
@@ -1148,16 +1183,6 @@ void main()
         aboveWaterSurface = fract(fragCoord.y) > (0.8 + waveOffset);
       }
 
-      if (aboveWaterSurface) { // air
-        terrainOcclusion = 0.0;
-        vec4 airColor = getAirColor(fragCoord + vec2(0., 0.5));
-
-        opacity = airColor.a;
-        color = airColor.rgb;
-      } else {
-        color = wall[TYPE] == WALLTYPE_SUPER_LAKE ? vec3(0.0, 0.13, 0.34) : vec3(0, 0.5, 1.0); // water; super lake runs a much deeper blue
-      }
-
       // draw 45° slopes under water
       ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
       ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
@@ -1169,47 +1194,64 @@ void main()
         ivec4 wallX0Ym = texture(wallTex, texCoordX0Ym);
         bool nonWaterBelow = fragCoord.y < 1. || (wallX0Ym[TYPE] != WALLTYPE_WATER && wallX0Ym[TYPE] != WALLTYPE_SUPER_LAKE);
 
-        if (leftSlopeWall && nonWaterBelow) { // wall to the left and below
-          if (localX + localY < 1.0) {
-            opacity = 1.0;
-            float slopeDepth = float(-wall[VERT_DISTANCE]) - localY;
-            if (slopeDepth >= 3.34) {
-              color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
-            } else {
-              water = texture(waterTex, nearestCellUV);
-              color = getWallColor(slopeDepth);
-            }
-            shadowLight = minShadowLight;
-            emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
-            terrainOcclusion = 1.0;
+        waterSlopeLeft = leftSlopeWall && nonWaterBelow && localX + localY < 1.0;
+        waterSlopeRight = rightSlopeWall && nonWaterBelow && localY - localX < 0.0;
+        if (waterSlopeLeft || waterSlopeRight) {
+          float slopeDepth = float(-wall[VERT_DISTANCE]) - localY;
+          if (slopeDepth >= 3.34) {
+            slopeColor = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+          } else {
+            water = texture(waterTex, nearestCellUV);
+            slopeColor = getWallColor(slopeDepth);
           }
         }
-        if (rightSlopeWall && nonWaterBelow) { // wall to the right and below
-          if (localY - localX < 0.0) {
-            opacity = 1.0;
-            float slopeDepth = float(-wall[VERT_DISTANCE]) - localY;
-            if (slopeDepth >= 3.34) {
-              color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
-            } else {
-              water = texture(waterTex, nearestCellUV);
-              color = getWallColor(slopeDepth);
-            }
-            shadowLight = minShadowLight;
-            emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
-            terrainOcclusion = 1.0;
-          }
-        }
+      }
+
+      if (aboveWaterSurface) { // air
+        terrainOcclusion = 0.0;
+#ifdef MERGE_WATER_AIR
+        prepareAirSample(fragCoord + vec2(0., 0.5), bndFragCoord);
+        lightIntensityLoaded = false;
+        runAir = true;
+#else
+        vec4 airColor = getAirColor(fragCoord + vec2(0., 0.5));
+        opacity = airColor.a;
+        color = airColor.rgb;
+#endif
+      } else if (!waterSlopeLeft && !waterSlopeRight) {
+        color = wall[TYPE] == WALLTYPE_SUPER_LAKE ? vec3(0.0, 0.13, 0.34) : vec3(0, 0.5, 1.0); // water; super lake runs a much deeper blue
       }
 
       break;
     }
   } else { // air
+    runAir = true;
+    isOpenAir = true;
+  }
 
+  if (runAir) {
     vec4 airColor = computeAirColor(bndFragCoord);
 
     opacity = airColor.a;
     color = airColor.rgb;
+  }
 
+  if (waterSlopeLeft) {
+    opacity = 1.0;
+    color = slopeColor;
+    shadowLight = minShadowLight;
+    emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
+    terrainOcclusion = 1.0;
+  }
+  if (waterSlopeRight) {
+    opacity = 1.0;
+    color = slopeColor;
+    shadowLight = minShadowLight;
+    emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
+    terrainOcclusion = 1.0;
+  }
+
+  if (isOpenAir) {
     if (water[PRECIPITATION] != 0.0) {
       ensureLightIntensity();
     }
@@ -1410,6 +1452,7 @@ void main()
   //
   // Drawn last so the mast stands in front of the terrain it is planted on, and
   // lit by the same sunlight / lightning light as everything else.
+#ifndef DISABLE_RODS_DISPLAY
   if (rodCount > 0) {
   const float rodBaseCells = 1.9;   // height of the stepped grounding pedestal, in cells
   const float rodCoronaReach = 3.8; // how far the tip's ionized corona reaches, in cells
@@ -1447,6 +1490,7 @@ void main()
 
     // A captured strike energizes only the canonical mast, never a repeated copy.
     float strikeGlow = 0.0;
+#ifndef DISABLE_LIGHTNING_DISPLAY
     for (int slot = 0; lightningStrikeActive && slot < LIGHTNING_SLOTS; slot++) {
       if (!inLightningWorldTile() || abs(texCoord.x - rod.x) > 0.5)
         break;
@@ -1489,6 +1533,7 @@ void main()
       }
       strikeGlow = max(strikeGlow, slotGlow);
     }
+#endif
 
     float alongRod = clamp(dyCells / max(thisRodHeight, 1.0), 0.0, 1.0);
     float tipTaper = isVaporRod ? 0.30 : 0.08; // vapor stacks flare, not needle
@@ -1606,18 +1651,23 @@ void main()
   }
   }
   }
+#endif
 
+  if (!skipAboveSky) {
   opacity = clamp(opacity, 0.0, 1.0);
   if (opacity == 0.0 && all(equal(emittedLight, vec3(0.0))) && all(equal(rodGlow, vec3(0.0))) && all(equal(lightningBloomLight, vec3(0.0)))) {
     // Transparent clear air: skip lightTex, ambientLightTex, softHdrClamp, and all three MRT framebuffer blends.
     fragmentColor = vec4(0.0);
-    drawCursor(cursor, view);
-    if (fragmentColor.a == 0.0)
+#ifdef DISABLE_CURSOR_DISPLAY
+    discard;
+#else
+    if (cursor.w < 1.0)
       discard;
-    lightningBackgroundOutput = fragmentColor;
+    clearAirCursorCheck = true;
+    lightningBackgroundOutput = vec4(0.0);
     lightningCoverageOutput = vec4(0.0);
-    return;
-  }
+#endif
+  } else {
 
   float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.); // how red the sunlight is
   vec3 finalLight = vec3(0.0);
@@ -1625,11 +1675,13 @@ void main()
     ensureLightIntensity();
     finalLight = sunColor(scatering) * lightIntensity;
 
+#ifndef DISABLE_CURSOR_DISPLAY
     if (fract(cursor.w) > 0.5) {                                               // enable flashlight
       vec2 vecFromMouse = cursor.xy - texCoord;
       vecFromMouse.x *= texelSize.y / texelSize.x;                             // aspect ratio correction to make it a circle
       shadowLight += max(cos(min(length(vecFromMouse) * 5.0, 2.)) * 1.0, 0.0); // smooth flashlight
     }
+#endif
 
     if (texCoord.y > -1.0 / 15.0) {
       vec3 ambientLight = texture(ambientLightTex, texCoord).rgb;
@@ -1688,9 +1740,17 @@ void main()
   vec3 bloomSource = lightningBloomLight * (1.0 - terrainOcclusion);
   float bloomPeak = max(bloomSource.r, max(bloomSource.g, bloomSource.b));
   lightningBloomOutput = vec4(bloomSource, bloomPeak);
+  cursorBaseScene = sceneWithLightning;
+  }
+  }
+#ifndef DISABLE_CURSOR_DISPLAY
   drawCursor(cursor, view); // over everything else
-  if (any(notEqual(fragmentColor, vec4(sceneWithLightning, opacity)))) {
-    lightningBackgroundOutput = fragmentColor;
+  if (clearAirCursorCheck && fragmentColor.a == 0.0)
+    discard;
+  if (any(notEqual(fragmentColor, vec4(cursorBaseScene, opacity)))) {
+    if (!skipAboveSky)
+      lightningBackgroundOutput = fragmentColor;
     lightningCoverageOutput = vec4(0.0);
   }
+#endif
 }
