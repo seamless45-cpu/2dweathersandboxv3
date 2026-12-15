@@ -50,7 +50,7 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
         list.slice(0,4).forEach((t,i)=>data.set([t.x,t.baseY,t.strength,t.topY],i*4));
         return texture(gl.RGBA32F,gl.RGBA,gl.FLOAT,4,1,data,gl.CLAMP_TO_EDGE);
       }
-      function run(slots) {
+      function run(slots, sizes = [0, 0, 0, 0]) {
         const tornadoT = tornadoTexture(slots);
         const rodT = texture(gl.RGBA32F,gl.RGBA,gl.FLOAT,64,1,new Float32Array(64*4),gl.CLAMP_TO_EDGE);
         const outBase = texture(gl.RGBA32F,gl.RGBA,gl.FLOAT,W,H,null,wrap);
@@ -67,6 +67,8 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
         gl.uniform1i(loc('allowCaves'),0);
         gl.uniform1i(loc('rodCount'),0);
         gl.uniform1i(loc('tornadoCount'),slots.length);
+        const sizesLoc = loc('tornadoFunnelSizes');
+        if (sizesLoc) gl.uniform4fv(sizesLoc, sizes);
         const binds = [['baseTex',baseT,0],['waterTex',waterT,1],['vortForceTex',vort,2],['wallTex',wallT,3],['lightTex',light,4],['precipFeedbackTex',feedback,5],['precipDepositionTex',deposition,6],['soundingTex',snd,7],['rodDataTex',rodT,10],['tornadoDataTex',tornadoT,11]];
         for (const [name,tex,unit] of binds) { gl.activeTexture(gl.TEXTURE0+unit); gl.bindTexture(gl.TEXTURE_2D,tex); gl.uniform1i(loc(name),unit); }
         gl.bindFramebuffer(gl.FRAMEBUFFER,f);
@@ -96,7 +98,18 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
         return {smoke:delta(strong,axis,3), mist:delta(strong,axis,2),
                 weakOuter:delta(weak,axis+5,2), strongOuter:delta(strong,axis+5,2)};
       }
-      return {land:sample(1), water:sample(2), lake:sample(7), error:gl.getError()};
+      surface(2);
+      const ctlW = run([]);
+      const narrowHighEf = run(slot(0.90), [0.12, 0, 0, 0]);
+      const wideLowEf = run(slot(0.30), [0.95, 0, 0, 0]);
+      const dBase = (r, x, y, c) => r.baseOut[cell(x, y, c)] - ctlW.baseOut[cell(x, y, c)];
+      const decoupled = {
+        narrowAxisVy: dBase(narrowHighEf, axis, 3, 1),
+        wideAxisVy: dBase(wideLowEf, axis, 3, 1),
+        narrowFarVx: Math.abs(dBase(narrowHighEf, axis + 12, 2, 0)),
+        wideFarVx: Math.abs(dBase(wideLowEf, axis + 12, 2, 0)),
+      };
+      return {land:sample(1), water:sample(2), lake:sample(7), decoupled, error:gl.getError()};
     }, shaders);
     assert.equal(result.error, 0);
     console.log('surface report:', result);
@@ -105,9 +118,13 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
     for (const name of ['water','lake']) {
       const spout = result[name];
       assert(Math.abs(spout.smoke) < 1e-6, name + ' does not produce dust');
-      assert(spout.mist > .01, name + ' produces precipitation mist');
+      assert(spout.mist > .04, name + ' produces 2.5x boosted precipitation mist');
       assert(spout.strongOuter > spout.weakOuter + .001, name + ' grows wider as it strengthens');
     }
-    console.log('GPU waterspout surface and growth checks passed');
+    assert(result.decoupled.narrowAxisVy > result.decoupled.wideAxisVy * 2.0,
+      'narrow high-EF funnel drives much stronger axis winds than wide low-EF funnel');
+    assert(result.decoupled.wideFarVx > result.decoupled.narrowFarVx,
+      'wide low-EF funnel has a wider footprint reaching further off-axis than narrow high-EF funnel');
+    console.log('GPU waterspout surface, 2.5x mist, growth and EF/size decoupling checks passed');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exit(1); });

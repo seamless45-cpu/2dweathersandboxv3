@@ -209,6 +209,21 @@ check('the Tornado cursor previews the funnel outline',
   /cursorType >= 7\.0 \? 8\.0/.test(appSource));
 check('the help text documents the Tornado tool and genesis',
   /<b>Tornado \/ Waterspout<\/b>/.test(indexHtml));
+check('excessive lifting and secondary curl formation are damped inside tornado columns',
+  /float tornadoVortDamp = 1\.0;/.test(boundaryShader) &&
+  /tornadoVortDamp = min\(tornadoVortDamp, 1\.0 - 0\.88 \* radialMask \* topMask\);/.test(boundaryShader) &&
+  /\* tornadoVortDamp;/.test(boundaryShader) &&
+  /const float updraftGain = 0\.008;/.test(boundaryShader) &&
+  /float targetUpdraft = 0\.11 \* strength \* core \* stretch;/.test(boundaryShader));
+check('EF scale wind speed is decoupled from funnel width via tornadoFunnelSizes and windScale',
+  /uniform\s+vec4\s+tornadoFunnelSizes;/.test(boundaryShader) &&
+  /const tornadoFunnelSizeBuffer = new Float32Array\(MAX_TORNADOES\);/.test(appSource) &&
+  /gl\.uniform4fv\(locations\.sizes, tornadoFunnelSizeBuffer\);/.test(appSource) &&
+  /const funnelSize = 0\.10 \+ Math\.random\(\) \* 0\.90;/.test(appSource) &&
+  /\(t\.windScale \?\? 1\.0\)/.test(appSource));
+check('waterspout mist injection rate and cap are increased 2.5x',
+  /const float waterspoutMistRate = 0\.1125;/.test(boundaryShader) &&
+  /const float waterspoutMistCap = 3\.0;/.test(boundaryShader));
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed === 0 ? 0 : 1);
