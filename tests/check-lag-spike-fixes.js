@@ -1,0 +1,148 @@
+// Regression checks for mobile/desktop lag-spike eliminations and
+// tornado <-> waterspout shoreline transition mechanics.
+//
+// Usage: node tests/check-lag-spike-fixes.js
+
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.join(__dirname, '..');
+const app = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+const eventFrag = fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'lightningEventShader.frag'), 'utf8');
+const gateFrag = fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'tornadoGateShader.frag'), 'utf8');
+const boundaryFrag = fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'boundaryShader.frag'), 'utf8');
+const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+
+let passed = 0;
+let failed = 0;
+
+function check(name, cond, detail) {
+  if (cond) {
+    passed++;
+    console.log('PASS ' + name);
+  } else {
+    failed++;
+    console.log('FAIL ' + name + (detail ? '\n     ' + detail : ''));
+  }
+}
+
+/* ------------------------------------------- 1. No mid-frame gl.flush() */
+
+const readbackSlices = [
+  ['createLightningReadback', app.indexOf('function createLightningReadback('), app.indexOf('function createLightningEventGate(')],
+  ['createPrecipitationCountReadback', app.indexOf('function createPrecipitationCountReadback('), app.indexOf('function createHdrFBO(')],
+  ['capeHoverReadback', app.indexOf('function pollCapeHoverReadback('), app.indexOf('function updateDiagnosticOverlays(')],
+  ['SoundSystem', app.indexOf('    updateAmbientSound('), app.indexOf('    #cancelAmbientSoundReadback(')],
+  ['tornadoScan', app.indexOf('  function requestTornadoScan('), app.indexOf('  function abortTornadoScanBatch(')],
+  ['tornadoSteering', app.indexOf('  function requestTornadoSteering('), app.indexOf('  function pollTornadoSteering(')],
+  ['weatherStation', app.indexOf('  function tryEnqueueWeatherStationReadback('), app.indexOf('  function measureWeatherStationsSync(')]
+];
+
+for (const [label, start, end] of readbackSlices) {
+  assert(start >= 0 && end > start, 'missing slice for ' + label);
+  check(label + ' contains no mid-frame gl.flush()', !/gl\.flush\s*\(/.test(app.slice(start, end)));
+}
+
+/* ------------------------------- 2. GPU frame-in-flight pacing (max 2) */
+
+check('MAX_IN_FLIGHT_GPU_FRAMES is 2 and draw() skips frame submission when >= 2 fences are pending',
+  /const MAX_IN_FLIGHT_GPU_FRAMES = 2;/.test(app) &&
+  /if \(gpuFrameFences\.length >= MAX_IN_FLIGHT_GPU_FRAMES\)\s*\{\s*\n\s*pollPendingGpuReadbacks\(\);\s*\n\s*return;\s*\n\s*\}/.test(app) &&
+  /const frameFence = gl\.fenceSync\(gl\.SYNC_GPU_COMMANDS_COMPLETE, 0\);\s*\n\s*if \(frameFence\)\s*\n\s*gpuFrameFences\.push\(frameFence\);/.test(app));
+
+check('GPU frame fences and readback pools reset on webglcontextlost and setupTextures',
+  /canvas\.addEventListener\('webglcontextlost'[\s\S]{0,400}clearGpuFrameFences\(\)/.test(app) &&
+  /async function setupTextures\(\)\s*\{[\s\S]{0,400}clearGpuFrameFences\(\)/.test(app) &&
+  /async function setupTextures\(\)\s*\{[\s\S]{0,500}tornadoMaxSurfaceRow = -1;/.test(app));
+
+/* ------------------------------- 3. Persistent PBO & TypedArray reuse */
+
+check('tornado scan and steering reuse persistent PBOs and crop to tornadoMaxSurfaceRow',
+  /function acquireTornadoScanPool\(/.test(app) &&
+  /const scanRows = tornadoMaxSurfaceRow >= 0/.test(app) &&
+  /if \(!pack\.reusable\)\s*\n\s*gl\.deleteBuffer\(pack\.pbo\);/.test(app) &&
+  /function acquireTornadoSteerSlot\(/.test(app) &&
+  /if \(inputType >= 10 && inputType !== 23\)\s*\n\s*tornadoMaxSurfaceRow = -1;/.test(app));
+
+check('weather stations, CAPE hover, soundingGraph, generator rods, and airplane reuse buffers',
+  /function acquireStationSlot\(/.test(app) &&
+  /capeHoverReadback\.pbo/.test(app) &&
+  /resetGeneratorRodReadback/.test(app) &&
+  /this\.pbos/.test(app.slice(app.indexOf('var soundingGraph ='), app.indexOf('  soundingGraph.init();'))) &&
+  /#baseSample = new Float32Array/.test(app) &&
+  /#wallSample = new Int8Array/.test(app));
+
+/* ----------------- 4. Lightning superboltOnly & Tornado clear-sky gate */
+
+check('lightningEventShader.frag and draw() gate non-superbolts when sound is off and no rods exist',
+  /uniform bool superboltOnly;/.test(eventFrag) &&
+  /if \(superboltOnly && texelFetch\(lightningDataTex, ivec2\(slot, 1\), 0\)\.w < 0\.5\)/.test(eventFrag) &&
+  /const lightningSuperboltOnly = !guiControls\.sound && lightningRods\.length === 0 && guiControls\.cameraShakeEnabled !== false;/.test(app) &&
+  /lightningEventGate\.request\(lightningDataTextures\[lightningDataSrc\], iterNum, lightningReadbackGeneration, lightningSuperboltOnly\);/.test(app));
+
+check('tornadoGateShader.frag checks cloud >= 0.48 up to maxScanRow and is precached in sw.js',
+  /uniform int maxScanRow;/.test(gateFrag) &&
+  /\.g >= 0\.48/.test(gateFrag) &&
+  sw.includes("'./shaders/fragment/tornadoGateShader.frag'") &&
+  /function createTornadoEventGate\(/.test(app) &&
+  /function pollTornadoGate\(/.test(app));
+
+// Exercise createTornadoEventGate state machine in a VM.
+{
+  const gateSrc = app.slice(app.indexOf('function createTornadoEventGate('), app.indexOf('// Sharper mip filtering'));
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(gateSrc, ctx);
+  let avail = false, result = 0, queries = 0, deletes = 0;
+  const mockGL = {
+    FRAMEBUFFER_BINDING: 1, CURRENT_PROGRAM: 2, VIEWPORT: 3, VERTEX_ARRAY_BINDING: 4,
+    COLOR_WRITEMASK: 5, ACTIVE_TEXTURE: 6, TEXTURE0: 7, TEXTURE_BINDING_2D: 8,
+    TEXTURE_2D: 9, FRAMEBUFFER: 10, ANY_SAMPLES_PASSED: 11, TRIANGLE_STRIP: 12,
+    QUERY_RESULT_AVAILABLE: 13, QUERY_RESULT: 14,
+    createQuery: () => ({ id: ++queries }),
+    deleteQuery: () => { deletes++; },
+    getQueryParameter: (_, p) => p === 13 ? avail : result,
+    getUniformLocation: (_, n) => n,
+    getParameter: (p) => p === 3 ? [0, 0, 10, 10] : p === 5 ? [true, true, true, true] : 0,
+    activeTexture() {}, bindTexture() {}, bindFramebuffer() {}, viewport() {}, colorMask() {},
+    useProgram() {}, uniform1i() {}, uniform2i() {}, bindVertexArray() {},
+    beginQuery() {}, drawArrays() {}, endQuery() {}
+  };
+  const gate = ctx.createTornadoEventGate(mockGL, {}, {}, {});
+  assert.strictEqual(gate.poll(1), null);
+  assert.strictEqual(gate.request({}, 600, 300, 120, 480, 1), true);
+  assert.strictEqual(gate.poll(1), 'pending');
+  avail = true; result = 0;
+  assert.deepStrictEqual({ ...gate.poll(1) }, { found: false, iteration: 480 });
+  avail = false; result = 1;
+  assert.strictEqual(gate.request({}, 600, 300, 120, 960, 1), true);
+  avail = true;
+  assert.deepStrictEqual({ ...gate.poll(1) }, { found: true, iteration: 960 });
+  // Generation bump cancels in-flight query cleanly
+  avail = false;
+  gate.request({}, 600, 300, 120, 1440, 1);
+  assert.strictEqual(gate.poll(2), null);
+  assert.strictEqual(deletes, 3);
+  passed++;
+  console.log('PASS createTornadoEventGate state transitions and reset');
+}
+
+/* --------------------- 5. Tornado <-> waterspout shoreline transitions */
+
+check('boundaryShader.frag follows VERT_DISTANCE on sloped shoreline pixels',
+  /if \(rootWall\[DISTANCE\] != 0 && rootWall\[VERT_DISTANCE\] > 0\)/.test(boundaryFrag) &&
+  /root\.y = clamp\(root\.y - rootWall\[VERT_DISTANCE\], 0, int\(resolution\.y\) - 1\);/.test(boundaryFrag));
+
+check('app.js handles tornado <-> waterspout transitions, shoreline rechecks, and landfall dissipation',
+  /originWasLand:\s*!\(surfaceType === 2 \|\| surfaceType === 7\)/.test(app) &&
+  /function applyTornadoSurfaceTransition\(/.test(app) &&
+  /t\.landfallDissipating = true;/.test(app) &&
+  /t\.waterIterations = \(t\.waterIterations \|\| 0\) \+ steps;/.test(app) &&
+  /if \(t\.surfaceCellX !== cellX && elapsed >= 150\)/.test(app));
+
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);

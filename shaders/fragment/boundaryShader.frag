@@ -488,7 +488,12 @@ void main()
           // affected pixel: a spout crossing a shoreline stays coherent.
           ivec2 root = ivec2(clamp(int(tornado.x * resolution.x), 0, int(resolution.x) - 1),
                              clamp(int(floor(baseY * resolution.y + 0.5)) - 1, 0, int(resolution.y) - 1));
-          int surfaceType = texelFetch(wallTex, root, 0)[TYPE];
+          ivec4 rootWall = texelFetch(wallTex, root, 0);
+          if (rootWall[DISTANCE] != 0 && rootWall[VERT_DISTANCE] > 0) {
+            root.y = clamp(root.y - rootWall[VERT_DISTANCE], 0, int(resolution.y) - 1);
+            rootWall = texelFetch(wallTex, root, 0);
+          }
+          int surfaceType = rootWall[TYPE];
           bool waterspout = surfaceType == WALLTYPE_WATER || surfaceType == WALLTYPE_SUPER_LAKE;
           if (waterspout) {
             // Spray is represented by the existing advected precipitation
