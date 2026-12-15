@@ -41,9 +41,12 @@ uniform sampler2D lightningDataTex;
 
 // Tornadoes (User Interaction tool + storm-driven genesis). One slot per
 // active vortex; RGBA = (x, baseTexCoord, strength, cloudBaseTexCoord).
+// tornadoFunnelSizes carries each slot's independent funnel morphology width
+// (0..1) so EF wind intensity and funnel width do not lock-step.
 uniform sampler2D tornadoDataTex;
 uniform int tornadoCount;
 uniform bool tornadoWrapHorizontally;
+uniform vec4 tornadoFunnelSizes;
 
 uniform float dryLapse;
 uniform float evapHeat;
@@ -304,10 +307,43 @@ void main()
     vec2 vortForceXmY0 = texture(vortForceTex, texCoordXmY0).xy;
     vec2 vortForceX0Ym = texture(vortForceTex, texCoordX0Ym).xy;
 
+    // Suppress self-amplifying 2D vorticity confinement inside and just above
+    // active tornado/waterspout columns so forced lifting does not roll up
+    // into giant secondary curl vortices.
+    float tornadoVortDamp = 1.0;
+    if (tornadoCount > 0) {
+      for (int ti = 0; ti < tornadoCount; ti++) {
+        vec4 tInfo = texelFetch(tornadoDataTex, ivec2(ti, 0), 0);
+        float tStrength = tInfo.z;
+        if (tStrength < 0.02)
+          continue;
+        float tBaseY = tInfo.y;
+        float tColCells = max((tInfo.w - tBaseY) * resolution.y, 1.0);
+        float tDy = (texCoord.y - tBaseY) * resolution.y;
+        if (tDy < -0.5 || tDy > tColCells + 10.0)
+          continue;
+        float fParam = ti == 0 ? tornadoFunnelSizes.x
+                     : (ti == 1 ? tornadoFunnelSizes.y
+                     : (ti == 2 ? tornadoFunnelSizes.z : tornadoFunnelSizes.w));
+        float wGrowth = fParam > 0.0
+          ? mix(0.18 * fParam, clamp(fParam, 0.08, 1.0), smoothstep(0.02, 0.14, clamp(tStrength, 0.0, 1.0)))
+          : smoothstep(0.15, 0.85, clamp(tStrength, 0.0, 1.0));
+        float tInfluence = mix(6.5, 18.0, wGrowth) + 6.0;
+        float tDx = texCoord.x - tInfo.x;
+        float tDxCells = (tornadoWrapHorizontally ? mod(tDx + 0.5, 1.0) - 0.5 : tDx) * resolution.x;
+        float tR = abs(tDxCells);
+        if (tR < tInfluence) {
+          float radialMask = 1.0 - smoothstep(tInfluence * 0.45, tInfluence, tR);
+          float topMask = 1.0 - smoothstep(tColCells, tColCells + 10.0, tDy);
+          tornadoVortDamp = min(tornadoVortDamp, 1.0 - 0.88 * radialMask * topMask);
+        }
+      }
+    }
+
     float velocityFactor = length(base.xy) * 0.1; // 0.2
 
     // apply vorticity force
-    base.xy += vec2(vortForceX0Y0.x + vortForceX0Ym.x, vortForceX0Y0.y + vortForceXmY0.y) * (vorticity + velocityFactor);
+    base.xy += vec2(vortForceX0Y0.x + vortForceX0Ym.x, vortForceX0Y0.y + vortForceXmY0.y) * (vorticity + velocityFactor) * tornadoVortDamp;
     //}
 
     // The air cell above a tree an intense burst just consumed: debris cloud,
@@ -380,12 +416,14 @@ void main()
     // (f) pressure-deficit condensation of the local water vapor — the funnel
     // is condensation of real humidity, not a painted tube.
     if (tornadoCount > 0) {
-      const float inflowGain = 0.045;      // horizontal convergence per iteration
-      const float updraftGain = 0.030;     // core updraft per iteration (was 0.055: fed storms lofted the whole column through the ceiling)
-      const float cycloGain = 0.022;       // cyclostrophic (v²/r) inward acceleration
+      const float inflowGain = 0.018;      // horizontal convergence per iteration (kept measured so continuity lift doesn't form curl eddies)
+      const float updraftGain = 0.008;     // core updraft per iteration (kept controlled to avoid excessive lifting & curl roll-up)
+      const float cycloGain = 0.010;       // cyclostrophic (v²/r) inward acceleration
       const float debrisRate = 0.120;      // smoke injected at the tip (dust whirl, visible from range)
       const float debrisSmokeCap = 2.4;    // dust ceiling; >4 reads as fire in the display shader
-      const float swirlGain = 0.055;       // screen-plane swirl of the base circulation
+      const float waterspoutMistRate = 0.1125; // 2.5x spray mist rate (was 0.045) so waterspout mist is clearly visible
+      const float waterspoutMistCap = 3.0;     // 2.5x mist ceiling (was 1.2)
+      const float swirlGain = 0.006;       // gentle base swirl without injecting strong vertical-plane curl
       const float condenseRate = 0.004;    // vortex pressure-deficit condensation per iteration (well under the 0.010 of the last cut, and far under the old 0.030 — a quarter of the background over-saturation weight; the funnel feeds the cloud, it does not pump it)
       for (int i = 0; i < tornadoCount; i++) {
         vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
@@ -400,11 +438,21 @@ void main()
         float dx = texCoord.x - tornado.x;
         float dxCells = (tornadoWrapHorizontally ? mod(dx + 0.5, 1.0) - 0.5 : dx) * resolution.x;
         float rCells = abs(dxCells);
-        // As a fed vortex strengthens, both its core and visible mist/debris
-        // circulation widen; a roping-out funnel contracts again.
-        float growth = smoothstep(0.15, 0.85, clamp(strength, 0.0, 1.0));
-        float coreRadius = mix(2.0, 9.0, growth);
-        float influenceCells = mix(8.0, 18.0, growth);
+        // Funnel width is driven by its independent morphology size rather than
+        // EF wind strength (only tapering when spinning up or roping out below 0.14).
+        // Unbound standalone shader harnesses (0.0) retain the strength fallback.
+        float funnelSizeParam = i == 0 ? tornadoFunnelSizes.x
+                              : (i == 1 ? tornadoFunnelSizes.y
+                              : (i == 2 ? tornadoFunnelSizes.z : tornadoFunnelSizes.w));
+        float growth;
+        if (funnelSizeParam > 0.0) {
+          float activeShape = smoothstep(0.02, 0.14, clamp(strength, 0.0, 1.0));
+          growth = mix(0.18 * funnelSizeParam, clamp(funnelSizeParam, 0.08, 1.0), activeShape);
+        } else {
+          growth = smoothstep(0.15, 0.85, clamp(strength, 0.0, 1.0));
+        }
+        float coreRadius = mix(1.8, 9.0, growth);
+        float influenceCells = mix(6.5, 18.0, growth);
         if (rCells > influenceCells)
           continue;
         float heightT = clamp(dyCells / columnCells, 0.0, 1.0);
@@ -426,27 +474,21 @@ void main()
         base[VX] -= swirlSign * min(cyclo, 0.06);
         // (b) core updraft: ∂w/∂z > 0 through the lowest ~60% of the column
         // (the mechanism that tightens pre-existing rotation into a funnel),
-        // but bounded and rolled off near the funnel top — real updrafts
-        // detrain into the storm's outflow instead of running away through
-        // the tropopause. The old profile mixed 0.45 -> 1.45 with height, so
-        // the LIFT WAS STRONGEST EXACTLY WHERE THE OVERSHOOT HAPPENS; combined
-        // with strengths pinned near 1.0 under a fed storm this catapulted the
-        // cloud through the top of the domain in seconds.
+        // bounded so excessive lifting does not trigger rolling curl vortices.
         float core = rCells < coreRadius
           ? 1.0 - 0.55 * (rCells / coreRadius) * (rCells / coreRadius)
           : pow(coreRadius / max(rCells, 0.0001), 1.7);
         float stretch = mix(0.42, 1.05, heightT * heightT);
         stretch *= 1.0 - smoothstep(0.62, 1.0, heightT) * 0.62; // overshooting cap: the top of the funnel lifts slowest, not fastest
         // Relax toward a finite updraft instead of accelerating without limit.
-        float targetUpdraft = 0.35 * strength * core * stretch;
+        float targetUpdraft = 0.11 * strength * core * stretch;
         base[VY] += min(strength * updraftGain * core * stretch,
                         max(targetUpdraft - base[VY], 0.0));
         // (e) localized swirl: a screen-plane vortex rooted at the base of the
         // column — the dust dance at a tornado's base. Tangential velocity
         // perpendicular to the radius vector (CCW, cyclonic), Rankine magnitude
         // from above, fading with height so the dust orbits low around the
-        // axis; the tangential wind makes the air genuinely circulate and the
-        // existing vorticity-confinement force then feeds on the curl.
+        // axis.
         vec2 radial = vec2(dxCells, dyCells);
         float radLen = max(length(radial), 0.8);
         float swirlWeight = max(0.0, 1.0 - dyCells / max(columnCells * 0.45, 3.0));
@@ -498,8 +540,8 @@ void main()
           if (waterspout) {
             // Spray is represented by the existing advected precipitation
             // visualization field, never smoke/fire or a new full-screen pass.
-            float mistHeadroom = max(1.2 - water[PRECIPITATION], 0.0);
-            water[PRECIPITATION] += min(strength * 0.045 * (0.35 + loft) * groundFactor, mistHeadroom);
+            float mistHeadroom = max(waterspoutMistCap - water[PRECIPITATION], 0.0);
+            water[PRECIPITATION] += min(strength * waterspoutMistRate * (0.35 + loft) * groundFactor, mistHeadroom);
           } else {
             float debrisHeadroom = max(debrisSmokeCap - water[SMOKE], 0.0);
             water[SMOKE] += min(strength * debrisRate * (0.35 + loft) * groundFactor, debrisHeadroom);

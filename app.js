@@ -6290,7 +6290,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const tornadoInput = tornadoController.domElement.querySelector('input');
     if (tornadoInput) {
       tornadoInput.readOnly = true;
-      tornadoInput.title = 'Funnel width grows with strength. Place one on land for a tornado or water for a waterspout; the latter throws up mist instead of dust. Shift-click or right-click removes it.';
+      tornadoInput.title = 'Funnel width and EF wind rating vary independently: narrow funnels can spin up to high wind speeds while wide wedges often have slower (or occasionally even faster) winds. Place one on land for a tornado or water for a waterspout; the latter throws up mist instead of dust. Shift-click or right-click removes it.';
     }
     UI_folder.add({ clearTornadoes : function() {
                       tornadoes = [];
@@ -8065,12 +8065,30 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // parent storm feeds it, and ropes out once its own life is nearly spent —
     // even a feeding storm cannot keep a tornado going forever.
     const lifespanRoll = 1.0 - TORNADO_LIFESPAN_SPREAD + Math.random() * (2 * TORNADO_LIFESPAN_SPREAD);
+    // Decouple funnel morphology width from EF wind intensity: narrow funnels
+    // can achieve violent winds, while larger wedges typically carry slower
+    // winds across a broad core — with an occasional violent wedge even faster.
+    const funnelSize = 0.10 + Math.random() * 0.90;
+    let windScale;
+    if (funnelSize < 0.38) {
+      windScale = Math.random() < 0.65
+        ? (0.78 + Math.random() * 0.22)       // 0.78 .. 1.00 (small funnels frequently hit EF3-EF5)
+        : (0.48 + Math.random() * 0.30);      // 0.48 .. 0.78
+    } else if (funnelSize < 0.70) {
+      windScale = 0.42 + Math.random() * 0.50; // 0.42 .. 0.92 (medium range)
+    } else {
+      windScale = Math.random() < 0.20
+        ? (1.02 + Math.random() * 0.23)       // 1.02 .. 1.25 (occasional violent wedge even faster)
+        : (0.28 + Math.random() * 0.30);      // 0.28 .. 0.58 (most large wedges have slower winds)
+    }
     const tornado = {
       id: ++tornadoIdCounter,
       x: mod((cellX + 0.5) / sim_res_x, 1.0),
       baseY: (surfaceCell + 1) / sim_res_y,
       topY: (surfaceCell + 1 + columnCells) / sim_res_y,
       strength: initialStrength,
+      funnelSize,
+      windScale,
       isWaterspout: surfaceType === 2 || surfaceType === 7,
       originWasLand: !(surfaceType === 2 || surfaceType === 7),
       landfallDissipating: false,
@@ -8766,7 +8784,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const maxAge = t.maxAge || TORNADO_BASE_LIFESPAN;
       const lifeFrac = t.age / maxAge;
       const ropeOut = clamp((lifeFrac - 0.72) / 0.28, 0, 1); // 0 → 1 over the final 28% of life
-      let target = t.fed > 0.30 ? Math.min(1.0, 0.30 + 0.75 * t.fed) : 0.0;
+      let target = t.fed > 0.30 ? clamp((0.25 + 0.75 * t.fed) * (t.windScale ?? 1.0), 0.10, 1.0) : 0.0;
       target *= 1.0 - ropeOut;
       // angular-momentum stretching: spin-up is faster than spin-down, like the
       // real thing — a funnel can go from dust swirl to violent in minutes but
@@ -9267,8 +9285,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.11'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.11')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.12'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.12')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -10310,7 +10328,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.11');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.12');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10827,6 +10845,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // frame (they evolve continuously, unlike the event-driven rod uploads).
   const tornadoDataTexture = gl.createTexture();
   const tornadoDataBuffer = new Float32Array(MAX_TORNADOES * 4);
+  const tornadoFunnelSizeBuffer = new Float32Array(MAX_TORNADOES);
   const tornadoUniformLocations = new Map();
   gl.activeTexture(gl.TEXTURE11);
   gl.bindTexture(gl.TEXTURE_2D, tornadoDataTexture);
@@ -10882,6 +10901,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const n0 = Math.min(tornadoes.length, MAX_TORNADOES);
     if (n0 === 0 && tornadoZeroApplied.has(program)) return;
     tornadoDataBuffer.fill(0);
+    tornadoFunnelSizeBuffer.fill(0);
     const n = n0;
     for (let i = 0; i < n; i++) {
       const t = tornadoes[i];
@@ -10889,6 +10909,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       tornadoDataBuffer[i * 4 + 1] = t.baseY;
       tornadoDataBuffer[i * 4 + 2] = clamp(t.strength, 0.0, 1.0);
       tornadoDataBuffer[i * 4 + 3] = t.topY;
+      tornadoFunnelSizeBuffer[i] = Number.isFinite(t.funnelSize) ? clamp(t.funnelSize, 0.08, 1.0) : 0.5;
     }
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, tornadoDataTexture);
@@ -10898,12 +10919,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       locations = {
         data : gl.getUniformLocation(program, 'tornadoDataTex'),
         count : gl.getUniformLocation(program, 'tornadoCount'),
+        sizes : gl.getUniformLocation(program, 'tornadoFunnelSizes'),
       };
       tornadoUniformLocations.set(program, locations);
     }
     gl.useProgram(program);
     if (locations.data != null) gl.uniform1i(locations.data, unit);
     if (locations.count != null) gl.uniform1i(locations.count, n);
+    if (locations.sizes != null) gl.uniform4fv(locations.sizes, tornadoFunnelSizeBuffer);
     if (n === 0)
       tornadoZeroApplied.add(program);
     else
@@ -13260,7 +13283,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.11');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.12');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
