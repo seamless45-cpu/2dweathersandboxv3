@@ -783,7 +783,7 @@ function lightningRodPreviewRadius(isSuper)
 function setBrushCursor(program, cursorType, cursorX, cursorY)
 {
   cursorX = guiControls.wrapHorizontally ? mod(cursorX, 1.0) : clamp(cursorX, 0.0, 1.0);
-  const cursorRadius = cursorType >= 8.0 ? clamp(680.0 / cellHeight, 8.0, 64.0) : // power line pylon height, in cells
+  const cursorRadius = cursorType >= 8.0 ? clamp(960.0 / cellHeight, 12.0, 72.0) : // power line pylon height, in cells
                        cursorType >= 7.0 ? 8.0 : // tornado funnel cloud-base radius, in cells
                        cursorType >= 6.0 ? vaporTipRadiusCells() :
                        cursorType >= 4.0 ? lightningRodPreviewRadius(cursorType >= 5.0) : guiControls.brushSize * 0.5;
@@ -9156,20 +9156,29 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           const dxPylon = (guiControls.wrapHorizontally
             ? Math.abs(mod(t.x - p.x1 + 0.5, 1.0) - 0.5)
             : Math.abs(t.x - p.x1)) * sim_res_x;
-          let hit = dxPylon <= 7.0;
+          let hit = dxPylon <= 9.0;
           if (!hit && p.y2 >= 0.0) {
-            const midX = guiControls.wrapHorizontally
-              ? mod(p.x1 + 0.5 * (mod(p.x2 - p.x1 + 0.5, 1.0) - 0.5), 1.0)
-              : 0.5 * (p.x1 + p.x2);
-            const dxSpan = (guiControls.wrapHorizontally
-              ? Math.abs(mod(t.x - midX + 0.5, 1.0) - 0.5)
-              : Math.abs(t.x - midX)) * sim_res_x;
-            if (dxSpan <= 9.0) hit = true;
+            const dxEnd = (guiControls.wrapHorizontally
+              ? Math.abs(mod(t.x - p.x2 + 0.5, 1.0) - 0.5)
+              : Math.abs(t.x - p.x2)) * sim_res_x;
+            if (dxEnd <= 9.0) {
+              hit = true;
+            } else {
+              const spanDx = guiControls.wrapHorizontally ? (mod(p.x2 - p.x1 + 0.5, 1.0) - 0.5) : (p.x2 - p.x1);
+              if (Math.abs(spanDx) > 1e-5) {
+                const dxFromStart = guiControls.wrapHorizontally ? (mod(t.x - p.x1 + 0.5, 1.0) - 0.5) : (t.x - p.x1);
+                const proj = spanDx > 0 ? clamp(dxFromStart / spanDx, 0.0, 1.0) : clamp(dxFromStart / spanDx, 0.0, 1.0);
+                const closestX = guiControls.wrapHorizontally ? mod(p.x1 + proj * spanDx, 1.0) : (p.x1 + proj * spanDx);
+                const dxSpan = (guiControls.wrapHorizontally ? Math.abs(mod(t.x - closestX + 0.5, 1.0) - 0.5) : Math.abs(t.x - closestX)) * sim_res_x;
+                if (dxSpan <= 8.0) hit = true;
+              }
+            }
           }
           if (hit) {
-            p.state = t.strength >= 0.65 ? 2 : 1;
-            p.arcGlow = t.strength >= 0.65 ? 0.7 : 1.0;
-            p.arcUntilIter = iterNum + 50;
+            p.state = t.strength >= 0.45 ? 2 : 1;
+            p.arcGlow = 1.0;
+            p.arcUntilIter = iterNum + 360;
+            p.lastFaultBurstIter = iterNum;
             plChanged = true;
           }
         }
@@ -9245,19 +9254,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const surfaceCell = findTerrainSurfaceCell(cellX);
     if (surfaceCell < 0)
       return false;
-    const maxAirCells = Math.max(3, Math.round(sim_res_y * 0.04));
+    const maxAirCells = Math.max(30, Math.round(sim_res_y * 0.45));
     if (cellY > surfaceCell + maxAirCells)
       return false;
     const xPos = mod((cellX + 0.5) / sim_res_x, 1.0);
     const yPos = (surfaceCell + 1) / sim_res_y;
-    if (powerLines.some(p => (guiControls.wrapHorizontally ? Math.abs(mod(p.x1 - xPos + 0.5, 1.0) - 0.5) : Math.abs(p.x1 - xPos)) * sim_res_x < 3))
+    if (powerLines.some(p => (guiControls.wrapHorizontally ? Math.abs(mod(p.x1 - xPos + 0.5, 1.0) - 0.5) : Math.abs(p.x1 - xPos)) * sim_res_x < 2))
       return false;
-    const pylonH = clamp(680.0 / cellHeight, 8.0, 64.0) / sim_res_y;
+    const pylonH = clamp(960.0 / cellHeight, 12.0, 72.0) / sim_res_y;
     if (lastPowerLineTip && powerLines.includes(lastPowerLineTip) && lastPowerLineTip.y2 < 0) {
       const spanDx = guiControls.wrapHorizontally
         ? Math.abs(mod(xPos - lastPowerLineTip.x1 + 0.5, 1.0) - 0.5)
         : Math.abs(xPos - lastPowerLineTip.x1);
-      if (spanDx > 0.001 && spanDx <= 0.30) {
+      if (spanDx > 0.001 && spanDx <= 0.60) {
         lastPowerLineTip.x2 = xPos;
         lastPowerLineTip.y2 = yPos;
         lastPowerLineTip.sag = computePowerLineSag(lastPowerLineTip.x1, lastPowerLineTip.y1, xPos, yPos);
@@ -9273,6 +9282,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       state : 0,
       arcGlow : 0.0,
       arcUntilIter : -1,
+      lastStrikeIter : -1,
+      lastFaultBurstIter : -1,
     };
     powerLines.push(newEntry);
     lastPowerLineTip = newEntry;
@@ -9327,29 +9338,41 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return tryRemoveNearestPowerLine(screenToSimX(clientX - rect.left), screenToSimY(clientY - rect.top));
   }
 
-  function damagePowerLinesFromStrike(targetX, strikeIter)
+  function damagePowerLinesFromStrike(targetX, strikeIter, strikeIntensity = 2.0)
   {
     if (powerLines.length === 0)
       return;
+    const pylonMarginCells = Math.max(10.0, 0.008 * sim_res_x);
     let changed = false;
     for (const p of powerLines) {
+      if (p.lastStrikeIter === strikeIter)
+        continue;
       const dxPylon = (guiControls.wrapHorizontally
         ? Math.abs(mod(targetX - p.x1 + 0.5, 1.0) - 0.5)
         : Math.abs(targetX - p.x1)) * sim_res_x;
-      let hit = dxPylon <= 6.0;
+      let hit = dxPylon <= pylonMarginCells;
       if (!hit && p.y2 >= 0) {
-        const spanDx = guiControls.wrapHorizontally ? (mod(p.x2 - p.x1 + 0.5, 1.0) - 0.5) : (p.x2 - p.x1);
-        if (Math.abs(spanDx) > 1e-5) {
-          const midX = guiControls.wrapHorizontally ? mod(p.x1 + 0.5 * spanDx, 1.0) : (p.x1 + 0.5 * spanDx);
-          const dxMid = guiControls.wrapHorizontally ? (mod(targetX - midX + 0.5, 1.0) - 0.5) : (targetX - midX);
-          if (Math.abs(dxMid) <= Math.abs(0.5 * spanDx) + 4.0 / sim_res_x)
-            hit = true;
+        const dxEnd = (guiControls.wrapHorizontally
+          ? Math.abs(mod(targetX - p.x2 + 0.5, 1.0) - 0.5)
+          : Math.abs(targetX - p.x2)) * sim_res_x;
+        if (dxEnd <= pylonMarginCells) {
+          hit = true;
+        } else {
+          const spanDx = guiControls.wrapHorizontally ? (mod(p.x2 - p.x1 + 0.5, 1.0) - 0.5) : (p.x2 - p.x1);
+          if (Math.abs(spanDx) > 1e-5) {
+            const midX = guiControls.wrapHorizontally ? mod(p.x1 + 0.5 * spanDx, 1.0) : (p.x1 + 0.5 * spanDx);
+            const dxMid = guiControls.wrapHorizontally ? (mod(targetX - midX + 0.5, 1.0) - 0.5) : (targetX - midX);
+            if (Math.abs(dxMid) <= Math.abs(0.5 * spanDx) + pylonMarginCells / sim_res_x)
+              hit = true;
+          }
         }
       }
       if (hit) {
-        p.state = (p.state >= 1 && Math.random() < 0.35) ? 2 : 1;
+        p.lastStrikeIter = strikeIter;
+        p.state = (strikeIntensity >= 3.5 || p.state >= 1) ? 2 : 1;
         p.arcGlow = 1.0;
-        p.arcUntilIter = strikeIter + 70;
+        p.arcUntilIter = Math.max(iterNum, strikeIter) + 360;
+        p.lastFaultBurstIter = Math.max(iterNum, strikeIter);
         changed = true;
       }
     }
@@ -9367,13 +9390,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     for (const p of powerLines) {
       if (p.arcGlow > 0.0) {
         if (iterNum >= p.arcUntilIter) {
-          p.arcGlow = Math.max(0.0, p.arcGlow - 0.08);
+          p.arcGlow = Math.max(0.0, p.arcGlow - 0.06);
           changed = true;
         } else {
-          // Subtle electrical flicker during active trip arc.
-          p.arcGlow = 0.55 + 0.45 * Math.abs(Math.sin(iterNum * 0.9 + p.x1 * 40.0));
+          // Vivid crackling electrical flash during strike/tear arc.
+          p.arcGlow = 0.60 + 0.40 * Math.abs(Math.sin(iterNum * 0.9 + p.x1 * 40.0));
           changed = true;
         }
+      } else if (p.state >= 1 && iterNum - (p.lastFaultBurstIter ?? -1e9) >= 120) {
+        // Periodic fault re-closing/short-circuit arc burst on damaged & severed lines.
+        p.arcUntilIter = iterNum + 26;
+        p.lastFaultBurstIter = iterNum;
+        p.arcGlow = p.state >= 2 ? 0.95 : 0.78;
+        changed = true;
       }
     }
     if (changed)
@@ -11627,7 +11656,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const manualGroundStrike = ['ordinary_cg', 'positive_cg', 'superbolt', 'hyperbolt'].includes(sample.strike.variant);
     if (manualGroundStrike) {
       if (typeof damagePowerLinesFromStrike === 'function')
-        damagePowerLinesFromStrike(targetX, sample.iteration);
+        damagePowerLinesFromStrike(targetX, sample.iteration, manualSlotReadback[offset + 3]);
       if (countedSlotStartIter[acceptedSlot] !== sample.iteration &&
           lightningRods.some(rod => Math.abs(targetX - rod.x) < 1e-4)) {
         lightningRodCaptures++;
@@ -12273,15 +12302,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           lastSuperboltShakeIteration = iterNum;
           lastHyperboltShakeIteration = iterNum;
         }
-        const rodCaptureCheckDue = lightningRods.length > 0 && (guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil) &&
-                                   iterNum != lastRodCaptureCheckIteration &&
-                                   (rodCaptureFrame++ % 12) === 0;
+        const hasPowerLines = typeof powerLines !== 'undefined' && powerLines.length > 0;
+        const strikePollReady = (lightningRods.length > 0 || hasPowerLines) &&
+                                (guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil) &&
+                                iterNum != lastRodCaptureCheckIteration &&
+                                (rodCaptureFrame++ % 4) === 0;
+        const rodCaptureCheckDue = lightningRods.length > 0 && strikePollReady;
         gpuProfiler.cpuBegin('station readback poll');
         pollWeatherStationReadback(); // fence-polled; never blocks
         gpuProfiler.cpuEnd('station readback poll');
-        const hasPowerLines = typeof powerLines !== 'undefined' && powerLines.length > 0;
-        const powerLineStrikeDue = hasPowerLines && (guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil) &&
-                                   iterNum != lastRodCaptureCheckIteration && (rodCaptureFrame % 12) === 0;
+        const powerLineStrikeDue = hasPowerLines && strikePollReady;
         gpuProfiler.cpuBegin('lightning readback poll');
         let completedLightning = lightningReadback.poll();
         gpuProfiler.cpuEnd('lightning readback poll');
@@ -12356,7 +12386,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               const isCGStrike = strikeIntensity > 1.0 && Math.abs(metaType - 2.0) >= 0.5 && metaType < 3.5;
               if (isCGStrike) {
                 if (powerLines.length > 0)
-                  damagePowerLinesFromStrike(targetX, start);
+                  damagePowerLinesFromStrike(targetX, start, strikeIntensity);
                 if (lightningRods.some(rod => Math.abs(targetX - rod.x) < 1e-4)) {
                   lightningRodCaptures++;
                   capturesUpdated = true;

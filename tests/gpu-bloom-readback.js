@@ -97,7 +97,7 @@ void main() {
   vec3 c = texture(hdrTex, texCoord).rgb;
   float peak = max(c.r, max(c.g, c.b));
   float excess = max(peak - 1.05, 0.0);
-  float gain = excess > 0.0 ? (excess / peak) / (1.0 + excess / 140.0) * 0.025 : 0.0;
+  float gain = excess > 0.0 ? (excess / peak) / (1.0 + excess / 240.0) * 0.025 : 0.0;
   fragmentColor = c * gain;
 }`);
       function render(p, ratio, uniform, mode = "lightning") {

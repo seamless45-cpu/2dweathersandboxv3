@@ -523,11 +523,37 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
     currentLightningIntensity *= mainBoltBrightness;
     pixVal *= currentLightningIntensity;
   } else {
-    // Keep the original raw source for the moving leader threshold.
+    // Keep the original raw source for the moving leader threshold, and fall
+    // back to the prefiltered mipmap when minified (> 4 texels/pixel) so
+    // stepped leaders remain visible at wide resolutions like 2000x300.
+    vec2 leaderGradX = vec2(screenTexDx.x * scaleMult * aspectRatios[0] / lightningTexAspect,
+                            -screenTexDx.y * scaleMult);
+    vec2 leaderGradY = vec2(screenTexDy.x * scaleMult * aspectRatios[0] / lightningTexAspect,
+                            -screenTexDy.y * scaleMult);
+    if (rodHit) {
+      float bendSlope = 6.0 * bendT * (1.0 - bendT) / 0.65;
+      float shearSlope = (originalBoltBottomU - 0.5) * 1.25 * pow(clamp(lightningTexCoord.y, 0.0, 1.0), 0.25)
+                       + originOffset * bendSlope * scaleMult * aspectRatios[0] / lightningTexAspect;
+      leaderGradX.x += shearSlope * leaderGradX.y;
+      leaderGradY.x += shearSlope * leaderGradY.y;
+    }
     float raw = textureLod(lightningTex, lightningTexCoord, 0.0).g;
     float threshold = clamp(1.0 - lightningTime * branchShowFactor + lightningTexCoord.y * branchShowFactor, 0.0, 1.0);
+    float leaderScale = 1.0;
+    vec2 leaderTexSize = vec2(textureSize(lightningTex, 0));
+    float leaderFootprint = max(length(leaderGradX * leaderTexSize), length(leaderGradY * leaderTexSize));
+    if (leaderFootprint > 4.0 && raw <= threshold) {
+      vec2 mipRG = textureGrad(lightningTex, lightningTexCoord, leaderGradX, leaderGradY).rg;
+      float mipPeak = max(mipRG.g, mix(mipRG.g, 0.98, smoothstep(0.01, 0.12, mipRG.r)));
+      if (mipPeak > threshold) {
+        raw = mipPeak;
+        leaderScale = clamp(max(mipRG.r * 2.2, mipRG.g * 1.4), 0.0, 1.0);
+      }
+    }
     sampledStrikeCoverage = clamp((raw - threshold) / max(1.0 - threshold, 1e-5), 0.0, 1.0);
-    pixVal = max(raw - threshold, 0.0) * leaderBrightness;
+    if (leaderScale < 1.0)
+      sampledStrikeCoverage = clamp(sampledStrikeCoverage * max(leaderScale * 1.35, 0.35), 0.0, 1.0);
+    pixVal = max(raw - threshold, 0.0) * leaderBrightness * leaderScale;
   }
 
   vec3 lightningCol = upstreamLightningColor;
@@ -892,6 +918,14 @@ vec4 computeAirColor(vec2 bndFragCoord)
 
     // Brighten the channel, with a uniform 2.5x polarity gain for +IC,
     // +CC and +CG (including superbolts and hyperbolts). Geometry and
+    if (!ordinaryCG) {
+      float classGain = isCloudToCloud ? 3.6 : 1.5;
+      float leaderGain = lightningTime <= 0.65 ? mix(6.0, 1.0, smoothstep(0.42, 0.62, lightningTime)) : 1.0;
+      strikeChannel *= classGain * leaderGain;
+    }
+
+    // Brighten the channel, with a uniform 2.5x polarity gain for +IC,
+    // +CC and +CG (including superbolts and hyperbolts). Geometry and
     // coverage are unchanged; the existing HDR bloom receives the same light.
     // IC/CC already include a 1.5x positive gain in their variant paths.
     float polarityGain = isExternalPositive ? 2.5 : ((isPositiveIC || isPositiveCC) ? (2.5 / 1.5) : 1.0);
@@ -900,8 +934,10 @@ vec4 computeAirColor(vec2 bndFragCoord)
     // Ordinary CG already carries the upstream RGB. Other variants retain
     // their geometry while adopting that same colour.
     float strikePeak = max(strikeChannel.r, max(strikeChannel.g, strikeChannel.b));
+    float postCloudPeak = strikePeak / (1.0 + cloudDensity * 6.0);
+    float effectiveCoverage = clamp(sampledStrikeCoverage * mix(1.0, 3.6, smoothstep(8.0, 1200.0, postCloudPeak)), 0.0, 1.0);
     if (strikePeak > 0.0)
-      lightningPixelCoverage = min(1.0, lightningPixelCoverage + sampledStrikeCoverage);
+      lightningPixelCoverage = min(1.0, lightningPixelCoverage + effectiveCoverage);
     if (ordinaryCG)
       upstreamGroundLight += strikeChannel;
     else
@@ -929,13 +965,13 @@ vec4 computeAirColor(vec2 bndFragCoord)
       } else if (isCloudToCloud || isGeneratorStrike) {
         vec2 ccTargetDist = vec2((lightningPos.x - texCoord.x) * aspectRatios[0],
                                  texCoord.y - metaRawZ);
-        lightningOnLight = lightningOnLightBrightness * 1.4 / ((dot(ccTargetDist, ccTargetDist) * 0.25) + 0.03 * lightningHeightScale()) * ccIntensityGain * ccTailFade;
+        lightningOnLight = lightningOnLightBrightness * 0.55 / ((dot(ccTargetDist, ccTargetDist) * 0.25) + 0.03 * lightningHeightScale()) * ccIntensityGain * ccTailFade;
         float ccOriginDx = lightningMeta.x - texCoord.x;
         vec2 ccOriginDist = vec2(ccOriginDx * aspectRatios[0], texCoord.y - lightningPos.y);
         float ccMidDx = 0.5 * (lightningPos.x + lightningMeta.x) - texCoord.x;
         vec2 ccMidDist = vec2(ccMidDx * aspectRatios[0], texCoord.y - 0.5 * (lightningPos.y + metaRawZ));
-        onLight += lightningIlluminationTint * (lightningOnLightBrightness * 1.4 / ((dot(ccOriginDist, ccOriginDist) * 0.25) + 0.03 * lightningHeightScale()) * ccIntensityGain * ccTailFade * currentLightningIntensity);
-        onLight += lightningIlluminationTint * (lightningOnLightBrightness * 0.9 / ((dot(ccMidDist, ccMidDist) * 0.3025) + 0.035 * lightningHeightScale()) * ccIntensityGain * ccTailFade * currentLightningIntensity);
+        onLight += lightningIlluminationTint * (lightningOnLightBrightness * 0.55 / ((dot(ccOriginDist, ccOriginDist) * 0.25) + 0.03 * lightningHeightScale()) * ccIntensityGain * ccTailFade * currentLightningIntensity);
+        onLight += lightningIlluminationTint * (lightningOnLightBrightness * 0.45 / ((dot(ccMidDist, ccMidDist) * 0.3025) + 0.035 * lightningHeightScale()) * ccIntensityGain * ccTailFade * currentLightningIntensity);
       } else {
         // The ground lobe remains in the same world tile as the strike.
         float cgDx = lightningPos.x - texCoord.x;
@@ -956,13 +992,15 @@ vec4 computeAirColor(vec2 bndFragCoord)
     }
   }
 
-  vec3 visibleLightning = displayLightningRadiance(lightningBoltLight / (1. + cloudDensity * 100.0));
-  lightningEmission = visibleLightning + upstreamGroundLight / (1. + cloudDensity * 100.0);
-  emittedLight += visibleLightning + upstreamGroundLight / (1. + cloudDensity * 100.0);
+  vec3 visibleLightning = displayLightningRadiance(lightningBoltLight / (1. + cloudDensity * 6.0));
+  vec3 visibleGroundLightning = upstreamGroundLight / (1. + cloudDensity * 6.0);
+  lightningEmission = visibleLightning + visibleGroundLightning;
+  emittedLight += visibleLightning + visibleGroundLightning;
   if (lightningBloomEnabled) {
-    vec3 glowColor = displayLightningRadiance(lightningBloomLight / (1. + cloudDensity * 100.0));
+    vec3 glowColor = displayLightningRadiance(lightningBloomLight / (1. + cloudDensity * 6.0));
     float glowPeak = max(glowColor.r, max(glowColor.g, glowColor.b));
-    float visiblePeak = max(visibleLightning.r, max(visibleLightning.g, visibleLightning.b));
+    float visiblePeak = max(max(visibleLightning.r, max(visibleLightning.g, visibleLightning.b)),
+                            max(visibleGroundLightning.r, max(visibleGroundLightning.g, visibleGroundLightning.b)));
     lightningBloomLight = glowColor * (visiblePeak / max(glowPeak, 1e-6));
   }
 
