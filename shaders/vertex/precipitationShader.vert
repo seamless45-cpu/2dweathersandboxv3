@@ -13,7 +13,7 @@ out float density_out;
 
 // via fragmentshader to feedback framebuffers for feedback to fluid
 out vec4 feedback;
-out vec2 deposition; // for rain and snow accumulation on surface
+out vec3 deposition; // for rain, snow and hail accumulation on surface
 
 vec2 texCoord;
 vec4 water;
@@ -58,7 +58,7 @@ uniform float aboveZeroThreshold; // 1.0
 uniform float subZeroThreshold;   // 0.0
 uniform float spawnChanceMult;    //
 uniform float snowDensity;        // 0.2 - 0.5
-uniform float fallSpeed;          // multiplier on drag-limited terminal velocity (1.0 = physical)
+uniform float fallSpeed;          // 0.0005 upstream terminal fall coefficient
 uniform float growthRate0C;       // 0.0005
 uniform float growthRate_30C;     // 0.01
 uniform float freezingRate;       // 0.0002
@@ -83,7 +83,7 @@ bool lightningSpawned = false;
 // negative half (both non-negative by construction) before the blend adds
 // them to the framebuffer. Signed feedback round-trips exactly.
 vec4 scalePrecipFeedback(vec4 value) { return value / precipFixedChannelScales; }
-vec2 scalePrecipDeposition(vec2 value) { return value / precipFixedDepositionScale; }
+vec3 scalePrecipDeposition(vec3 value) { return value / precipFixedDepositionScale; }
 
 void disableDroplet()
 {
@@ -94,7 +94,7 @@ void disableDroplet()
 void main()
 {
   feedback = vec4(0.0);
-  deposition = vec2(0.0);
+  deposition = vec3(0.0);
   newPos = dropPosition;
   newMass = mass;         // amount of water and ice carried
   newDensity = density;   // determines fall speed
@@ -139,7 +139,7 @@ void main()
     // falls as snow, the rest as rain. Painted droplets never write the
     // lightning feedback, so the tool cannot stack strikes into dense clouds.
     bool painted = false;
-    if (precipBrushActive == 1 && base[TEMPERATURE] < 500. && precipBrush.w > 0.0) {
+    if (precipBrushActive == 1 && water[TOTAL] < 1000. && base[TEMPERATURE] < 500. && precipBrush.w > 0.0) {
       float brushDx = precipBrushWrap ? absHorizontalDist(precipBrush.x, texCoord.x) : abs(precipBrush.x - texCoord.x);
       vec2 brushVec = vec2(brushDx, precipBrush.y - texCoord.y);
       brushVec.x *= texelSize.y / texelSize.x; // aspect ratio correction, like the circular fluid brush
@@ -175,7 +175,7 @@ void main()
         //  treshHold = max(map_range(realTemp, CtoK(0.0), CtoK(-30.0), subZeroThreshold, initalMass), initalMass);
         threshold = subZeroThreshold;
 
-    if (water[CLOUD] > threshold && base[TEMPERATURE] < 500.) { // if cloudwater above threshold and not wall
+    if (water[CLOUD] > threshold && water[TOTAL] < 1000. && base[TEMPERATURE] < 500.) { // if cloudwater above threshold and not wall
                                                                 // float spawnChance = (water[1] - threshold) * 1000.0 / inactiveDroplets;
                                                                 // if (spawnChance > rand2d(mass.xy)) {
                                                                 //  float spawnChance = (water[CLOUD] - threshold) / inactiveDroplets * resolution.x * resolution.y * spawnChanceMult;
@@ -288,13 +288,15 @@ void main()
 
       disableDroplet();
 
-    } else if (newPos.y < -1.0 /* || base[TEMPERATURE] > 500. */ || water[TOTAL] > 1000.) { // water[TOTAL] > 1000.     base[TEMPERATURE] < 500.      to low or wall
+    } else if (newPos.y < -1.0 || water[TOTAL] > 1000.) { // water[TOTAL] > 1000. to low or wall
 
-      if (texture(baseTex, vec2(texCoord.x, texCoord.y + texelSize.y))[TEMPERATURE] > 500.) // if above cell was already wall. because of fast fall speed
-        newPos.y += texelSize.y * 1.;                                                       // *2. ? move position up so that the water/snow is correcty added to the ground
+      if (texture(waterTex, vec2(texCoord.x, texCoord.y + texelSize.y))[TOTAL] > 1000.) // if above cell was already wall. because of fast fall speed
+        newPos.y += texelSize.y * 1.;                                                      // move position up so that the water/snow/hail is correctly added to the ground
 
-      deposition[RAIN_DEPOSITION] = newMass[WATER];                                         // rain accumulation
-      deposition[SNOW_DEPOSITION] = newMass[ICE];                                           // snow accumulation
+      float hailFrac = smoothstep(0.55, 0.85, newDensity);
+      deposition[RAIN_DEPOSITION] = newMass[WATER];                                        // rain accumulation
+      deposition[SNOW_DEPOSITION] = newMass[ICE] * (1.0 - hailFrac);                       // snow accumulation
+      deposition[HAIL_DEPOSITION] = newMass[ICE] * hailFrac;                               // hail accumulation
 
       disableDroplet();
 
@@ -313,9 +315,12 @@ void main()
       growth += max(relativeHumidity - 1.0, 0.) * max(-30.0 - KtoC(realTemp), 0.) * 0.0001; // increase growthrate below -30 C and above 100% relative humidity
 
 
-      // Hail growth enhancement:
-      if (realTemp < CtoK(0.0) && water[CLOUD] > 0.0 && density == 1.0) { // below freezing
-        growth += surfaceArea * water[PRECIPITATION] * 0.0030;            // rain freezing onto hail
+      // Hail riming & wet growth in convective supercooled clouds:
+      // dense graupel/frozen rain accretes cloud water & rain, densifying toward solid hail (1.0).
+      if (realTemp < CtoK(0.0) && water[CLOUD] > 0.0 && (newDensity >= 0.45 || newMass[WATER] > 0.0)) {
+        growth += surfaceArea * (water[PRECIPITATION] * 0.0035 + water[CLOUD] * 0.0006);
+        if (base[VY] > 0.01 || water[CLOUD] > 0.12)
+          newDensity = min(newDensity + min(water[CLOUD] * 0.008 + water[PRECIPITATION] * 0.004, 0.03), 1.0);
       }
 
       feedback[VAPOR] -= growth * 1.0; // takes water from the air
@@ -330,6 +335,8 @@ void main()
         newMass[WATER] -= freezing;
         newMass[ICE] += freezing;
         feedback[HEAT] += freezing * meltingHeat;
+        if (freezing > 0.0)
+          newDensity = min(mix(newDensity, 1.0, clamp(freezing / max(totalMass, 1e-4), 0.0, 1.0)), 1.0);
 
       } else {                                                                                                    // above freezing
         newMass[WATER] += growth;                                                                                 // water growth
@@ -368,34 +375,8 @@ void main()
       // move with air    * 2. because droplet position goes from -1. to 1
       newPos += base.xy / resolution * 2.;
 
-      // Drag-limited terminal velocity. The chosen mass unit is 6.5e-5 kg, so a
-      // 1.0-mass droplet is a ~5 mm drop. Equilibrium between gravity and the
-      // quadratic (high-Reynolds, Clift-Gauvin) drag on the projected sphere
-      // gives the fall speed; a low-density snowflake the same volume of air
-      // has far more area relative to its mass and falls slowly, while a big
-      // raindrop falls at ~6-9 m/s. Air density thins with altitude (exponential
-      // atmosphere, scale height ~8.4 km) so drops accelerate slightly as they
-      // fall through the column. Reynolds number is iterated three times from a
-      // typical raindrop seed.
-      const float pi = 3.141592653589793;
-      float dropDensity = 1000.0 * clamp(newDensity, 0.05, 4.0);   // kg/m^3: rain/ice 1000, snow slider-scaled
-      const float massUnitKg = 6.5e-5;                             // kg per mass unit
-      float massKg = totalMass * massUnitKg;
-      float diameter = dropDensity == 1000.0 ? surfaceArea * 0.0049885184 : pow(6.0 * massKg / (pi * dropDensity), 1.0 / 3.0);
-      float altitudeM = clamp(newPos.y * 0.5 + 0.5, 0.0, 1.0) * simHeightM;
-      float rhoAir = 1.225 * exp(-altitudeM / 8434.0);             // kg/m^3
-      const float muAir = 1.81e-5;                                 // Pa s, dynamic viscosity
-      const float gAccel = 9.81;
-      float projectedArea = pi * 0.25 * diameter * diameter;
-      float terminalVel = 6.0;                                     // m/s seed: typical raindrop
-      for (int dragIter = 0; dragIter < 3; dragIter++) {
-        float re = max(rhoAir * terminalVel * diameter / muAir, 1e-3);
-        float cd = 24.0 / re * (1.0 + 0.15 * pow(re, 0.687)) + 0.42 / (1.0 + 42500.0 / pow(re, 1.16));
-        terminalVel = sqrt(2.0 * massKg * gAccel / max(rhoAir * cd * projectedArea, 1e-12));
-      }
-      terminalVel = clamp(terminalVel * fallSpeed, 0.05, 40.0);
-      // m/s to normalized clip units per iteration (full height = 2 * simHeightM)
-      newPos.y -= terminalVel * secondsPerIteration / simHeightM * 2.0;
+      // Upstream niels747 fall speed (proportionate to density and particle radius)
+      newPos.y -= fallSpeed * newDensity * sqrt(totalMass / surfaceArea);
 
       newPos.x = mod(newPos.x + 1., 2.) - 1.; // wrap horizontal position around map edges
 
@@ -420,6 +401,7 @@ void main()
 
     deposition[RAIN_DEPOSITION] /= pntSize; // only width matters because it's only applied at surface layer
     deposition[SNOW_DEPOSITION] /= pntSize; // only width matters because it's only applied at surface layer
+    deposition[HAIL_DEPOSITION] /= pntSize; // only width matters because it's only applied at surface layer
 
     gl_PointSize = pntSize;
 

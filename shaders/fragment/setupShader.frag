@@ -70,8 +70,10 @@ void main()
     if (height < texelSize.y) {
       wall[TYPE] = WALLTYPE_WATER;                                                                            // set walltype to water
       base[TEMPERATURE] = CtoK(25.0);                                                                         // set water temperature to 25 C
+      water[TOTAL] = 1002.0;
     } else {
       wall[TYPE] = WALLTYPE_LAND;                                                                             // set walltype to land
+      water[TOTAL] = 1001.0;
       water[SOIL_MOISTURE] = 25.0;                                                                            // soil moisture in mm
 
       // Clamp to the Int8 vegetation channel (0..127). The old unclamped

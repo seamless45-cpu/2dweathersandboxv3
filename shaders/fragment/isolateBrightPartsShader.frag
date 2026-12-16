@@ -15,14 +15,17 @@ void main()
 {
   vec3 outputCol = texture(hdrTex, texCoord).rgb;
   // Prevent a non-finite scene sample from contaminating the bloom pyramid.
-  if (any(isnan(outputCol)) || any(isinf(outputCol))) outputCol = vec3(0.0);
+  if (any(isnan(outputCol)) || any(isinf(outputCol))) {
+    fragmentColor = vec3(0.0);
+    return;
+  }
 
-  //  outputCol = pow(outputCol, vec3(4.0)); // only keep bright parts
+  // Threshold above normal clouds/sky (HDR <= 1.05) so daylight haze stays clean,
+  // and gently knee-compress extreme lightning peaks so bolts glow vibrantly
+  // without blooming into a solid white slab.
+  float peak = max(outputCol.r, max(outputCol.g, outputCol.b));
+  float excess = max(peak - 1.05, 0.0);
+  float gain = excess > 0.0 ? (excess / peak) / (1.0 + excess / 140.0) * 0.025 : 0.0;
 
-
-  // outputCol = max(outputCol - vec3(0.9), 0.0); // only keep bright parts
-
-  outputCol *= 0.02;
-
-  fragmentColor = vec3(outputCol);
+  fragmentColor = outputCol * gain;
 }

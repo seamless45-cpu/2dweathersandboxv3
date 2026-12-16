@@ -77,10 +77,12 @@ vec3 mapRadiance(vec3 color)
     color *= hdrReadCeiling / max(hdrPeak, 1e-6);
   color *= exposure;
   if (toneMappingEnabled) {
-    float peak = max(color.r, max(color.g, color.b));
-    float mappedPeak = clamp((peak * (2.51 * peak + 0.03)) /
-                             (peak * (2.43 * peak + 0.59) + 0.14), 0.0, 1.0);
-    color *= mappedPeak / max(peak, 1e-6);
+    // Standard Narkowicz ACES with 0.6 pre-exposure applied per channel so
+    // intense lightning cores naturally saturate toward white-hot while
+    // preserving midtone cloud contrast and colored bolt halos.
+    vec3 x = color * 0.6;
+    color = clamp((x * (2.51 * x + 0.03)) /
+                  (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
   }
   return clamp(pow(max(color, vec3(0.0)), ONE_OVER_GAMMA), 0.0, 1.0);
 }

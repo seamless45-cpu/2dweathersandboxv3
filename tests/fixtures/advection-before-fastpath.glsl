@@ -235,6 +235,9 @@ void main()
 
     if (wall[TYPE] == WALLTYPE_LAND) { // land
       base[TEMPERATURE] = 1000.0;      // Set snow melting feedback to 0
+    } else if (wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL || wall[TYPE] == WALLTYPE_RUNWAY) {
+      if (base[TEMPERATURE] < 100.0 || base[TEMPERATURE] > 1000.0)
+        base[TEMPERATURE] = 1000.0;
     }
 
     // water[TOTAL] = 1111.; // indicate this is wall
@@ -244,6 +247,7 @@ void main()
     // prevent negative numbers
     wall[VEGETATION] = max(wall[VEGETATION], 0);
     water[SOIL_MOISTURE] = max(water[SOIL_MOISTURE], 0.0);
+    water[GROUND_HAIL] = max(water[GROUND_HAIL], 0.0);
 
     if (wallX0Yp[DISTANCE] != 0) { // cell above is not wall, surface layer
 
@@ -256,8 +260,17 @@ void main()
       if (water[SNOW] > 0.0 && tempC > 0.0) {                      // snow melting on ground
         float melting = min(tempC * snowMeltRate, water[SNOW]);
         water[SNOW] -= melting;
-        base[TEMPERATURE] += melting / snowMassToHeight * meltingHeat; // signal snow melting mass, cooling will be applied in pressure shader
+        if (wall[TYPE] == WALLTYPE_LAND)
+          base[TEMPERATURE] += melting / snowMassToHeight * meltingHeat; // signal snow melting mass, cooling will be applied in pressure shader
         water[SOIL_MOISTURE] += melting;                               // melting snow adds water to soil
+      }
+
+      if (water[GROUND_HAIL] > 0.0 && tempC > 0.0) {
+        float hailMelting = min(tempC * snowMeltRate * 0.45, water[GROUND_HAIL]);
+        water[GROUND_HAIL] -= hailMelting;
+        if (wall[TYPE] == WALLTYPE_LAND)
+          base[TEMPERATURE] += hailMelting / snowMassToHeight * meltingHeat;
+        water[SOIL_MOISTURE] += hailMelting;
       }
 
       if (water[SOIL_MOISTURE] > 0.0 && tempC > 0.0) { // water evaporating from ground
@@ -303,9 +316,10 @@ void main()
   }
 
   if (inBrush) {
-    if (userInputType == 1) {                                              // temperature
-      base[3] += userInputValues[BRUSH_INTENSITY];
-      if (wall[TYPE] == 2 && wall[DISTANCE] == 0)                          // water wall
+    if (userInputType == 1) {                                              // temperature (air and water only; preserve structural integrity in buildings)
+      if (wall[DISTANCE] != 0 || wall[TYPE] == WALLTYPE_WATER || wall[TYPE] == WALLTYPE_SUPER_LAKE)
+        base[3] += userInputValues[BRUSH_INTENSITY];
+      if ((wall[TYPE] == WALLTYPE_WATER || wall[TYPE] == WALLTYPE_SUPER_LAKE) && wall[DISTANCE] == 0) // water wall
         base[3] = clamp(base[TEMPERATURE], CtoK(0.0), CtoK(maxWaterTemp)); // limit water temperature range
     } else if (userInputType == 2) {                                       // water
 
@@ -385,18 +399,21 @@ void main()
           if (wall[DISTANCE] == 0 && (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_RUNWAY || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
               texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
             wall[TYPE] = WALLTYPE_URBAN;
+            base[TEMPERATURE] = 1000.0;
           }
           break;
         case 15:                                               // set runway
           if (wall[DISTANCE] == 0 && (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
               texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
             wall[TYPE] = WALLTYPE_RUNWAY;
+            base[TEMPERATURE] = 1000.0;
           }
           break;
         case 16:                                               // set industrial
           if (wall[DISTANCE] == 0 && (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_RUNWAY) &&
               texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
             wall[TYPE] = WALLTYPE_INDUSTRIAL;
+            base[TEMPERATURE] = 1000.0;
           }
           break;
 

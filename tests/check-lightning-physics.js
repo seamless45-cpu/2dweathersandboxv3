@@ -99,22 +99,14 @@ check('both CC polarities use artwork forks rather than procedural forks',
 
 /* ------------------------------------------- precipitation fall physics */
 
-check('precipitation falls at drag-limited terminal velocity (Clift-Gauvin sphere), not totalMass^(1/3)',
-  /float terminalVel = 6\.0;/.test(precip) &&
-  /float cd = 24\.0 \/ re \* \(1\.0 \+ 0\.15 \* pow\(re, 0\.687\)\) \+ 0\.42 \/ \(1\.0 \+ 42500\.0 \/ pow\(re, 1\.16\)\);/.test(precip) &&
-  !/fallSpeed \* newDensity \* sqrt\(totalMass \/ surfaceArea\)/.test(precip) &&
-  /terminalVel \* secondsPerIteration \/ simHeightM \* 2\.0/.test(precip));
+check('precipitation uses upstream niels747 fall speed scaled by density and sqrt(totalMass / surfaceArea)',
+  /newPos\.y -= fallSpeed \* newDensity \* sqrt\(totalMass \/ surfaceArea\);/.test(precip) &&
+  !/float terminalVel = 6\.0;/.test(precip));
 
-check('fall model is calibrated: mass unit 65 mg (~5 mm drop), exponential atmosphere, density from snow slider',
-  /const float massUnitKg = 6\.5e-5;/.test(precip) &&
-  /float rhoAir = 1\.225 \* exp\(-altitudeM \/ 8434\.0\);/.test(precip) &&
-  /1000\.0 \* clamp\(newDensity, 0\.05, 4\.0\)/.test(precip));
-
-check('fallSpeed is now a 0.4-2.0 multiplier GUI slider feeding the drag model (physical at 1.0)',
-  /fallSpeed : 1\.0, \/\/ multiplier on drag-limited terminal velocity \(1\.0 = physical\)/.test(app) &&
-  /precipitation_folder\.add\(guiControls, 'fallSpeed', 0\.4, 2\.0, 0\.1\)/.test(app) &&
-  /gl\.uniform1f\(gl\.getUniformLocation\(precipitationProgram, 'simHeightM'\), guiControls\.simHeight\);/.test(app) &&
-  /gl\.uniform1f\(gl\.getUniformLocation\(precipitationProgram, 'secondsPerIteration'\), 0\.288\);/.test(app));
+check('fallSpeed defaults to 0.0005 (0.0001-0.002 slider) with legacy save migration',
+  /fallSpeed : 0\.0005,/.test(app) &&
+  /precipitation_folder\.add\(guiControls, 'fallSpeed', 0\.0001, 0\.002, 0\.0001\)/.test(app) &&
+  /guiControls\.fallSpeed > 0\.05/.test(app));
 
 /* --------------------------------------- motion blur: velocity path */
 

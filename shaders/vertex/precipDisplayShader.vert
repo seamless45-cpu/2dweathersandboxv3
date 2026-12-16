@@ -1,6 +1,9 @@
 #version 300 es
 precision highp float;
 
+#define WATER 0
+#define ICE 1
+
 layout(location = 0) in vec2 dropPosition;
 layout(location = 1) in vec2 mass; //[0] water   [1] ice
 layout(location = 2) in float density;
@@ -28,8 +31,8 @@ void main()
 
   float size = 4.0; // 4.0
 
-  // if(mass[1] > 0. && density == 1.0) // hail
-  //   size = 0.6;
+  if (mass[ICE] > 0. && density >= 0.65) // solid hailstone / dense graupel scales with ice mass
+    size = clamp(4.0 + mass[ICE] * 1.4, 4.2, 8.5);
 
   gl_PointSize = view[2] * size / aspectRatios[0];
 

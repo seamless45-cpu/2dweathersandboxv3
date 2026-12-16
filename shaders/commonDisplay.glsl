@@ -15,10 +15,25 @@ const vec3 tempColorPalette[] = vec3[](vec3(1., 0.7, 1.), vec3(1., 0.5, 1.), vec
 
 
 // functions for display shaders
-void drawCursor(vec4 cursor, vec3 view)            // OFF: cursor.w < 1       Normal round: cursor.w 1 to 2         WHOLE WIDTH: cursor.w >= 2         LIGHTNING ROD: cursor.w >= 4         VAPOR GENERATOR: cursor.w >= 6        TORNADO: cursor.w >= 7
+void drawCursor(vec4 cursor, vec3 view)            // OFF: cursor.w < 1       Normal round: cursor.w 1 to 2         WHOLE WIDTH: cursor.w >= 2         LIGHTNING ROD: cursor.w >= 4         VAPOR GENERATOR: cursor.w >= 6        TORNADO: cursor.w >= 7        POWER LINE: cursor.w >= 8
 {
   if (cursor.w >= 1.) {                            // draw cursor enabled
-    if (cursor.w >= 7.) {                          // tornado placement preview: tapered funnel outline (cursor[2] = cloud-base radius in cells)
+    if (cursor.w >= 8.) {                          // power line pylon placement preview (cursor[2] = pylon height in cells)
+      float dx = cursor.x - (cursorWrapHorizontally ? fract(texCoord.x) : texCoord.x);
+      float horizontalDist = abs(dx);
+      float edgeTolX = max(0.0016 / max(view[2], 0.25), texelSize.x * 0.35);
+      float edgeTolY = edgeTolX * (resolution.x / max(resolution.y, 1.0));
+      float pylonH = cursor[2] * texelSize.y;
+      float dy = texCoord.y - cursor.y;
+      float t = clamp(dy / max(pylonH, texelSize.y), 0.0, 1.0);
+      float halfLeg = mix(edgeTolX * 4.5, edgeTolX * 1.1, t);
+      bool onLegs = dy >= 0.0 && dy <= pylonH && abs(horizontalDist - halfLeg) <= edgeTolX * 0.85;
+      bool onBase = abs(dy) < edgeTolY * 0.9 && horizontalDist <= edgeTolX * 5.0;
+      bool onLowerArm = abs(dy - pylonH * 0.74) <= edgeTolY * 0.9 && horizontalDist <= edgeTolX * 5.4;
+      bool onUpperArm = abs(dy - pylonH * 0.92) <= edgeTolY * 0.9 && horizontalDist <= edgeTolX * 4.0;
+      if (onLegs || onBase || onLowerArm || onUpperArm)
+        fragmentColor = vec4(0.75, 0.92, 1.0, 1.0);
+    } else if (cursor.w >= 7.) {                          // tornado placement preview: tapered funnel outline (cursor[2] = cloud-base radius in cells)
       float dx = cursor.x - (cursorWrapHorizontally ? fract(texCoord.x) : texCoord.x);
       float horizontalDist = abs(dx);
       float edgeTolX = max(0.0016 / max(view[2], 0.25), texelSize.x * 0.35);

@@ -106,8 +106,8 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
       const decoupled = {
         narrowAxisVy: dBase(narrowHighEf, axis, 3, 1),
         wideAxisVy: dBase(wideLowEf, axis, 3, 1),
-        narrowFarVx: Math.abs(dBase(narrowHighEf, axis + 12, 2, 0)),
-        wideFarVx: Math.abs(dBase(wideLowEf, axis + 12, 2, 0)),
+        narrowFarVx: Math.abs(dBase(narrowHighEf, axis + 8, 2, 0)),
+        wideFarVx: Math.abs(dBase(wideLowEf, axis + 8, 2, 0)),
       };
       return {land:sample(1), water:sample(2), lake:sample(7), decoupled, error:gl.getError()};
     }, shaders);

@@ -153,6 +153,14 @@ vec3 getWallColor(float depth)
 
   color = mix(color, vec3(1.0), clamp(min(water[SNOW], fullWhiteSnowHeight) / fullWhiteSnowHeight - max(depth * 0.3, 0.), 0.0, 1.0)); // mix in white for snow cover
 
+  // Ground hail accumulation: translucent granular icy pale blue-white crust
+  if (water[GROUND_HAIL] > 0.0) {
+    float hailNoise = texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.65).r;
+    float hailCover = clamp(min(water[GROUND_HAIL], fullWhiteSnowHeight * 0.75) / (fullWhiteSnowHeight * 0.75) - max(depth * 0.35, 0.0), 0.0, 1.0);
+    vec3 hailCol = mix(vec3(0.76, 0.88, 0.98), vec3(0.96, 0.99, 1.0), hailNoise);
+    color = mix(color, hailCol, hailCover * 0.92);
+  }
+
   return color;
 }
 
@@ -1040,16 +1048,27 @@ void main()
 
       if (wall[VERT_DISTANCE] == 0) {
         vec2 modTexCoord = mod(texCoord * resolution, 1.0);
+        float runwayIntegrity = (base[TEMPERATURE] >= 99.0 && base[TEMPERATURE] <= 1000.0) ? clamp((base[TEMPERATURE] - 100.0) / 900.0, 0.0, 1.0) : 1.0;
 
         color = vec3(0.1);
         color *= texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb; // add noise texture
+        if (runwayIntegrity < 0.999) {
+          float crack = step(0.55, texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.8).r);
+          color = mix(color, color * mix(0.45, 0.75, crack) + vec3(0.03, 0.025, 0.02), 1.0 - runwayIntegrity);
+        }
+        if (water[GROUND_HAIL] > 0.0) {
+          float runwayHail = clamp(water[GROUND_HAIL] / (fullWhiteSnowHeight * 0.6), 0.0, 0.85);
+          color = mix(color, vec3(0.84, 0.93, 1.0), runwayHail);
+        }
+
+        float lightIntact = runwayIntegrity < 0.85 ? step(1.0 - runwayIntegrity, random2d(vec2(floor(texCoord.x * resolution.x), 7.1))) : 1.0;
 
         if (length(modTexCoord - vec2(0.7, 0.97)) < 0.03) {                                               // side lights
-          onLight += vec3(1., 0.8, 0.3) * 300.0;
+          onLight += vec3(1., 0.8, 0.3) * 300.0 * lightIntact;
         }
 
         if (abs(mod(-iterNum - floor(texCoord.x * resolution.x), 150.0)) < 1.0 && length(modTexCoord - vec2(0.2, 0.98)) < 0.02) {
-          onLight += vec3(0., 1.0, 0.) * 5000.0;
+          onLight += vec3(0., 1.0, 0.) * 5000.0 * lightIntact;
         }
 
         break;
@@ -1172,7 +1191,7 @@ void main()
       bool nightTime = abs(sunAngle) > 85.0 * deg2rad; // false = day time
 
 #define texAspect 2560. / 4096. // height / width of tree texture
-#define maxTreeHeight 80.       // height in meters when vegetation max = 127 (2x the original 40: 2x taller trees, same footprint)
+#define maxTreeHeight 40.       // height in meters when vegetation max = 127
 #define maxBuildingHeight 400.  // height in meters upto wich the urban texture reaches
 
 
@@ -1190,16 +1209,25 @@ void main()
         urbanTexCoordY = 1.0 - urbanTexCoordY;
 
         vec4 texCol = surfaceTexture(URBAN, vec2(urbanTexCoordX, urbanTexCoordY));
+        float structTemp = texture(baseTex, vec2(texCoord.x, clamp(texCoord.y - float(wall[VERT_DISTANCE]) * texelSize.y, 0.0, 1.0)))[TEMPERATURE];
+        float integrity = (structTemp >= 99.0 && structTemp <= 1000.0) ? clamp((structTemp - 100.0) / 900.0, 0.0, 1.0) : 1.0;
+        float damage = 1.0 - integrity;
+        if (damage > 0.15 && heightAboveGround > mix(0.6, maxBuildingHeight / cellHeight, integrity + 0.15 * random2d(vec2(floor(fragCoord.x), 3.7))))
+          texCol.a = 0.0;
         if (texCol.a > 0.5) { // if not transparent
 
           if (nightTime) {
-            shadowLight = 1.0;                 // city lights
-            texCol.rgb *= vec3(1.0, 0.8, 0.5); // yellowish windows
+            float winHash = random2d(floor(vec2(urbanTexCoordX * 14.0, urbanTexCoordY * 24.0)));
+            float intactWin = damage > 0.02 ? smoothstep(damage - 0.12, damage + 0.12, winHash) : 1.0;
+            shadowLight = mix(minShadowLight, 1.0, intactWin); // power outage / broken windows when damaged
+            texCol.rgb *= mix(vec3(0.22, 0.20, 0.20), vec3(1.0, 0.8, 0.5), intactWin);
           } else {                             // day time
             texCol.rgb *= vec3(0.8, 0.9, 1.0); // Blueish windows
 
             if (length(texCol.rgb) < 0.1)
               texCol.rgb = texture(noiseTex, fragCoord * 0.3).rgb * 0.3;
+            if (damage > 0.02)
+              texCol.rgb *= mix(1.0, 0.42, damage * 0.85);
           }
           color = texCol.rgb;
           opacity = texCol.a;
@@ -1220,16 +1248,25 @@ void main()
         urbanTexCoordY = 1.0 - urbanTexCoordY;
 
         vec4 texCol = surfaceTexture(INDUS, vec2(urbanTexCoordX, urbanTexCoordY));
+        float structTemp = texture(baseTex, vec2(texCoord.x, clamp(texCoord.y - float(wall[VERT_DISTANCE]) * texelSize.y, 0.0, 1.0)))[TEMPERATURE];
+        float integrity = (structTemp >= 99.0 && structTemp <= 1000.0) ? clamp((structTemp - 100.0) / 900.0, 0.0, 1.0) : 1.0;
+        float damage = 1.0 - integrity;
+        if (damage > 0.15 && heightAboveGround > mix(0.6, maxBuildingHeight / cellHeight, integrity + 0.15 * random2d(vec2(floor(fragCoord.x), 9.1))))
+          texCol.a = 0.0;
         if (texCol.a > 0.5) { // if not transparent
 
           if (nightTime) {
-            shadowLight = 1.0;                 // city lights
-            texCol.rgb *= vec3(1.0, 0.8, 0.5); // yellowish windows
+            float winHash = random2d(floor(vec2(urbanTexCoordX * 14.0, urbanTexCoordY * 24.0)));
+            float intactWin = damage > 0.02 ? smoothstep(damage - 0.12, damage + 0.12, winHash) : 1.0;
+            shadowLight = mix(minShadowLight, 1.0, intactWin);
+            texCol.rgb *= mix(vec3(0.22, 0.20, 0.20), vec3(1.0, 0.8, 0.5), intactWin);
           } else {                             // day time
             texCol.rgb *= vec3(0.8, 0.9, 1.0); // Blueish windows
 
             if (length(texCol.rgb) < 0.1)
               texCol.rgb = texture(noiseTex, fragCoord * 0.3).rgb * 0.3;
+            if (damage > 0.02)
+              texCol.rgb *= mix(1.0, 0.42, damage * 0.85);
           }
           color = texCol.rgb;
           opacity = texCol.a;
@@ -1239,72 +1276,46 @@ void main()
       }
 
 
-      // Trees span TWO cells above the surface: twice the height of the old
-      // one-cell pass, with the horizontal footprint untouched (the sprite is
-      // magnified vertically, not horizontally), and the wind-lean lever
-      // doubles with height. The tree artwork (FOREST band of the surface
-      // map) is rooted at the band's bottom edge, so a taller column samples
-      // the same silhouette stretched over both cells.
-      if (wall[VERT_DISTANCE] >= 1 && wall[VERT_DISTANCE] <= 2) {                  // 2x taller, vegetation-sized footprint
+      if (wall[VERT_DISTANCE] == 1) {
 
-        float heightAboveGround = localY + float(wall[VERT_DISTANCE] - 1);         // 0..2 cells above the ground
+        float treeTexHeightNorm = maxTreeHeight / cellHeight;                         // example: 40 / 120 = 0.333
 
-        float treeTexHeightNorm = maxTreeHeight / cellHeight;                       // 80 / 40 = 2.0 cells
+        float treeTexCoordY = localY / treeTexHeightNorm;                             // full height trees
 
-        float heightNorm = heightAboveGround / treeTexHeightNorm;                    // 0..1 over the two cells
+        treeTexCoordY += map_rangeC(float(wallX0Ym[VEGETATION]), 127., 50., 0., 1.0); // apply trees height depending on vegetation
 
-        // Tree height scales with vegetation, anchored to the root strip: every
-        // tree samples the sprite's opaque bottom rows at its base and the crown
-        // rises toward the silhouette top only at full vegetation (127). The old
-        // additive shift moved the whole sprite out of the opaque window, so
-        // mid-tier vegetation (51..~80) sampled the transparent sky area of the
-        // band and the column rendered nothing. 0.45..1.0 keeps even the 51
-        // tier a visible, proportionally shorter bush.
-        //
-        // The stretch itself is pinned to the sprite's silhouette boundary:
-        // the band's transparent sky rows end at sub-texture pos.y ~= 0.31
-        // (FOREST rows 1024-1183 transparent, SNOW_FOREST rows 1536-1693), so
-        // the crown at vegetation 127 samples exactly the treeline tips row and
-        // nothing above it — the old 0.72 factor sampled 0.02 into sky at full
-        // stretch and the upper crown faded to invisibility at high vegetation.
-        // The spire-tip ramp (0.31..~0.64) is sparse by art and renders at its
-        // natural alpha; no sky row of the band is ever sampled.
-        const float treeTipsPos = 0.31;                  // where the band's silhouette starts (measured)
-        float treeHeightFrac = map_rangeC(float(wallX0Ym[VEGETATION]), 50., 127., 0.45, 1.0);
+        float treeTexCoordX = fragCoord.x * texAspect / treeTexHeightNorm;            // static scaled trees
 
-        // Horizontal scale is pinned to the ORIGINAL one-cell sprite (40 m),
-        // independent of maxTreeHeight, so the footprint stays exactly the
-        // vegetation slot's and only the height doubles.
-        float treeTexFootprintNorm = 40.0 / cellHeight;                             // the original one-cell sprite's horizontal density
+        float heightAboveGround = localY / treeTexHeightNorm;
 
-        float treeTexCoordX = fragCoord.x * texAspect / treeTexFootprintNorm;       // static scaled trees, vegetation-sized footprint
+        treeTexCoordX -= base.x * heightAboveGround * 1.00; // 2.5  trees waving with the wind effect
 
-        treeTexCoordX -= base.x * heightNorm * 2.0; // wind lean: crown displaces twice the per-unit stem rate (was 1x over one cell)
-
-        treeTexCoordX *= 0.72;                              // Trees only go up to 72% of the texture width
-        // The sprite is anchored at the opaque root strip (sub-texture pos.y
-        // near 1); the crown rises toward the treeline tips, never past them
-        // into the transparent sky rows of the band.
-        float treeTexCoordY = 1. - heightNorm * treeHeightFrac * (1.0 - treeTipsPos);
+        treeTexCoordX *= 0.72;                              // Trees only go up to 72% of the texture height
+        treeTexCoordY *= 0.72;                              // Trees only go up to 72% of the texture height
+        treeTexCoordY = 1. - treeTexCoordY;                 // texture is upside down
 
         vec4 texCol = vec4(0.0);
         if (wallX0Ym[TYPE] == WALLTYPE_LAND || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
           vec4 surfaceWater = texture(waterTex, texCoordX0Ym);                     // snow on land below
           float snow = surfaceWater[SNOW];
+          float hail = surfaceWater[GROUND_HAIL];
           if (snow * 0.01 / cellHeight > heightAboveGround)
             texCol = vec4(vec3(1.), 1.);                                                                                                                          // show white snow layer above ground
+          else if ((snow + hail) * 0.01 / cellHeight > heightAboveGround)
+            texCol = vec4(vec3(0.84, 0.93, 1.0), 1.0);                                                                                                            // icy hail crust above ground
           else {                                                                                                                                                  // display vegetation
             vec4 treeColor = surfaceTexture(FOREST, vec2(treeTexCoordX, treeTexCoordY));
             vec4 vegetationCol = mix(treeColor, vec4(dryGrassCol, 1.), max(0.5 - surfaceWater[SOIL_MOISTURE] * (0.5 / fullGreenSoilMoisture), 0.) * treeColor.a); // green to brown
-            texCol = mix(vegetationCol, surfaceTexture(SNOW_FOREST, vec2(treeTexCoordX, treeTexCoordY)), min(snow / fullWhiteSnowHeight, 1.0));
+            texCol = snow > 0.0
+              ? mix(vegetationCol, surfaceTexture(SNOW_FOREST, vec2(treeTexCoordX, treeTexCoordY)), min(snow / fullWhiteSnowHeight, 1.0))
+              : vegetationCol;
           }
         } else if (wallX0Ym[TYPE] == WALLTYPE_FIRE) {
           texCol = surfaceTexture(FIRE_FOREST, vec2(treeTexCoordX, treeTexCoordY));
         }
-        if (texCol.a > 0.001) { // coverage blend: a distant, minified canopy tints the ground line instead of dropping out entirely
-          float blendedOpacity = texCol.a + opacity * (1.0 - texCol.a);
-          color = (texCol.rgb * texCol.a + color * opacity * (1.0 - texCol.a)) / max(blendedOpacity, 1e-4);
-          opacity = blendedOpacity;
+        if (texCol.a > 0.5) {
+          color = texCol.rgb;
+          opacity = texCol.a;
 
           shadowLight = minShadowLight;        // make sure trees are dark at night
 
@@ -1315,11 +1326,11 @@ void main()
           terrainOcclusion = max(terrainOcclusion, texCol.a);
         }
 
-        // draw 45° slopes (first cell above ground only)
+        // draw 45° slopes
         ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
         ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
 
-        if (wall[VERT_DISTANCE] == 1 && wallXmY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the left and below
+        if (wallXmY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the left and below
           if (localX + localY < 1.0) {
             opacity = 1.0;
             water = texture(waterTex, texCoordX0Ym);
@@ -1329,7 +1340,7 @@ void main()
             terrainOcclusion = 1.0;
           }
         }
-        if (wall[VERT_DISTANCE] == 1 && wallXpY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the right and below
+        if (wallXpY0[DISTANCE] == 0 && wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // wall to the right and below
           if (localY - localX < 0.0) {
             opacity = 1.0;
             water = texture(waterTex, texCoordX0Ym);

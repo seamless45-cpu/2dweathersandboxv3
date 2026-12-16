@@ -88,6 +88,12 @@ int rodLowerBound(float x)
 }
 uniform float originalBoltBottomU; // original artwork ground contact for rod alignment
 
+// Power lines: transmission pylons and sagging catenary conductors (RGBA32F x 2 rows).
+// Row 0: (x1, baseY1, x2, baseY2) — if baseY2 < 0.0 only the pylon at (x1, baseY1) draws.
+// Row 1: (sagNorm, pylonHeightNorm, stateFlags, arcIntensity)
+uniform sampler2D powerLineDataTex;
+uniform int powerLineCount;
+
 #include "commonDisplay.glsl"
 
 vec4 base, water;
@@ -162,6 +168,14 @@ vec3 getWallColor(float depth)
   color *= texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;                                   // add noise texture
 
   color = mix(color, vec3(1.0), clamp(min(water[SNOW], fullWhiteSnowHeight) / fullWhiteSnowHeight - max(depth * 0.3, 0.), 0.0, 1.0)); // mix in white for snow cover
+
+  // Ground hail accumulation: translucent granular icy pale blue-white crust
+  if (water[GROUND_HAIL] > 0.0) {
+    float hailNoise = texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.65).r;
+    float hailCover = clamp(min(water[GROUND_HAIL], fullWhiteSnowHeight * 0.75) / (fullWhiteSnowHeight * 0.75) - max(depth * 0.35, 0.0), 0.0, 1.0);
+    vec3 hailCol = mix(vec3(0.76, 0.88, 0.98), vec3(0.96, 0.99, 1.0), hailNoise);
+    color = mix(color, hailCol, hailCover * 0.92);
+  }
 
   return color;
 }
@@ -1112,16 +1126,27 @@ void main()
 
       if (wall[VERT_DISTANCE] == 0) {
         vec2 modTexCoord = mod(texCoord * resolution, 1.0);
+        float runwayIntegrity = (base[TEMPERATURE] >= 99.0 && base[TEMPERATURE] <= 1000.0) ? clamp((base[TEMPERATURE] - 100.0) / 900.0, 0.0, 1.0) : 1.0;
 
         color = vec3(0.1);
         color *= texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb; // add noise texture
+        if (runwayIntegrity < 0.999) {
+          float crack = step(0.55, texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.8).r);
+          color = mix(color, color * mix(0.45, 0.75, crack) + vec3(0.03, 0.025, 0.02), 1.0 - runwayIntegrity);
+        }
+        if (water[GROUND_HAIL] > 0.0) {
+          float runwayHail = clamp(water[GROUND_HAIL] / (fullWhiteSnowHeight * 0.6), 0.0, 0.85);
+          color = mix(color, vec3(0.84, 0.93, 1.0), runwayHail);
+        }
+
+        float lightIntact = runwayIntegrity < 0.85 ? step(1.0 - runwayIntegrity, random2d(vec2(floor(texCoord.x * resolution.x), 7.1))) : 1.0;
 
         if (length(modTexCoord - vec2(0.7, 0.97)) < 0.03) {                                               // side lights
-          onLight += vec3(1., 0.8, 0.3) * 300.0;
+          onLight += vec3(1., 0.8, 0.3) * 300.0 * lightIntact;
         }
 
         if (abs(mod(-iterNum - floor(texCoord.x * resolution.x), 150.0)) < 1.0 && length(modTexCoord - vec2(0.2, 0.98)) < 0.02) {
-          onLight += vec3(0., 1.0, 0.) * 5000.0;
+          onLight += vec3(0., 1.0, 0.) * 5000.0 * lightIntact;
         }
 
         break;
@@ -1304,16 +1329,25 @@ void main()
         urbanTexCoordY = 1.0 - urbanTexCoordY;
 
         vec4 texCol = surfaceTexture(URBAN, vec2(urbanTexCoordX, urbanTexCoordY));
+        float structTemp = texture(baseTex, vec2(texCoord.x, clamp(texCoord.y - float(wall[VERT_DISTANCE]) * texelSize.y, 0.0, 1.0)))[TEMPERATURE];
+        float integrity = (structTemp >= 99.0 && structTemp <= 1000.0) ? clamp((structTemp - 100.0) / 900.0, 0.0, 1.0) : 1.0;
+        float damage = 1.0 - integrity;
+        if (damage > 0.15 && heightAboveGround > mix(0.6, maxBuildingHeight / cellHeight, integrity + 0.15 * random2d(vec2(floor(fragCoord.x), 3.7))))
+          texCol.a = 0.0;
         if (texCol.a > 0.5) { // if not transparent
 
           if (nightTime) {
-            shadowLight = 1.0;                 // city lights
-            texCol.rgb *= vec3(1.0, 0.8, 0.5); // yellowish windows
+            float winHash = random2d(floor(vec2(urbanTexCoordX * 14.0, urbanTexCoordY * 24.0)));
+            float intactWin = damage > 0.02 ? smoothstep(damage - 0.12, damage + 0.12, winHash) : 1.0;
+            shadowLight = mix(minShadowLight, 1.0, intactWin); // power outage / broken windows when damaged
+            texCol.rgb *= mix(vec3(0.22, 0.20, 0.20), vec3(1.0, 0.8, 0.5), intactWin);
           } else {                             // day time
             texCol.rgb *= vec3(0.8, 0.9, 1.0); // Blueish windows
 
             if (length(texCol.rgb) < 0.1)
               texCol.rgb = texture(noiseTex, fragCoord * 0.3).rgb * 0.3;
+            if (damage > 0.02)
+              texCol.rgb *= mix(1.0, 0.42, damage * 0.85);
           }
           color = texCol.rgb;
           opacity = texCol.a;
@@ -1334,16 +1368,25 @@ void main()
         urbanTexCoordY = 1.0 - urbanTexCoordY;
 
         vec4 texCol = surfaceTexture(INDUS, vec2(urbanTexCoordX, urbanTexCoordY));
+        float structTemp = texture(baseTex, vec2(texCoord.x, clamp(texCoord.y - float(wall[VERT_DISTANCE]) * texelSize.y, 0.0, 1.0)))[TEMPERATURE];
+        float integrity = (structTemp >= 99.0 && structTemp <= 1000.0) ? clamp((structTemp - 100.0) / 900.0, 0.0, 1.0) : 1.0;
+        float damage = 1.0 - integrity;
+        if (damage > 0.15 && heightAboveGround > mix(0.6, maxBuildingHeight / cellHeight, integrity + 0.15 * random2d(vec2(floor(fragCoord.x), 9.1))))
+          texCol.a = 0.0;
         if (texCol.a > 0.5) { // if not transparent
 
           if (nightTime) {
-            shadowLight = 1.0;                 // city lights
-            texCol.rgb *= vec3(1.0, 0.8, 0.5); // yellowish windows
+            float winHash = random2d(floor(vec2(urbanTexCoordX * 14.0, urbanTexCoordY * 24.0)));
+            float intactWin = damage > 0.02 ? smoothstep(damage - 0.12, damage + 0.12, winHash) : 1.0;
+            shadowLight = mix(minShadowLight, 1.0, intactWin);
+            texCol.rgb *= mix(vec3(0.22, 0.20, 0.20), vec3(1.0, 0.8, 0.5), intactWin);
           } else {                             // day time
             texCol.rgb *= vec3(0.8, 0.9, 1.0); // Blueish windows
 
             if (length(texCol.rgb) < 0.1)
               texCol.rgb = texture(noiseTex, fragCoord * 0.3).rgb * 0.3;
+            if (damage > 0.02)
+              texCol.rgb *= mix(1.0, 0.42, damage * 0.85);
           }
           color = texCol.rgb;
           opacity = texCol.a;
@@ -1375,8 +1418,11 @@ void main()
         if (wallX0Ym[TYPE] == WALLTYPE_LAND || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
           vec4 surfaceWater = texture(waterTex, texCoordX0Ym);                     // snow on land below
           float snow = surfaceWater[SNOW];
+          float hail = surfaceWater[GROUND_HAIL];
           if (snow * 0.01 / cellHeight > heightAboveGround)
             texCol = vec4(vec3(1.), 1.);                                                                                                                          // show white snow layer above ground
+          else if ((snow + hail) * 0.01 / cellHeight > heightAboveGround)
+            texCol = vec4(vec3(0.84, 0.93, 1.0), 1.0);                                                                                                            // icy hail crust above ground
           else {                                                                                                                                                  // display vegetation
             vec4 treeColor = surfaceTexture(FOREST, vec2(treeTexCoordX, treeTexCoordY));
             vec4 vegetationCol = mix(treeColor, vec4(dryGrassCol, 1.), max(0.5 - surfaceWater[SOIL_MOISTURE] * (0.5 / fullGreenSoilMoisture), 0.) * treeColor.a); // green to brown
@@ -1654,6 +1700,95 @@ void main()
 #endif
 
   if (!skipAboveSky) {
+  if (powerLineCount > 0) {
+    float zoomInv = 1.0 / clamp(view.z, 1.0, 6.0);
+    float lineHalfY = max(0.22 * zoomInv, 0.06) * texelSize.y;
+    float lineHalfX = lineHalfY * (texelSize.x / max(texelSize.y, 1e-6));
+    float wireHalfY = max(0.18 * zoomInv, 0.05) * texelSize.y;
+    for (int pi = 0; pi < powerLineCount; pi++) {
+      vec4 p0 = texelFetch(powerLineDataTex, ivec2(pi, 0), 0);
+      vec4 p1 = texelFetch(powerLineDataTex, ivec2(pi, 1), 0);
+      float sag = p1.x;
+      float pH = max(p1.y, 8.0 * texelSize.y);
+      float state = p1.z; // 0 = intact, 1 = tripped/arcing, 2 = severed
+      float arcGlow = p1.w;
+      // Draw pylon at (p0.x, p0.y)
+      {
+        float dx = cursorWrapHorizontally ? (mod(texCoord.x - p0.x + 0.5, 1.0) - 0.5) : (texCoord.x - p0.x);
+        float dy = texCoord.y - p0.y;
+        if (dy >= -texelSize.y * 0.4 && dy <= pH + texelSize.y * 4.0 && abs(dx) <= texelSize.x * 4.5) {
+          float t = clamp(dy / pH, 0.0, 1.0);
+          float legSpan = mix(texelSize.x * 1.45, texelSize.x * 0.34, t);
+          bool onLeg = dy >= 0.0 && dy <= pH && abs(abs(dx) - legSpan) <= lineHalfX * 1.1;
+          float crossPattern = abs(abs(dx) - legSpan * abs(fract(t * 4.0) * 2.0 - 1.0));
+          bool onBrace = dy >= 0.0 && dy <= pH * 0.88 && abs(dx) <= legSpan && crossPattern <= lineHalfX * 0.85;
+          bool onLowerArm = dy <= pH && abs(dy - pH * 0.74) <= lineHalfY * 1.15 && abs(dx) <= texelSize.x * 1.85;
+          bool onUpperArm = dy <= pH && abs(dy - pH * 0.92) <= lineHalfY * 1.15 && abs(dx) <= texelSize.x * 1.35;
+          bool onPeak = dy > pH * 0.92 && dy <= pH && abs(dx) <= mix(texelSize.x * 0.42, lineHalfX * 0.6, (t - 0.92) / 0.08);
+          if (onLeg || onBrace || onLowerArm || onUpperArm || onPeak) {
+            color = vec3(0.32, 0.36, 0.42);
+            shadowLight = max(shadowLight, 0.32);
+            opacity = 1.0;
+          }
+          if (arcGlow > 0.0) {
+            float dArc = length(vec2(dx / max(texelSize.x, 1e-6), (dy - pH * 0.84) / max(texelSize.y, 1e-6)));
+            if (dArc < 3.5) {
+              float arcMask = smoothstep(3.5, 0.0, dArc);
+              rodGlow += vec3(0.45, 0.84, 1.0) * arcGlow * arcMask * exp(-dArc * 1.35) * 14.0;
+            }
+          }
+        }
+      }
+      // Draw catenary span between (p0.x, p0.y) and (p0.z, p0.w)
+      if (p0.w >= 0.0) {
+        float spanDx = cursorWrapHorizontally ? (mod(p0.z - p0.x + 0.5, 1.0) - 0.5) : (p0.z - p0.x);
+        if (abs(spanDx) > 1e-5) {
+          float midX = cursorWrapHorizontally ? mod(p0.x + 0.5 * spanDx, 1.0) : (p0.x + 0.5 * spanDx);
+          float dxFromMid = cursorWrapHorizontally ? (mod(texCoord.x - midX + 0.5, 1.0) - 0.5) : (texCoord.x - midX);
+          if (abs(dxFromMid) <= abs(0.5 * spanDx)) {
+            float uSpan = 0.5 + dxFromMid / spanDx;
+            float y1Top = p0.y + pH * 0.90;
+            float y2Top = p0.w + pH * 0.90;
+            float baseWireY = mix(y1Top, y2Top, uSpan);
+            if (state < 1.5) {
+              float uNorm = 4.0 * uSpan * (1.0 - uSpan);
+              float sway = sin(iterNum * 0.09 + p0.x * 55.0 + uSpan * 3.14159) * texelSize.y * 0.14 * uNorm;
+              float sagOffset = sag * uNorm + sway;
+              for (int c = 0; c < 2; c++) {
+                float tierY = baseWireY - float(c) * pH * 0.16 - sagOffset;
+                float dWire = abs(texCoord.y - tierY);
+                if (dWire <= wireHalfY * 1.25) {
+                  float wireMask = 1.0 - smoothstep(wireHalfY * 0.35, wireHalfY * 1.25, dWire);
+                  color = mix(color, vec3(0.14, 0.16, 0.21), wireMask * 0.90);
+                  opacity = max(opacity, wireMask * 0.90);
+                  shadowLight = max(shadowLight, 0.24);
+                }
+              }
+            } else if (uSpan < 0.22 || uSpan > 0.78) {
+              float localU = uSpan < 0.22 ? uSpan / 0.22 : (1.0 - uSpan) / 0.22;
+              float hangY = (uSpan < 0.22 ? y1Top : y2Top) - localU * pH * 0.52;
+              float dHang = abs(texCoord.y - hangY);
+              if (dHang <= wireHalfY * 1.2) {
+                color = vec3(0.16, 0.18, 0.22);
+                opacity = max(opacity, 0.86);
+                shadowLight = max(shadowLight, 0.22);
+              }
+            }
+            if (arcGlow > 0.0) {
+              float flashPos = 0.15 + 0.70 * fract(sin(floor(iterNum * 0.5) * 12.9898 + p0.x * 78.233) * 43758.5453);
+              float flashY = mix(y1Top, y2Top, flashPos) - sag * 4.0 * flashPos * (1.0 - flashPos);
+              float distFlash = length(vec2((uSpan - flashPos) * abs(spanDx) / max(texelSize.x, 1e-6),
+                                            (texCoord.y - flashY) / max(texelSize.y, 1e-6)));
+              if (distFlash < 3.5) {
+                float flashMask = smoothstep(3.5, 0.0, distFlash);
+                rodGlow += vec3(0.50, 0.86, 1.0) * arcGlow * flashMask * exp(-distFlash * 1.35) * 14.0;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
   opacity = clamp(opacity, 0.0, 1.0);
   if (opacity == 0.0 && all(equal(emittedLight, vec3(0.0))) && all(equal(rodGlow, vec3(0.0))) && all(equal(lightningBloomLight, vec3(0.0)))) {
     // Transparent clear air: skip lightTex, ambientLightTex, softHdrClamp, and all three MRT framebuffer blends.
