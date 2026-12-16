@@ -70,7 +70,7 @@ check('a stroke draws the bolt and a flash draws the network',
   'one channel down the picture for a stroke, one network across it for a flash');
 check('a flash is not masked to the cloud it was born in',
   !/strikeLight \*= smoothstep\(0\.0, 3\.0, cloudDensity\);/.test(displayShader) &&
-  /visibleLightning = displayLightningRadiance\(lightningBoltLight \/ \(1\. \+ cloudDensity \* 100\.0\)\);/.test(displayShader),
+  /visibleLightning = displayLightningRadiance\(lightningBoltLight \/ \(1\. \+ cloudDensity \* 6\.0\)\);/.test(displayShader),
   'a channel that leaves one deck and crosses to the next is cloud-to-cloud lightning; the cloud filters the light, it does not cut the channel');
 check('IC and +IC project the original artwork onto compact cloud paths',
   /float height = \(positive \? 0\.095 : 0\.075\) \* lightningHeightScale\(\);/.test(displayShader) &&
@@ -124,7 +124,7 @@ check('and app.js neither generates nor draws one',
   !/'IC'/.test(appSource) && !/ICLightning/.test(appSource),
   'no array texture, no worker, no second drawArrays');
 check('the bolt is still attenuated by the cloud it is born in',
-  /visibleLightning = displayLightningRadiance\(lightningBoltLight \/ \(1\. \+ cloudDensity \* 100\.0\)\)/.test(displayShader),
+  /visibleLightning = displayLightningRadiance\(lightningBoltLight \/ \(1\. \+ cloudDensity \* 6\.0\)\)/.test(displayShader),
   'light inside a cloud is scattered by it, not painted over the top of it');
 
 // The light of every strike is drawn in the scene pass, in one fragment, and the
@@ -251,7 +251,7 @@ const softHdrClamp = (value) => {
 
   check('the bright pass thresholds above sky/clouds and knee-compresses extreme peaks',
     /max\(peak - 1\.05, 0\.0\)/.test(brightParts) &&
-    /1\.0 \+ excess \/ 140\.0/.test(brightParts) &&
+    /1\.0 \+ excess \/ 240\.0/.test(brightParts) &&
     /texture\(hdrTex, texCoord\)\.rgb/.test(brightParts),
     'clean thresholded HDR bright pass');
   check('nothing in the bright pass singles the channel out',
