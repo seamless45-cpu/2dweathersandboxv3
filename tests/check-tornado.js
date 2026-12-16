@@ -67,9 +67,12 @@ check('formation is gated on BOTH shear and rotation — one ingredient is never
   /const shearThreshold = 0\.052 \/ vorticityGenesis;/.test(appSource) &&
   /const rotationThreshold = 0\.0019 \/ vorticityGenesis;/.test(appSource) &&
   /best\.shear < shearThreshold \|\| best\.rotation < rotationThreshold/.test(appSource));
-check('the vorticity slider scales tornado formation: 0 blocks all geneses, factory 0.005 is baseline, max halves both bars and the cooldown',
+check('the vorticity slider scales tornado formation: 0 blocks all geneses, factory 0.005 is baseline, max 0.020 boosts 4x',
   /const TORNADO_VORTICITY_REFERENCE = 0\.005;/.test(appSource) &&
-  /const vorticityGenesis = clamp\(guiControls\.vorticity \/ TORNADO_VORTICITY_REFERENCE, 0\.0, 2\.0\);/.test(appSource) &&
+  /fluidParams_folder\.add\(guiControls, 'vorticity', 0\.0, 0\.020, 0\.001\)/.test(appSource) &&
+  /\.name\('Vorticity'\)/.test(appSource) &&
+  !/\.name\('Vorticity \(Tornado Rate\)'\)/.test(appSource) &&
+  /const vorticityGenesis = clamp\(guiControls\.vorticity \/ TORNADO_VORTICITY_REFERENCE, 0\.0, 4\.0\);/.test(appSource) &&
   /if \(vorticityGenesis <= 0\.05\) \{/.test(appSource) &&
   /iterNum - lastTornadoGenesisIteration < TORNADO_GENESIS_COOLDOWN \/ vorticityGenesis/.test(appSource));
 check('formation also requires a coherent mesocyclone, not random swirl',
@@ -115,10 +118,10 @@ check('stretching: spin-up outpaces spin-down (angular-momentum intensification)
   /const rate = target > t\.strength \? 0\.016 : \(ropeOut > 0 \? 0\.014 : 0\.009\);/.test(appSource));
 check('starved funnels rope out and are dropped',
   /tornadoes = tornadoes\.filter\(t => t\.strength >= 0\.02 \|\| t\.age < 60\);/.test(appSource));
-check('every funnel rolls a lifespan at spawn and ropes out over the last stretch of it',
+check('every funnel rolls a lifespan at spawn, scales with vorticity, and ropes out over the last stretch of it',
   /const TORNADO_BASE_LIFESPAN = 2000;/.test(appSource) &&
   /const TORNADO_LIFESPAN_SPREAD = 0\.35;/.test(appSource) &&
-  /maxAge: Math\.round\(TORNADO_BASE_LIFESPAN \* lifespanRoll\),/.test(appSource) &&
+  /maxAge: Math\.round\(TORNADO_BASE_LIFESPAN \* lifespanRoll \* lifespanVortScale\),/.test(appSource) &&
   /const ropeOut = clamp\(\(lifeFrac - 0\.72\) \/ 0\.28, 0, 1\);/.test(appSource) &&
   /target \*= 1\.0 - ropeOut;/.test(appSource));
 check('spawn strength is low; the storm does the intensifying',
@@ -153,11 +156,13 @@ check('the vortex condensation is a small fraction of the background over-satura
   !/water\[TOTAL\] \* 0\.30/.test(boundaryShader) &&
   !/0\.30 \* satCapacity/.test(boundaryShader) &&
   !/0\.70 \* satCapacity/.test(boundaryShader));
-check('the funnel actually swirls: screen-plane tangential wind rooted at the base',
+check('the funnel actually swirls and expands from condensation + vorticity',
   /float swirlWeight = max\(0\.0, 1\.0 - dyCells \/ max\(columnCells \* 0\.45, 3\.0\)\);/.test(boundaryShader) &&
   /vec2 tangent = vec2\(-radial\.y, radial\.x\) \/ radLen;/.test(boundaryShader) &&
-  /base\[VX\] \+= tangent\.x \* vTan \* swirlGain \* strength \* swirlWeight;/.test(boundaryShader) &&
-  /base\[VY\] \+= tangent\.y \* vTan \* swirlGain \* strength \* swirlWeight;/.test(boundaryShader));
+  /base\[VX\] \+= tangent\.x \* vTan \* swirlGain \* effectiveStrength \* swirlWeight;/.test(boundaryShader) &&
+  /base\[VY\] \+= tangent\.y \* vTan \* swirlGain \* effectiveStrength \* swirlWeight;/.test(boundaryShader) &&
+  /float condensationScale = 1\.0 \+ 0\.35 \* max\(dryness, smoothstep\(0\.45, 2\.2, water\[CLOUD\]\)\);/.test(boundaryShader) &&
+  /float funnelSizeScale = vortSizeBoost \* condensationScale;/.test(boundaryShader));
 check('debris is injected at the tip into the existing smoke field, spread but never into fire territory',
   /float debrisHeight = max\(columnCells \* 0\.22, 3\.0\);/.test(boundaryShader) &&
   /const float debrisRate = 0\.120;/.test(boundaryShader) &&
@@ -214,7 +219,7 @@ check('excessive lifting and secondary curl formation are damped inside tornado 
   /tornadoVortDamp = min\(tornadoVortDamp, 1\.0 - 0\.88 \* radialMask \* topMask\);/.test(boundaryShader) &&
   /\* tornadoVortDamp;/.test(boundaryShader) &&
   /const float updraftGain = 0\.008;/.test(boundaryShader) &&
-  /float targetUpdraft = 0\.11 \* strength \* core \* stretch;/.test(boundaryShader));
+  /float targetUpdraft = 0\.11 \* effectiveStrength \* core \* stretch;/.test(boundaryShader));
 check('EF scale wind speed is decoupled from funnel width via tornadoFunnelSizes and windScale',
   /uniform\s+vec4\s+tornadoFunnelSizes;/.test(boundaryShader) &&
   /const tornadoFunnelSizeBuffer = new Float32Array\(MAX_TORNADOES\);/.test(appSource) &&

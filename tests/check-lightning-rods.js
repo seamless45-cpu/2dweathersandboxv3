@@ -70,8 +70,9 @@ check('a stroke draws the bolt and a flash draws the network',
   'one channel down the picture for a stroke, one network across it for a flash');
 check('a flash is not masked to the cloud it was born in',
   !/strikeLight \*= smoothstep\(0\.0, 3\.0, cloudDensity\);/.test(displayShader) &&
-  /visibleLightning = displayLightningRadiance\(lightningBoltLight \/ \(1\. \+ cloudDensity \* 6\.0\)\);/.test(displayShader),
-  'a channel that leaves one deck and crosses to the next is cloud-to-cloud lightning; the cloud filters the light, it does not cut the channel');
+  /float channelAttenuation = 1\.0 \+ \(cloudDensity \+ max\(precip, 0\.0\) \* 0\.8 \+ max\(smoke, 0\.0\)\) \* 100\.0;/.test(displayShader) &&
+  /visibleLightning = displayLightningRadiance\(lightningBoltLight \/ channelAttenuation\);/.test(displayShader),
+  'a channel that leaves one deck and crosses to the next is cloud-to-cloud lightning; cloud, dust/smoke and precipitation absorb the channel');
 check('IC and +IC project the original artwork onto compact cloud paths',
   /float height = \(positive \? 0\.095 : 0\.075\) \* lightningHeightScale\(\);/.test(displayShader) &&
   /float lengthWorld = height \* 2\.0;/.test(displayShader) &&
@@ -123,9 +124,11 @@ check('and app.js neither generates nor draws one',
   !/icLightningTex|icLightPass|icSpriteSize/.test(appSource) &&
   !/'IC'/.test(appSource) && !/ICLightning/.test(appSource),
   'no array texture, no worker, no second drawArrays');
-check('the bolt is still attenuated by the cloud it is born in',
-  /visibleLightning = displayLightningRadiance\(lightningBoltLight \/ \(1\. \+ cloudDensity \* 6\.0\)\)/.test(displayShader),
-  'light inside a cloud is scattered by it, not painted over the top of it');
+check('the bolt is attenuated by cloud, dust/smoke, and precipitation mist',
+  /float channelAttenuation = 1\.0 \+ \(cloudDensity \+ max\(precip, 0\.0\) \* 0\.8 \+ max\(smoke, 0\.0\)\) \* 100\.0;/.test(displayShader) &&
+  /visibleLightning = displayLightningRadiance\(lightningBoltLight \/ channelAttenuation\);/.test(displayShader) &&
+  /visibleGroundLightning = upstreamGroundLight \/ channelAttenuation;/.test(displayShader),
+  'light inside cloud, smoke/dust or rain mist is absorbed instead of painted unattenuated over the top');
 
 // The light of every strike is drawn in the scene pass, in one fragment, and the
 // only blending there is the ordinary premultiplied source-over of the scene.
@@ -249,11 +252,12 @@ const softHdrClamp = (value) => {
   const brightParts = fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'isolateBrightPartsShader.frag'), 'utf8');
   const post = fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'postProcessingShader.frag'), 'utf8');
 
-  check('the bright pass thresholds above sky/clouds and knee-compresses extreme peaks',
+  check('the bright pass thresholds above sky/clouds without knee-compressing lightning channels',
     /max\(peak - 1\.05, 0\.0\)/.test(brightParts) &&
-    /1\.0 \+ excess \/ 240\.0/.test(brightParts) &&
+    /\(excess \/ peak\) \* 0\.025/.test(brightParts) &&
+    !/1\.0 \+ excess \/ 240\.0/.test(brightParts) &&
     /texture\(hdrTex, texCoord\)\.rgb/.test(brightParts),
-    'clean thresholded HDR bright pass');
+    'clean linear thresholded HDR bright pass');
   check('nothing in the bright pass singles the channel out',
     !/brightKnee/.test(brightParts) && !/brightCeiling/.test(brightParts) &&
     !/brightGain/.test(brightParts) && !/ambientGain/.test(brightParts),

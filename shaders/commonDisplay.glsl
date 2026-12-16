@@ -25,15 +25,16 @@ void drawCursor(vec4 cursor, vec3 view)            // OFF: cursor.w < 1       No
       float edgeTolY = edgeTolX * (resolution.x / max(resolution.y, 1.0));
       float pylonH = cursor[2] * texelSize.y;
       float worldAspect = resolution.x / max(resolution.y, 1.0);
-      float baseHalf = max(pylonH * 0.24 / max(worldAspect, 1.0), edgeTolX * 3.0);
+      float baseHalf = max(pylonH * 0.28 / max(worldAspect, 1.0), edgeTolX * 3.0);
       float dy = texCoord.y - cursor.y;
       float t = clamp(dy / max(pylonH, texelSize.y), 0.0, 1.0);
       float halfLeg = mix(baseHalf * 0.82, baseHalf * 0.20, t);
       bool onLegs = dy >= 0.0 && dy <= pylonH && abs(horizontalDist - halfLeg) <= edgeTolX * 0.95;
-      bool onBase = abs(dy) < edgeTolY * 0.95 && horizontalDist <= baseHalf * 0.95;
-      bool onLowerArm = abs(dy - pylonH * 0.72) <= edgeTolY * 0.95 && horizontalDist <= baseHalf * 1.05;
-      bool onUpperArm = abs(dy - pylonH * 0.90) <= edgeTolY * 0.95 && horizontalDist <= baseHalf * 0.82;
-      if (onLegs || onBase || onLowerArm || onUpperArm)
+      bool onBase = abs(dy) < edgeTolY * 0.95 && horizontalDist <= baseHalf * 1.05;
+      bool onLowerArm = abs(dy - pylonH * 0.68) <= edgeTolY * 0.95 && horizontalDist <= baseHalf * 1.15;
+      bool onUpperArm = abs(dy - pylonH * 0.86) <= edgeTolY * 0.95 && horizontalDist <= baseHalf * 0.88;
+      bool onPeak = dy > pylonH * 0.86 && dy <= pylonH && horizontalDist <= edgeTolX * 0.95;
+      if (onLegs || onBase || onLowerArm || onUpperArm || onPeak)
         fragmentColor = vec4(0.75, 0.92, 1.0, 1.0);
     } else if (cursor.w >= 7.) {                          // tornado placement preview: tapered funnel outline (cursor[2] = cloud-base radius in cells)
       float dx = cursor.x - (cursorWrapHorizontally ? fract(texCoord.x) : texCoord.x);

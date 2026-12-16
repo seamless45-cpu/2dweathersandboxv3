@@ -4,10 +4,10 @@ const bright=fs.readFileSync('shaders/fragment/isolateBrightPartsShader.frag','u
 const post=fs.readFileSync('shaders/fragment/postProcessingShader.frag','utf8');
 assert.match(bright,/texture\(hdrTex, texCoord\)\.rgb/);
 assert.match(bright,/max\(peak - 1\.05, 0\.0\)/);
-assert.match(bright,/1\.0 \+ excess \/ 240\.0/);
-assert.match(bright,/\* 0\.025/);
+assert.match(bright,/\(excess \/ peak\) \* 0\.025/);
+assert.doesNotMatch(bright,/1\.0 \+ excess \/ 240\.0/);
 assert.doesNotMatch(bright,/lightningBloomGain|brightSample/);
 const map=post.slice(post.indexOf('vec3 sourceMappedColor(vec2 uv)'),post.indexOf('\nvoid main()'));
 assert.match(map,/bloom = safeSample\(texture\(bloomTex, uv\)\.rgb\) \* 0\.990/);
 assert.match(map,/mapRadiance\(scene \+ bloom\)/);
-console.log('Thresholded 2.5% HDR bloom and 0.990 composite checks passed');
+console.log('Linear thresholded 2.5% HDR bloom and 0.990 composite checks passed');

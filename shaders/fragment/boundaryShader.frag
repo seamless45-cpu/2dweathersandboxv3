@@ -48,6 +48,11 @@ uniform int tornadoCount;
 uniform bool tornadoWrapHorizontally;
 uniform vec4 tornadoFunnelSizes;
 
+// Power lines (User Interaction tool): downed/faulted live conductors emit heat,
+// arcing smoke, and can spark brush fires on dry vegetated ground.
+uniform sampler2D powerLineDataTex;
+uniform int powerLineCount;
+
 uniform float dryLapse;
 uniform float evapHeat;
 uniform vec2 resolution;
@@ -362,7 +367,11 @@ void main()
         float wGrowth = fParam > 0.0
           ? mix(0.18 * fParam, clamp(fParam, 0.08, 1.0), smoothstep(0.02, 0.14, clamp(tStrength, 0.0, 1.0)))
           : smoothstep(0.15, 0.85, clamp(tStrength, 0.0, 1.0));
-        float tInfluence = (fParam > 0.0 ? mix(6.5, 15.0, wGrowth) : mix(5.2, 11.3, wGrowth)) + 4.0;
+        float dampVortFactor = clamp(vorticity / 0.005, 0.0, 4.0);
+        float dampVortSize = dampVortFactor <= 1.0
+          ? mix(0.82, 1.0, dampVortFactor)
+          : mix(1.0, 1.45, clamp((dampVortFactor - 1.0) / 3.0, 0.0, 1.0));
+        float tInfluence = ((fParam > 0.0 ? mix(6.5, 15.0, wGrowth) : mix(5.2, 11.3, wGrowth)) * dampVortSize * 1.35) + 4.0;
         float tDx = texCoord.x - tInfo.x;
         float tDxCells = (tornadoWrapHorizontally ? mod(tDx + 0.5, 1.0) - 0.5 : tDx) * resolution.x;
         float tR = abs(tDxCells);
@@ -377,8 +386,8 @@ void main()
 
     float velocityFactor = length(base.xy) * 0.1; // 0.2
 
-    // apply vorticity force
-    base.xy += vec2(vortForceX0Y0.x + vortForceX0Ym.x, vortForceX0Y0.y + vortForceXmY0.y) * (vorticity + velocityFactor) * tornadoVortDamp;
+    // apply vorticity force (bounded for numerical stability at higher slider settings)
+    base.xy += vec2(vortForceX0Y0.x + vortForceX0Ym.x, vortForceX0Y0.y + vortForceXmY0.y) * min(vorticity + velocityFactor, 0.08) * tornadoVortDamp;
     //}
 
     // The air cell above a tree an intense burst just consumed: debris cloud,
@@ -438,6 +447,40 @@ void main()
     }
 #endif
 
+    // Downed or surging power lines: fault arcs heat the surrounding air,
+    // generate convective wisps of electrical smoke, and spark upward lift.
+    if (powerLineCount > 0 && wall[VERT_DISTANCE] >= 1 && wall[VERT_DISTANCE] <= 5) {
+      for (int i = 0; i < powerLineCount; i++) {
+        vec4 pl1 = texelFetch(powerLineDataTex, ivec2(i, 1), 0);
+        if (pl1.z < 0.5 && pl1.w <= 0.02)
+          continue;
+        vec4 pl0 = texelFetch(powerLineDataTex, ivec2(i, 0), 0);
+        float faultIntensity = max(pl1.w, pl1.z >= 1.5 ? 0.55 : (pl1.z >= 0.5 ? 0.25 : 0.0));
+        if (faultIntensity <= 0.02)
+          continue;
+        float dxCells = (mod(texCoord.x - pl0.x + 0.5, 1.0) - 0.5) * resolution.x;
+        float spanReach = pl1.z >= 1.5 ? 4.2 : 2.6;
+        if (abs(dxCells) > spanReach)
+          continue;
+        float arcHeightCells = pl1.z >= 1.5 ? 1.8 : max(pl1.y * 0.65 * resolution.y, 2.0);
+        float leanDir = fract(pl0.x * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
+        float tipDx = dxCells - (pl1.z >= 1.5 ? leanDir * 1.4 : 0.0);
+        float dyCells = (texCoord.y - pl0.y) * resolution.y - arcHeightCells;
+        float distCells = length(vec2(tipDx, dyCells));
+        float tipWeight = 1.0 - smoothstep(0.6, 2.8, distCells);
+        float groundCableWeight = (pl1.z >= 1.5 && wall[VERT_DISTANCE] <= 2)
+          ? (1.0 - smoothstep(1.2, spanReach, abs(dxCells))) * 0.65
+          : 0.0;
+        float arcWeight = max(tipWeight, groundCableWeight) * faultIntensity;
+        if (arcWeight > 0.01 &&
+            random2d(vec2(fragCoord.x * 11.3 + float(i) * 3.7, iterNum * 1.43)) < 0.35 * arcWeight) {
+          base[TEMPERATURE] += 0.42 * arcWeight;
+          base[VY] += 0.008 * arcWeight;
+          water[SMOKE] = min(water[SMOKE] + 0.16 * arcWeight, 2.2);
+        }
+      }
+    }
+
     // Tornadoes: each active vortex is a vertical column rooted at the terrain
     // under its axis and capped at the cloud base. The imposed circulation is a
     // Rankine vortex — solid-body rotation inside the core and a 1/r skirt
@@ -491,29 +534,42 @@ void main()
           growth = smoothstep(0.15, 0.85, clamp(strength, 0.0, 1.0));
         }
         float heightT = clamp(dyCells / columnCells, 0.0, 1.0);
-        float baseCoreRadius = funnelSizeParam > 0.0
+        float vortFactor = clamp(vorticity / 0.005, 0.0, 4.0);
+        float vortSizeBoost = vortFactor <= 1.0
+          ? mix(0.82, 1.0, vortFactor)
+          : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
+        float vortStrengthMult = vortFactor <= 1.0
+          ? mix(0.85, 1.0, vortFactor)
+          : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
+        float realTemp = potentialToRealT(base[TEMPERATURE]);
+        float satCapacity = maxWater(realTemp);
+        float dryness = clamp((water[TOTAL] - 0.90 * satCapacity) / max(0.60 * satCapacity, 1e-3), 0.0, 1.0);
+        float condensationScale = 1.0 + 0.35 * max(dryness, smoothstep(0.45, 2.2, water[CLOUD]));
+        float funnelSizeScale = vortSizeBoost * condensationScale;
+        float baseCoreRadius = (funnelSizeParam > 0.0
           ? mix(2.2, 7.2, growth)
-          : mix(1.4, 5.0, growth);
+          : mix(1.4, 5.0, growth)) * funnelSizeScale;
         float taper = funnelSizeParam > 0.0
           ? mix(0.78, 1.35, smoothstep(0.0, 0.85, heightT))
           : mix(0.86, 1.30, smoothstep(0.0, 0.85, heightT));
         float coreRadius = baseCoreRadius * taper;
-        float influenceCells = funnelSizeParam > 0.0
+        float influenceCells = (funnelSizeParam > 0.0
           ? mix(6.5, 15.0, growth)
-          : mix(5.2, 11.3, growth);
+          : mix(5.2, 11.3, growth)) * funnelSizeScale;
         if (rCells > influenceCells)
           continue;
+        float effectiveStrength = strength * vortStrengthMult;
         // Rankine vortex tangential profile: v = Vmax * r/Rc inside the core,
         // Vmax * Rc/r in the skirt
-        float vTan = strength * (rCells < coreRadius
-                                 ? rCells / coreRadius
-                                 : coreRadius / max(rCells, coreRadius));
+        float vTan = effectiveStrength * (rCells < coreRadius
+                                          ? rCells / coreRadius
+                                          : coreRadius / max(rCells, coreRadius));
         // Inflow layer: confined to the lowest ~35% of the column like a real
         // supercell boundary-layer inflow; smoothstep from 1 at the surface
         float inflowH = clamp(1.0 - dyCells / max(columnCells * 0.35, 3.0), 0.0, 1.0);
         inflowH = inflowH * inflowH * (3.0 - 2.0 * inflowH);
         float swirlSign = dxCells >= 0.0 ? 1.0 : -1.0;
-        float violentBoost = 1.0 + 1.8 * smoothstep(0.48, 1.0, strength);
+        float violentBoost = 1.0 + 1.8 * smoothstep(0.48, 1.0, effectiveStrength);
         // (a) radial inflow: convergence into the axis
         base[VX] -= swirlSign * vTan * inflowGain * inflowH;
         // (c) cyclostrophic suction: v²/r toward the axis; entrains air even
@@ -529,12 +585,12 @@ void main()
         float stretch = mix(0.42, 1.05, heightT * heightT);
         stretch *= 1.0 - smoothstep(0.62, 1.0, heightT) * 0.62; // overshooting cap: the top of the funnel lifts slowest, not fastest
         // Relax toward a finite updraft instead of accelerating without limit.
-        float targetUpdraft = 0.11 * strength * core * stretch;
-        base[VY] += min(strength * updraftGain * core * stretch,
+        float targetUpdraft = 0.11 * effectiveStrength * core * stretch;
+        base[VY] += min(effectiveStrength * updraftGain * core * stretch,
                         max(targetUpdraft - base[VY], 0.0));
         if (violentBoost > 1.01) {
           float violentUpdraftTarget = targetUpdraft * violentBoost;
-          base[VY] += min(strength * updraftGain * (violentBoost - 1.0) * core * stretch,
+          base[VY] += min(effectiveStrength * updraftGain * (violentBoost - 1.0) * core * stretch,
                           max(violentUpdraftTarget - base[VY], 0.0));
         }
         // (e) localized swirl: a screen-plane vortex rooted at the base of the
@@ -548,8 +604,8 @@ void main()
         swirlWeight *= swirlWeight;
         if (swirlWeight > 0.0 && rCells > 0.25) {
           vec2 tangent = vec2(-radial.y, radial.x) / radLen;
-          base[VX] += tangent.x * vTan * swirlGain * strength * swirlWeight;
-          base[VY] += tangent.y * vTan * swirlGain * strength * swirlWeight;
+          base[VX] += tangent.x * vTan * swirlGain * effectiveStrength * swirlWeight;
+          base[VY] += tangent.y * vTan * swirlGain * effectiveStrength * swirlWeight;
         }
         // (f) vortex condensation: the pressure deficit in the core condenses
         // the local humidity — THIS is why the funnel is visible. The vapor the
@@ -563,11 +619,12 @@ void main()
         // 0.010 with a 30%-capacity ramp). Capped by the uncondensed water
         // actually present, exactly as before.
         float uncondensed = max(water[TOTAL] - water[CLOUD], 0.0);
-        float realTemp = potentialToRealT(base[TEMPERATURE]);
-        float satCapacity = maxWater(realTemp);
-        float dryness = clamp((water[TOTAL] - 0.90 * satCapacity) / max(0.60 * satCapacity, 1e-3), 0.0, 1.0);
         float condense = min(strength * core * dryness * condenseRate, uncondensed);
         water[CLOUD] += condense;
+        if (vortStrengthMult > 1.0) {
+          float extraVortCondense = condense * (vortStrengthMult - 1.0) * 0.65;
+          water[CLOUD] += min(extraVortCondense, max(uncondensed - condense, 0.0));
+        }
         // (d) debris: dust lofted off the surface within the circulation,
         // carried by the existing smoke field (advection, rain-out, lighting).
         // Spread over the lowest ~22% of the column so the dust whirls visibly.
@@ -865,6 +922,45 @@ void main()
           wall[TYPE] = WALLTYPE_FIRE;   // 1-in-10 direct strikes also ignite the crown
         else
           wall[VEGETATION] = 0;         // the crown is consumed outright — no crown, no fire
+      }
+
+      // Downed or fault-arcing power lines can ignite dry brush/trees underneath.
+      if (powerLineCount > 0 && wall[VERT_DISTANCE] == 0 &&
+          wall[TYPE] == WALLTYPE_LAND && wall[VEGETATION] >= 25) {
+        float arcIgniteProb = 0.0;
+        for (int i = 0; i < powerLineCount; i++) {
+          vec4 pl1 = texelFetch(powerLineDataTex, ivec2(i, 1), 0);
+          if (pl1.z < 0.5 && pl1.w <= 0.12)
+            continue;
+          vec4 pl0 = texelFetch(powerLineDataTex, ivec2(i, 0), 0);
+          float dxCells = abs((mod(texCoord.x - pl0.x + 0.5, 1.0) - 0.5) * resolution.x);
+          float dyCells = abs((texCoord.y - pl0.y) * resolution.y);
+          float igniteRadius = pl1.z >= 1.5 ? 4.2 : 2.2;
+          if (dxCells <= igniteRadius && dyCells <= 2.5) {
+            float proximity = 1.0 - smoothstep(0.4, igniteRadius, dxCells);
+            float faultPower = max(pl1.w, pl1.z >= 1.5 ? 0.65 : 0.25);
+            arcIgniteProb = max(arcIgniteProb, proximity * faultPower);
+          }
+          if (pl1.z >= 1.5 && pl0.w >= 0.0) {
+            float spanDx = mod(pl0.z - pl0.x + 0.5, 1.0) - 0.5;
+            float tip1X = mod(pl0.x + 0.32 * spanDx, 1.0);
+            float tip2X = mod(pl0.x + 0.68 * spanDx, 1.0);
+            float dTip1 = abs((mod(texCoord.x - tip1X + 0.5, 1.0) - 0.5) * resolution.x);
+            float dTip2 = abs((mod(texCoord.x - tip2X + 0.5, 1.0) - 0.5) * resolution.x);
+            float dMinTip = min(dTip1, dTip2);
+            if (dMinTip <= 3.0 && dyCells <= 3.0) {
+              float tipProx = 1.0 - smoothstep(0.3, 3.0, dMinTip);
+              arcIgniteProb = max(arcIgniteProb, tipProx * max(pl1.w, 0.55));
+            }
+          }
+        }
+        if (arcIgniteProb > 0.05) {
+          float potentialFire = calcFireIntensity(wall[VEGETATION], water[SOIL_MOISTURE], waterX0Yp[PRECIPITATION]);
+          if (potentialFire >= minimalFireIntensity &&
+              random2d(vec2(fragCoord.x * 17.3 + 2.1, iterNum * 2.37)) < arcIgniteProb * 0.045) {
+            wall[TYPE] = WALLTYPE_FIRE;
+          }
+        }
       }
 
       // Direct tornado core damage to trees and built structures on the surface.

@@ -39,6 +39,12 @@ uniform sampler2D rodDataTex; // sorted x, ground y, super-rod flag
 uniform int rodCount;
 uniform float rodHeight;        // mast height, in cells
 
+// Power lines (placed with the Power Line tool in app.js). Pylons and live
+// overhead spans attract unprotected CG strikes using rolling-sphere physics,
+// while taller lightning rods take capture priority.
+uniform sampler2D powerLineDataTex;
+uniform int powerLineCount;
+
 vec4 rodDataAt(int index)
 {
   return texelFetch(rodDataTex, ivec2(index, 0), 0);
@@ -189,6 +195,76 @@ float stormScoreAt(float cx, float yMid)
 float superboltWorldWidthMeters()
 {
   return simHeightMeters * resolution.x / max(resolution.y, 1.0);
+}
+
+// Pull unprotected CG strikes onto nearby power-line pylons or live overhead
+// spans using the same rolling-sphere reach scaled to pylon height. Taller
+// lightning rods always take priority before this fallback runs.
+vec4 attractToPowerLineWithinRange(vec4 strike, float originX, float minRangeMeters, float maxRangeMeters)
+{
+  if (strike[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY || powerLineCount <= 0)
+    return strike;
+
+  float worldWidth = max(superboltWorldWidthMeters(), 1.0);
+  float strikingDistance = clamp(500.0 + 180.0 * strike[INTENSITY], 600.0, 1600.0);
+  int bestLine = -1;
+  float bestTargetX = strike.x;
+  float bestNormDist = 1.0;
+
+  for (int i = 0; i < powerLineCount; i++) {
+    vec4 p0 = texelFetch(powerLineDataTex, ivec2(i, 0), 0);
+    vec4 p1 = texelFetch(powerLineDataTex, ivec2(i, 1), 0);
+    if (p1.z >= 1.5) continue; // severed/collapsed tower no longer collects overhead strikes
+    float pylonMeters = clamp(p1.y * simHeightMeters, 30.0, strikingDistance);
+    float towerRadius = min(0.5, sqrt(max(2.0 * strikingDistance * pylonMeters - pylonMeters * pylonMeters, 0.0)) / worldWidth);
+    if (towerRadius > 1e-5) {
+      float lineRangeM = lightningHorizontalDist(originX, p0.x) * worldWidth;
+      if (lineRangeM >= minRangeMeters && lineRangeM <= maxRangeMeters) {
+        float normDist = lightningHorizontalDist(strike.x, p0.x) / towerRadius;
+        if (normDist < bestNormDist) {
+          bestNormDist = normDist;
+          bestLine = i;
+          bestTargetX = p0.x;
+        }
+      }
+    }
+    if (p0.w >= 0.0) {
+      float spanDx = p0.z - p0.x;
+      if (abs(spanDx) > 1e-5 && abs(spanDx) < 0.75) {
+        float u = clamp((strike.x - p0.x) / spanDx, 0.0, 1.0);
+        float wireX = mix(p0.x, p0.z, u);
+        float wireRangeM = lightningHorizontalDist(originX, wireX) * worldWidth;
+        if (wireRangeM >= minRangeMeters && wireRangeM <= maxRangeMeters) {
+          float wireMeters = clamp((p1.y * 0.85 - p1.x * 4.0 * u * (1.0 - u)) * simHeightMeters, 20.0, strikingDistance);
+          float wireRadius = min(0.5, sqrt(max(2.0 * strikingDistance * wireMeters - wireMeters * wireMeters, 0.0)) * 0.75 / worldWidth);
+          if (wireRadius > 1e-5) {
+            float normDist = lightningHorizontalDist(strike.x, wireX) / wireRadius;
+            if (normDist < bestNormDist) {
+              bestNormDist = normDist;
+              bestLine = i;
+              bestTargetX = wireX;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (bestLine < 0)
+    return strike;
+  if (bestNormDist > 0.30 &&
+      random2d(vec2(strike.y * 173.1 + fract(strike.x) * 41.7, strike[START_ITERNUM] * 9.13)) >
+      pow(clamp((1.0 - bestNormDist) / 0.70, 0.0, 1.0), 1.35))
+    return strike;
+
+  strike.x = bestTargetX;
+  strike[INTENSITY] = max(strike[INTENSITY], LIGHTNING_IC_MAX_INTENSITY + 0.6);
+  return strike;
+}
+
+vec4 attractToPowerLine(vec4 strike)
+{
+  return attractToPowerLineWithinRange(strike, strike.x, 0.0, superboltWorldWidthMeters());
 }
 
 // A strike may use either side only when the full minimum distance fits in
@@ -400,7 +476,10 @@ void main()
       } else if (variant > 4.5 && variant < 5.5) {  // positive cloud-to-ground
         artData[INTENSITY] = 4.8;
         artMeta.y = 1.0;
+        vec4 artPreRod = artData;
         artData = attractToRod(artData);
+        if (powerLineCount > 0 && abs(artData.x - artPreRod.x) < 1e-6 && artData[INTENSITY] == artPreRod[INTENSITY])
+          artData = attractToPowerLine(artData);
       } else if (variant > 7.5 && variant < 8.5) {  // lightning generator: cloud source -> rod tip
         // The rod "seeks" a nearby charged cloud cell on the CPU (app.js) and
         // queues this discharge. The target of the strike is the rod tip; the
@@ -413,13 +492,22 @@ void main()
       } else if (variant > 5.5 && variant < 6.5) {  // superbolt
         artData[INTENSITY] = 5.0;
         artMeta = vec4(originX, 1.0, -1.0, 1.0); // integer meta.w = 1 superbolt, 2 hyperbolt
+        vec4 artPreRod = artData;
         artData = attractToRod(artData);
+        if (powerLineCount > 0 && abs(artData.x - artPreRod.x) < 1e-6 && artData[INTENSITY] == artPreRod[INTENSITY])
+          artData = attractToPowerLine(artData);
       } else if (variant > 11.5 && variant < 12.5) { // hyperbolt (720,000 K positive CG)
         artData[INTENSITY] = 5.0;
         artMeta = vec4(originX, 1.0, -1.0, 2.0); // integer meta.w = 2 hyperbolt flag
+        vec4 artPreRod = artData;
         artData = attractToRod(artData);
+        if (powerLineCount > 0 && abs(artData.x - artPreRod.x) < 1e-6 && artData[INTENSITY] == artPreRod[INTENSITY])
+          artData = attractToPowerLine(artData);
       } else {                                      // ordinary cloud-to-ground (default)
+        vec4 artPreRod = artData;
         artData = attractToRod(artData);
+        if (powerLineCount > 0 && abs(artData.x - artPreRod.x) < 1e-6 && artData[INTENSITY] == artPreRod[INTENSITY])
+          artData = attractToPowerLine(artData);
       }
       result = (row == 0) ? artData : artMeta;
     } else {
@@ -451,7 +539,11 @@ void main()
         // Encode external positive CG in (4.5, 5.4] for its single-stroke preference.
         extStrike[INTENSITY] = clamp(4.6 + (incoming[INTENSITY] - 0.75) * 0.25, 4.6, 5.4);
         // Filter rods before picking the nearest so an invalid rod cannot hide a valid one.
+        float extPreRodX = extStrike.x;
+        float extPreRodI = extStrike[INTENSITY];
         extStrike = attractToRodWithinRange(extStrike, originX, minRangeMeters, maxRangeMeters);
+        if (powerLineCount > 0 && abs(extStrike.x - extPreRodX) < 1e-6 && extStrike[INTENSITY] == extPreRodI)
+          extStrike = attractToPowerLineWithinRange(extStrike, originX, minRangeMeters, maxRangeMeters);
         result = (row == 0) ? extStrike : vec4(originX, 1.0, 0.0, isHyperboltExt ? 2.0 : (isSuperboltExt ? 1.0 : 0.0));
       } else {
         // Decide whether CC is attempted before the expensive cloud-deck
@@ -476,6 +568,8 @@ void main()
           }
         } else {
           vec4 normalStrike = attractToRod(incoming);
+          if (powerLineCount > 0 && abs(normalStrike.x - incoming.x) < 1e-6 && normalStrike[INTENSITY] == incoming[INTENSITY])
+            normalStrike = attractToPowerLine(normalStrike);
           bool isNormalIC = normalStrike[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY;
           float posIcChance = mix(0.20, 0.36, clamp((incoming.y - 0.16) / 0.28, 0.0, 1.0));
           bool isPositiveIC = isNormalIC && incoming.y >= 0.16 &&

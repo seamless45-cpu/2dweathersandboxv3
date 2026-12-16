@@ -883,6 +883,10 @@ vec4 computeAirColor(vec2 bndFragCoord)
 // neighbourhood and no further.
 #define lightningOnLightBrightness 0.0008
 
+  // Absorption medium for lightning channels: clouds, precipitation mist, and dust/smoke
+  // scatter and dim the channel inside dense weather rather than letting it cut straight through.
+  float channelAttenuation = 1.0 + (cloudDensity + max(precip, 0.0) * 0.8 + max(smoke, 0.0)) * 100.0;
+
   // Every strike in the slot array is drawn until its own animation is over.
   // Slots are independent, so a new strike never truncates a running one.
   vec3 lightningBoltLight = vec3(0.0); // special discharge channels
@@ -965,7 +969,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
     // Ordinary CG already carries the upstream RGB. Other variants retain
     // their geometry while adopting that same colour.
     float strikePeak = max(strikeChannel.r, max(strikeChannel.g, strikeChannel.b));
-    float postCloudPeak = strikePeak / (1.0 + cloudDensity * 6.0);
+    float postCloudPeak = strikePeak / channelAttenuation;
     float effectiveCoverage = clamp(sampledStrikeCoverage * mix(1.0, 3.6, smoothstep(8.0, 1200.0, postCloudPeak)), 0.0, 1.0);
     if (strikePeak > 0.0)
       lightningPixelCoverage = min(1.0, lightningPixelCoverage + effectiveCoverage);
@@ -978,11 +982,15 @@ vec4 computeAirColor(vec2 bndFragCoord)
 
     // Transparent, unobstructed air has no surface for this illumination to
     // light. Keep the channel and bloom above, and retain lighting anywhere a
-    // later terrain, vegetation or rod overlay can make the pixel opaque.
-#ifdef DISABLE_RODS_DISPLAY
+    // later terrain, vegetation, powerline or rod overlay can make the pixel opaque.
+#if defined(DISABLE_RODS_DISPLAY) && defined(DISABLE_POWER_LINES_DISPLAY)
     if (opacity != 0.0 || wall[VERT_DISTANCE] < 10) {
-#else
+#elif defined(DISABLE_RODS_DISPLAY)
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || powerLineCount > 0) {
+#elif defined(DISABLE_POWER_LINES_DISPLAY)
     if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || rodCount > 0) {
+#else
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || rodCount > 0 || powerLineCount > 0) {
 #endif
       // The light a strike throws on the clouds around it. Squared distance
       // is dot(v, v): avoid a square root followed by a square for each lobe
@@ -1027,12 +1035,12 @@ vec4 computeAirColor(vec2 bndFragCoord)
     }
   }
 
-  vec3 visibleLightning = displayLightningRadiance(lightningBoltLight / (1. + cloudDensity * 6.0));
-  vec3 visibleGroundLightning = upstreamGroundLight / (1. + cloudDensity * 6.0);
+  vec3 visibleLightning = displayLightningRadiance(lightningBoltLight / channelAttenuation);
+  vec3 visibleGroundLightning = upstreamGroundLight / channelAttenuation;
   lightningEmission = visibleLightning + visibleGroundLightning;
   emittedLight += visibleLightning + visibleGroundLightning;
   if (lightningBloomEnabled) {
-    vec3 glowColor = displayLightningRadiance(lightningBloomLight / (1. + cloudDensity * 6.0));
+    vec3 glowColor = displayLightningRadiance(lightningBloomLight / channelAttenuation);
     float glowPeak = max(glowColor.r, max(glowColor.g, glowColor.b));
     float visiblePeak = max(max(visibleLightning.r, max(visibleLightning.g, visibleLightning.b)),
                             max(visibleGroundLightning.r, max(visibleGroundLightning.g, visibleGroundLightning.b)));
@@ -1147,10 +1155,18 @@ void main()
 #else
   // above simulation area
   else if (texCoord.y > 1.0) {
-#ifdef DISABLE_RODS_DISPLAY
-    opacity = 0.0; fragmentColor = vec4(0.0); skipAboveSky = true;
-#else
+    bool hasAboveSkyObject = false;
+#ifndef DISABLE_RODS_DISPLAY
     if (rodCount == 0) {
+      hasAboveSkyObject = false;
+    } else {
+      hasAboveSkyObject = true;
+    }
+#endif
+#ifndef DISABLE_POWER_LINES_DISPLAY
+    if (powerLineCount > 0) hasAboveSkyObject = true;
+#endif
+    if (!hasAboveSkyObject) {
       // Pure additive transient over the sky background: alpha 0 so a premultiplied
       // blend leaves the destination untouched and adds the emitted light on top.
       opacity = 0.0;
@@ -1165,7 +1181,6 @@ void main()
       lightIntensityLoaded = true;
       shadowLight = minShadowLight;
     }
-#endif
   }
 #endif
 #ifdef DISABLE_SUBSURFACE_DISPLAY
@@ -1817,72 +1832,90 @@ void main()
 #ifndef DISABLE_POWER_LINES_DISPLAY
   if (powerLineCount > 0) {
     float worldScaleX = 1.0 / max(aspectRatios[0], 1e-4);
+    float nightFactor = clamp(smoothstep(75.0 * deg2rad, 95.0 * deg2rad, abs(sunAngle)), 0.0, 1.0);
     for (int pi = 0; pi < powerLineCount; pi++) {
       vec4 p0 = texelFetch(powerLineDataTex, ivec2(pi, 0), 0);
       vec4 p1 = texelFetch(powerLineDataTex, ivec2(pi, 1), 0);
       float sag = p1.x;
-      float pH = max(p1.y, 12.0 * texelSize.y);
+      float pH = max(p1.y, 4.0 * texelSize.y);
       float state = p1.z; // 0 = intact, 1 = tripped/arcing, 2 = torn apart / severed
       float arcGlow = p1.w;
-      float baseHalf = max(pH * 0.24 * worldScaleX, plScreenPx.x * 3.0);
-      float strutX = max(pH * 0.024 * worldScaleX, plScreenPx.x * 0.78);
-      float strutY = max(pH * 0.024, plScreenPx.y * 0.78);
-      float wireHalfY = max(pH * 0.020, plScreenPx.y * 0.85);
-      // Draw steel lattice pylon at (p0.x, p0.y)
+      float baseHalf = max(pH * 0.28 * worldScaleX, plScreenPx.x * 2.5);
+      float strutX = max(pH * 0.032 * worldScaleX, plScreenPx.x * 0.68);
+      float strutY = max(pH * 0.032, plScreenPx.y * 0.68);
+      float wireHalfY = max(pH * 0.022, plScreenPx.y * 0.72);
+      float leanDir1 = fract(p0.x * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
+      float buckleTopX1 = (state >= 1.5) ? leanDir1 * baseHalf * 0.95 : 0.0;
+      float armDrop1 = (state >= 1.5) ? pH * 0.10 : 0.0;
+      // Draw steel lattice pylon + concrete foundation plinth at (p0.x, p0.y)
       {
         float dx = cursorWrapHorizontally ? (mod(texCoord.x - p0.x + 0.5, 1.0) - 0.5) : (texCoord.x - p0.x);
         float dy = texCoord.y - p0.y;
         if (dy >= -plScreenPx.y * 1.5 && dy <= pH * 1.45 && abs(dx) <= baseHalf * 2.2) {
           float t = clamp(dy / pH, 0.0, 1.0);
-          float leanDir = fract(p0.x * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
           float bendT = max(t - 0.38, 0.0) / 0.62;
-          float buckleX = (state >= 1.5) ? leanDir * bendT * bendT * baseHalf * 0.95 : 0.0;
+          float buckleX = (state >= 1.5) ? leanDir1 * bendT * bendT * baseHalf * 0.95 : 0.0;
           float armDrop = (state >= 1.5) ? bendT * pH * 0.10 : 0.0;
           float dxTower = dx - buckleX;
           float legSpan = mix(baseHalf * 0.82, baseHalf * 0.20, t);
           float maxTowerH = pH * (state >= 1.5 ? 0.96 : 1.0);
           float inH = (dy >= -plScreenPx.y * 0.6 && dy <= maxTowerH) ? 1.0 : 0.0;
+          float plinthHalf = mix(baseHalf * 1.05, baseHalf * 0.86, clamp(t / 0.09, 0.0, 1.0));
+          float plinthMask = (dy >= -plScreenPx.y * 0.9 && dy <= pH * 0.09)
+                             ? (1.0 - smoothstep(plinthHalf - strutX * 0.6, plinthHalf + strutX * 0.6, abs(dxTower))) : 0.0;
           float legMask = inH * (1.0 - smoothstep(strutX * 0.45, strutX * 1.45, abs(abs(dxTower) - legSpan)));
-          float bracePhase = abs(fract(t * 4.0) * 2.0 - 1.0);
-          float braceMask = (dy >= 0.0 && dy <= pH * 0.88 && abs(dxTower) <= legSpan + strutX)
+          float bracePhase = abs(fract(t * 4.5) * 2.0 - 1.0);
+          float braceMask = (dy >= pH * 0.08 && dy <= pH * 0.86 && abs(dxTower) <= legSpan + strutX)
                             ? (1.0 - smoothstep(strutX * 0.35, strutX * 1.25, abs(abs(dxTower) - legSpan * bracePhase))) * 0.92 : 0.0;
-          float armSlope = (state >= 1.5) ? leanDir * aspectRatios[0] * 0.18 : 0.0;
-          float lowerArmY = pH * 0.72 - armDrop * 0.75 + dxTower * armSlope;
-          float upperArmY = pH * 0.90 - armDrop + dxTower * armSlope * 1.3;
-          float lowerArmMask = (abs(dxTower) <= baseHalf * 1.05)
+          float armSlope = (state >= 1.5) ? leanDir1 * aspectRatios[0] * 0.18 : 0.0;
+          float lowerArmY = pH * 0.68 - armDrop * 0.75 + dxTower * armSlope;
+          float upperArmY = pH * 0.86 - armDrop + dxTower * armSlope * 1.3;
+          float lowerArmMask = (abs(dxTower) <= baseHalf * 1.15)
                                ? (1.0 - smoothstep(strutY * 0.45, strutY * 1.45, abs(dy - lowerArmY))) : 0.0;
-          float upperArmMask = (abs(dxTower) <= baseHalf * 0.82)
+          float upperArmMask = (abs(dxTower) <= baseHalf * 0.88)
                                ? (1.0 - smoothstep(strutY * 0.45, strutY * 1.45, abs(dy - upperArmY))) : 0.0;
-          float peakHalf = mix(baseHalf * 0.20, strutX * 0.4, clamp((t - 0.90) / 0.10, 0.0, 1.0));
+          float peakHalf = mix(baseHalf * 0.20, strutX * 0.4, clamp((t - 0.86) / 0.14, 0.0, 1.0));
           float peakMask = (dy > upperArmY && dy <= maxTowerH)
                            ? (1.0 - smoothstep(peakHalf * 0.5, peakHalf + strutX, abs(dxTower))) * 0.92 : 0.0;
-          // Hanging ceramic insulator bells at cross-arm ends
+          // Hanging ceramic insulator strings at lower (0.68) and upper (0.86) cross-arm ends
           float insMask = 0.0;
           for (int side = -1; side <= 1; side += 2) {
             float sx = float(side);
-            float dInsL = length(vec2((dxTower - sx * baseHalf * 0.98) / max(strutX * 1.4, 1e-6),
-                                      (dy - (lowerArmY - pH * 0.035)) / max(strutY * 2.2, 1e-6)));
-            float dInsU = length(vec2((dxTower - sx * baseHalf * 0.76) / max(strutX * 1.4, 1e-6),
-                                      (dy - (upperArmY - pH * 0.035)) / max(strutY * 2.2, 1e-6)));
+            float insLX = sx * baseHalf * 1.02;
+            float insUX = sx * baseHalf * 0.78;
+            float dInsL = length(vec2((dxTower - insLX) / max(strutX * 1.3, 1e-6),
+                                      (dy - (lowerArmY - pH * 0.032)) / max(strutY * 1.8, 1e-6)));
+            float dInsU = length(vec2((dxTower - insUX) / max(strutX * 1.3, 1e-6),
+                                      (dy - (upperArmY - pH * 0.032)) / max(strutY * 1.8, 1e-6)));
             insMask = max(insMask, max(1.0 - smoothstep(0.65, 1.35, dInsL), 1.0 - smoothstep(0.65, 1.35, dInsU)));
           }
           float steelMask = max(max(legMask, braceMask), max(max(lowerArmMask, upperArmMask), peakMask));
-          float structMask = max(steelMask, insMask);
+          float structMask = max(max(steelMask, plinthMask), insMask);
           if (structMask > 0.02) {
             float shade = clamp(0.5 - dxTower / max(baseHalf * 1.6, 1e-6), 0.0, 1.0);
-            vec3 steelCol = mix(vec3(0.30, 0.34, 0.41), vec3(0.68, 0.74, 0.82), shade);
+            vec3 steelCol = mix(vec3(0.28, 0.32, 0.39), vec3(0.66, 0.72, 0.80), shade);
+            vec3 plinthCol = mix(vec3(0.32, 0.33, 0.35), vec3(0.50, 0.51, 0.52), shade);
             if (state >= 1.0)
               steelCol = mix(steelCol, vec3(0.08, 0.07, 0.08), clamp(t * (state >= 1.5 ? 0.92 : 0.65), 0.0, 0.88));
             vec3 insCol = (state >= 1.0) ? vec3(0.22, 0.19, 0.18) : vec3(0.74, 0.88, 0.96);
-            vec3 pylonCol = mix(steelCol, insCol, insMask * (1.0 - steelMask * 0.5));
+            vec3 pylonCol = mix(steelCol, plinthCol, plinthMask * (1.0 - steelMask * 0.7));
+            pylonCol = mix(pylonCol, insCol, insMask * (1.0 - steelMask * 0.5));
             color = mix(color, pylonCol, structMask);
-            shadowLight = max(shadowLight, 0.52 * structMask);
+            shadowLight = max(shadowLight, minShadowLight);
             opacity = max(opacity, structMask);
+          }
+          // Pinpoint red aviation obstacle beacon at intact pylon apex at dusk/night
+          if (state < 1.5 && nightFactor > 0.05) {
+            float dBeaconPx = length(vec2(dxTower / plScreenPx.x, (dy - pH) / plScreenPx.y));
+            if (dBeaconPx < 2.2) {
+              float beaconPulse = 0.25 + 0.75 * pow(0.5 + 0.5 * sin(iterNum * 0.08 + p0.x * 19.0), 3.0);
+              rodGlow += vec3(1.0, 0.12, 0.05) * nightFactor * beaconPulse * exp(-dBeaconPx * 1.55) * 1.6;
+            }
           }
           // Electrical arc flashes, cross-arm arcs & hot sparks on struck/torn pylons
           if (arcGlow > 0.0 || state >= 1.0) {
             float flashStep = floor(iterNum * 0.6);
-            vec2 arcCenter = vec2(buckleX, pH * 0.82 - armDrop);
+            vec2 arcCenter = vec2(buckleX, pH * 0.78 - armDrop);
             float dArcPx = length(vec2((dxTower - buckleX) / plScreenPx.x, (dy - arcCenter.y) / plScreenPx.y));
             if (arcGlow > 0.0) {
               float flashPulse = 0.60 + 0.40 * fract(sin(flashStep * 29.7 + p0.x * 91.3) * 43758.5453);
@@ -1927,73 +1960,117 @@ void main()
           }
         }
       }
-      // Draw catenary span or torn dangling wires between (p0.x, p0.y) and (p0.z, p0.w)
+      // Draw 3-phase + shield catenary spans or torn dangling wires attached to cross-arm insulators & buckled tips
       if (p0.w >= 0.0) {
-        float spanDx = cursorWrapHorizontally ? (mod(p0.z - p0.x + 0.5, 1.0) - 0.5) : (p0.z - p0.x);
+        float x1Anchor = p0.x + buckleTopX1;
+        float x2Anchor = p0.z;
+        float endArmDrop = 0.0;
+        bool matchedEnd2 = false;
+        if (pi + 1 < powerLineCount) {
+          vec4 pNext0 = texelFetch(powerLineDataTex, ivec2(pi + 1, 0), 0);
+          vec4 pNext1 = texelFetch(powerLineDataTex, ivec2(pi + 1, 1), 0);
+          if (abs(pNext0.x - p0.z) < 1e-4) {
+            matchedEnd2 = true;
+            if (pNext1.z >= 1.5) {
+              float leanDir2 = fract(pNext0.x * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
+              x2Anchor += leanDir2 * baseHalf * 0.95;
+              endArmDrop = pH * 0.10;
+            }
+          }
+        }
+        if (!matchedEnd2) {
+          for (int pj = 0; pj < powerLineCount; pj++) {
+            vec4 pEnd0 = texelFetch(powerLineDataTex, ivec2(pj, 0), 0);
+            if (abs(pEnd0.x - p0.z) < 1e-4) {
+              matchedEnd2 = true;
+              vec4 pEnd1 = texelFetch(powerLineDataTex, ivec2(pj, 1), 0);
+              if (pEnd1.z >= 1.5) {
+                float leanDir2 = fract(pEnd0.x * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
+                x2Anchor += leanDir2 * baseHalf * 0.95;
+                endArmDrop = pH * 0.10;
+              }
+              break;
+            }
+          }
+          if (!matchedEnd2 && state >= 1.5) {
+            float leanDir2 = fract(p0.z * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
+            x2Anchor += leanDir2 * baseHalf * 0.95;
+            endArmDrop = pH * 0.10;
+          }
+        }
+        float spanDx = cursorWrapHorizontally ? (mod(x2Anchor - x1Anchor + 0.5, 1.0) - 0.5) : (x2Anchor - x1Anchor);
         if (abs(spanDx) > 1e-5) {
-          float midX = cursorWrapHorizontally ? mod(p0.x + 0.5 * spanDx, 1.0) : (p0.x + 0.5 * spanDx);
+          float midX = cursorWrapHorizontally ? mod(x1Anchor + 0.5 * spanDx, 1.0) : (x1Anchor + 0.5 * spanDx);
           float dxFromMid = cursorWrapHorizontally ? (mod(texCoord.x - midX + 0.5, 1.0) - 0.5) : (texCoord.x - midX);
           if (abs(dxFromMid) <= abs(0.5 * spanDx) + plScreenPx.x * 2.0) {
             float uSpan = clamp(0.5 + dxFromMid / spanDx, 0.0, 1.0);
-            float y1Top = p0.y + pH * (state >= 1.5 ? 0.82 : 0.90);
-            float y2Top = p0.w + pH * (state >= 1.5 ? 0.82 : 0.90);
-            float baseWireY = mix(y1Top, y2Top, uSpan);
             if (state < 1.5) {
               float uNorm = 4.0 * uSpan * (1.0 - uSpan);
-              float sway = sin(iterNum * 0.10 + p0.x * 55.0 + uSpan * PI) * max(pH * 0.014, plScreenPx.y * 0.25) * uNorm;
-              float sagOffset = sag * uNorm + sway;
-              for (int c = 0; c < 2; c++) {
-                float tierY = baseWireY - float(c) * pH * 0.17 - sagOffset;
+              float sway = sin(iterNum * 0.10 + p0.x * 55.0 + uSpan * PI) * max(pH * 0.016, plScreenPx.y * 0.25) * uNorm;
+              // Conductor 0: apex earth/shield wire (0.99 * pH); 1 & 2: upper (0.828) & lower (0.648) phase conductors on insulators
+              for (int c = 0; c < 3; c++) {
+                float tierFrac = c == 0 ? 0.99 : (c == 1 ? 0.828 : 0.648);
+                float sagScale = c == 0 ? 0.65 : (c == 1 ? 1.0 : 1.06);
+                float y1Anchor = p0.y + pH * tierFrac - (c == 0 ? armDrop1 : armDrop1 * (c == 1 ? 1.0 : 0.75));
+                float y2Anchor = p0.w + pH * tierFrac - (c == 0 ? endArmDrop : endArmDrop * (c == 1 ? 1.0 : 0.75));
+                float tierY = mix(y1Anchor, y2Anchor, uSpan) - (sag * sagScale * uNorm + sway);
+                float cHalf = c == 0 ? wireHalfY * 0.95 : wireHalfY * 1.35;
                 float dWire = abs(texCoord.y - tierY);
-                if (dWire <= wireHalfY * 1.35) {
-                  float wireMask = 1.0 - smoothstep(wireHalfY * 0.35, wireHalfY * 1.35, dWire);
-                  vec3 wireCol = texCoord.y > tierY ? vec3(0.62, 0.69, 0.79) : vec3(0.12, 0.15, 0.20);
+                if (dWire <= cHalf) {
+                  float wireMask = 1.0 - smoothstep(cHalf * 0.28, cHalf, dWire);
+                  vec3 wireCol = texCoord.y > tierY ? vec3(0.62, 0.69, 0.79) : vec3(0.14, 0.17, 0.22);
                   color = mix(color, wireCol, wireMask * 0.95);
                   opacity = max(opacity, wireMask * 0.95);
-                  shadowLight = max(shadowLight, 0.48 * wireMask);
+                  shadowLight = max(shadowLight, minShadowLight);
                 }
               }
-              // High-visibility orange aviation marker spheres on wider spans
+              // High-visibility orange aviation marker spheres on wider spans (shield / upper conductor)
               if (abs(spanDx) > 0.035) {
-                float markerR = max(pH * 0.048, plScreenPx.y * 1.35);
+                float markerR = max(pH * 0.065, plScreenPx.y * 1.25);
+                float y1Upper = p0.y + pH * 0.815 - armDrop1;
+                float y2Upper = p0.w + pH * 0.815 - endArmDrop;
                 for (int mk = 0; mk < 2; mk++) {
                   float mkU = mk == 0 ? 0.33 : 0.67;
-                  float mkY = mix(y1Top, y2Top, mkU) - sag * 4.0 * mkU * (1.0 - mkU);
+                  float mkY = mix(y1Upper, y2Upper, mkU) - sag * 4.0 * mkU * (1.0 - mkU);
                   float dMk = length(vec2((uSpan - mkU) * abs(spanDx) / max(markerR * worldScaleX, 1e-6),
                                           (texCoord.y - mkY) / max(markerR, 1e-6)));
                   if (dMk <= 1.25) {
                     float mkMask = 1.0 - smoothstep(0.75, 1.25, dMk);
                     color = mix(color, state >= 1.0 ? vec3(0.45, 0.22, 0.12) : vec3(0.95, 0.36, 0.10), mkMask);
                     opacity = max(opacity, mkMask);
-                    shadowLight = max(shadowLight, 0.58 * mkMask);
+                    shadowLight = max(shadowLight, minShadowLight);
                   }
                 }
               }
             } else {
-              // Torn apart (state >= 2): two frayed broken halves whipping dynamically downward
+              // Torn apart (state >= 2): two frayed broken halves whipping dynamically downward from buckled cross-arm insulators
               float whipLeft = sin(iterNum * 0.24 + p0.x * 31.0) * pH * 0.12;
               float whipRight = cos(iterNum * 0.21 + p0.z * 29.0) * pH * 0.12;
-              for (int c = 0; c < 2; c++) {
-                float tierOff = float(c) * pH * 0.17;
+              float y1Top = p0.y + pH * 0.828 - armDrop1;
+              float y2Top = p0.w + pH * 0.828 - endArmDrop;
+              for (int c = 0; c < 3; c++) {
+                float tierFrac = c == 0 ? 0.99 : (c == 1 ? 0.828 : 0.648);
+                float y1Tier = p0.y + pH * tierFrac - armDrop1 * (c == 2 ? 0.75 : 1.0);
+                float y2Tier = p0.w + pH * tierFrac - endArmDrop * (c == 2 ? 0.75 : 1.0);
                 if (uSpan < 0.32) {
                   float localU = uSpan / 0.32;
-                  float hangY = (y1Top - tierOff) - pow(localU, 1.35) * pH * 0.78 + whipLeft * localU;
+                  float hangY = y1Tier - pow(localU, 1.35) * pH * 0.72 + whipLeft * localU;
                   float dHang = abs(texCoord.y - hangY);
                   if (dHang <= wireHalfY * 1.4) {
                     float hangMask = 1.0 - smoothstep(wireHalfY * 0.35, wireHalfY * 1.4, dHang);
                     color = mix(color, vec3(0.14, 0.16, 0.20), hangMask * 0.92);
                     opacity = max(opacity, hangMask * 0.92);
-                    shadowLight = max(shadowLight, 0.42 * hangMask);
+                    shadowLight = max(shadowLight, minShadowLight);
                   }
                 } else if (uSpan > 0.68) {
                   float localU = (1.0 - uSpan) / 0.32;
-                  float hangY = (y2Top - tierOff) - pow(localU, 1.35) * pH * 0.78 + whipRight * localU;
+                  float hangY = y2Tier - pow(localU, 1.35) * pH * 0.72 + whipRight * localU;
                   float dHang = abs(texCoord.y - hangY);
                   if (dHang <= wireHalfY * 1.4) {
                     float hangMask = 1.0 - smoothstep(wireHalfY * 0.35, wireHalfY * 1.4, dHang);
                     color = mix(color, vec3(0.14, 0.16, 0.20), hangMask * 0.92);
                     opacity = max(opacity, hangMask * 0.92);
-                    shadowLight = max(shadowLight, 0.42 * hangMask);
+                    shadowLight = max(shadowLight, minShadowLight);
                   }
                 }
               }
@@ -2001,7 +2078,7 @@ void main()
               for (int endIdx = 0; endIdx < 2; endIdx++) {
                 float tipU = endIdx == 0 ? 0.32 : 0.68;
                 float whipEnd = endIdx == 0 ? whipLeft : whipRight;
-                float tipY = (endIdx == 0 ? y1Top : y2Top) - pH * 0.78 + whipEnd;
+                float tipY = (endIdx == 0 ? y1Top : y2Top) - pH * 0.72 + whipEnd;
                 float dxTipPx = (uSpan - tipU) * abs(spanDx) / plScreenPx.x;
                 float dyTipPx = (texCoord.y - tipY) / plScreenPx.y;
                 float dTipPx = length(vec2(dxTipPx, dyTipPx));
@@ -2019,9 +2096,11 @@ void main()
               float flashPos = (state >= 1.5)
                 ? (fract(sin(flashStep * 17.3 + p0.x * 31.1) * 43758.5453) < 0.5 ? 0.32 : 0.68)
                 : (0.12 + 0.76 * fract(sin(flashStep * 12.9898 + p0.x * 78.233) * 43758.5453));
+              float y1Arc = p0.y + pH * 0.815 - armDrop1;
+              float y2Arc = p0.w + pH * 0.815 - endArmDrop;
               float flashY = (state >= 1.5)
-                ? ((flashPos < 0.5 ? y1Top : y2Top) - pH * 0.78)
-                : (mix(y1Top, y2Top, flashPos) - sag * 4.0 * flashPos * (1.0 - flashPos));
+                ? ((flashPos < 0.5 ? y1Arc : y2Arc) - pH * 0.72)
+                : (mix(y1Arc, y2Arc, flashPos) - sag * 4.0 * flashPos * (1.0 - flashPos));
               float spanLenPx = abs(spanDx) / plScreenPx.x;
               float arcBandPx = (uSpan - flashPos) * spanLenPx;
               if (abs(arcBandPx) < 16.0) {

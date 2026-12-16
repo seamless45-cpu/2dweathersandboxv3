@@ -21,15 +21,15 @@ void main()
   }
 
   // Threshold above normal clouds/sky (HDR <= 1.05) so daylight haze stays clean,
-  // and gently knee-compress extreme lightning peaks so bolts glow vibrantly
-  // without blooming into a solid white slab.
+  // and pass super-threshold HDR energy linearly into the bloom pyramid so
+  // lightning channels produce normal full-brightness bloom glow.
   float peak = max(outputCol.r, max(outputCol.g, outputCol.b));
   float excess = max(peak - 1.05, 0.0);
 #ifdef BLOOM_DISCARD_DARK
   if (excess <= 0.0)
     discard;
 #endif
-  float gain = excess > 0.0 ? (excess / peak) / (1.0 + excess / 240.0) * 0.025 : 0.0;
+  float gain = excess > 0.0 ? (excess / peak) * 0.025 : 0.0;
 
   fragmentColor = outputCol * gain;
 }
