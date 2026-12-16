@@ -784,7 +784,7 @@ function lightningRodPreviewRadius(isSuper)
 function setBrushCursor(program, cursorType, cursorX, cursorY)
 {
   cursorX = guiControls.wrapHorizontally ? mod(cursorX, 1.0) : clamp(cursorX, 0.0, 1.0);
-  const cursorRadius = cursorType >= 8.0 ? clamp(960.0 / cellHeight, 12.0, 72.0) : // power line pylon height, in cells
+  const cursorRadius = cursorType >= 8.0 ? clamp(240.0 / cellHeight, 4.0, 24.0) : // power line pylon height, in cells
                        cursorType >= 7.0 ? 8.0 : // tornado funnel cloud-base radius, in cells
                        cursorType >= 6.0 ? vaporTipRadiusCells() :
                        cursorType >= 4.0 ? lightningRodPreviewRadius(cursorType >= 5.0) : guiControls.brushSize * 0.5;
@@ -5801,8 +5801,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               const dxMid = guiControls.wrapHorizontally ? (mod(simXNorm - midX + 0.5, 1.0) - 0.5) : (simXNorm - midX);
               if (Math.abs(dxMid) <= Math.abs(0.5 * spanDx)) {
                 const u = 0.5 + dxMid / spanDx;
-                const wireTop = p.y1 + p.pylonH * 0.90 + (p.y2 - p.y1) * u - p.sag * 4.0 * u * (1.0 - u);
-                const wireLow = wireTop - p.pylonH * 0.16;
+                const wireTop = p.y1 + p.pylonH * 1.00 + (p.y2 - p.y1) * u - p.sag * 3.0 * u * (1.0 - u);
+                const wireLow = p.y1 + p.pylonH * 0.68 + (p.y2 - p.y1) * u - p.sag * 4.0 * u * (1.0 - u);
                 if (simYNorm >= wireLow - 0.6 / sim_res_y && simYNorm <= wireTop + 0.6 / sim_res_y)
                   hitWire = true;
               }
@@ -5812,6 +5812,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             p.state = 2;
             p.arcGlow = 1.0;
             p.arcUntilIter = iterNum + 65;
+            hasFireOrBuiltWalls = true;
             powerLinesVersion++;
             updatePowerLineStatus();
             frameHazard = 'WIRE STRIKE';
@@ -6267,6 +6268,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           state : Number.isFinite(p.state) ? clamp(Number(p.state), 0, 2) : 0,
           arcGlow : 0.0,
           arcUntilIter : -1,
+          lastStrikeIter : -1,
+          lastFaultBurstIter : -1,
         }));
       lastPowerLineTip = null;
       for (let i = powerLines.length - 1; i >= 0; i--) {
@@ -6347,14 +6350,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     var fluidParams_folder = datGui.addFolder('Fluid');
 
-    const vorticityController = fluidParams_folder.add(guiControls, 'vorticity', 0.0, 0.010, 0.001)
+    const vorticityController = fluidParams_folder.add(guiControls, 'vorticity', 0.0, 0.020, 0.001)
       .onChange(function() {
         gl.useProgram(boundaryProgram);
         gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'vorticity'), guiControls.vorticity);
+        for (const prog of boundaryVariants) {
+          if (prog) {
+            gl.useProgram(prog);
+            syncBoundaryDynamicUniforms(prog);
+          }
+        }
       })
-      .name('Vorticity (Tornado Rate)');
+      .name('Vorticity');
     if (vorticityController.domElement)
-      vorticityController.domElement.title = 'Vorticity force in the fluid solver. Also scales tornado formation: at 0 no mesocyclone can form, at the factory 0.005 the formation bars are baseline, at 0.010 both formation bars and the genesis cooldown halve - tornadoes spin up more often (and the extra vorticity changes how the funnels look and move).';
+      vorticityController.domElement.title = 'Vorticity force in the fluid solver (0.000 to 0.020, factory default 0.005). Also scales tornado formation, lifespan, strength, and condensation funnel growth.';
 
     fluidParams_folder.add(guiControls, 'dragMultiplier', 0.0, 1.0, 0.01)
       .onChange(function() {
@@ -8305,6 +8314,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         ? (1.02 + Math.random() * 0.23)       // 1.02 .. 1.25 (occasional violent wedge even faster)
         : (0.28 + Math.random() * 0.30);      // 0.28 .. 0.58 (most large wedges have slower winds)
     }
+    const lifespanVortFactor = clamp(guiControls.vorticity / TORNADO_VORTICITY_REFERENCE, 0.0, 4.0);
+    const lifespanVortScale = lifespanVortFactor <= 1.0
+      ? 0.75 + 0.25 * lifespanVortFactor
+      : 1.0 + 0.45 * ((lifespanVortFactor - 1.0) / 3.0);
     const tornado = {
       id: ++tornadoIdCounter,
       x: mod((cellX + 0.5) / sim_res_x, 1.0),
@@ -8312,6 +8325,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       topY: (surfaceCell + 1 + columnCells) / sim_res_y,
       strength: initialStrength,
       funnelSize,
+      baseFunnelSize: funnelSize,
       windScale,
       isWaterspout: surfaceType === 2 || surfaceType === 7,
       originWasLand: !(surfaceType === 2 || surfaceType === 7),
@@ -8321,7 +8335,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       surfaceCellX: cellX,
       surfaceCheckIter: iterNum,
       windRequestTime: -Infinity,
-      maxAge: Math.round(TORNADO_BASE_LIFESPAN * lifespanRoll),
+      maxAge: Math.round(TORNADO_BASE_LIFESPAN * lifespanRoll * lifespanVortScale),
       age: 0,
       fed: 0.35,
       wind: 0.0,
@@ -8722,15 +8736,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function spawnTornadoFromColumns(columns, iterNum)
   {
     updateStormLabelsFromScan(columns);
-    // The vorticity slider is the gameplay lever for how tornado-prone the
-    // world is: it scales every formation bar inversely and shortens the
-    // genesis cooldown. At the factory setting (vorticity = 0.005) the bars
-    // are the published baseline; at 0 no mesocyclone can form at all; at
-    // the maximum (0.010) both bars halve and the cooldown halves. Turning
-    // the slider up really does spin the world harder, which also changes
-    // how the funnels look and move - that is the accepted price of making
-    // them form more often (user request).
-    const vorticityGenesis = clamp(guiControls.vorticity / TORNADO_VORTICITY_REFERENCE, 0.0, 2.0);
+    // The vorticity slider scales how tornado-prone the world is:
+    // at 0 no mesocyclone forms, at 0.005 (factory) bars are baseline,
+    // and up to 0.020 (4x) formation bars & cooldown relax further while
+    // tornadoes grow stronger, longer-lived, and wider with condensation.
+    const vorticityGenesis = clamp(guiControls.vorticity / TORNADO_VORTICITY_REFERENCE, 0.0, 4.0);
     if (vorticityGenesis <= 0.05) {
       lastTornadoScanNote = 'Watching: vorticity is zero - no mesocyclones form';
       updateTornadoStatus();
@@ -8922,7 +8932,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       lastTornadoScanNote = '';
       return;
     }
-    const vorticityGenesis = clamp(guiControls.vorticity / TORNADO_VORTICITY_REFERENCE, 0.0, 2.0);
+    const vorticityGenesis = clamp(guiControls.vorticity / TORNADO_VORTICITY_REFERENCE, 0.0, 4.0);
     if (vorticityGenesis <= 0.05) {
       lastTornadoScanNote = 'Watching: vorticity is zero - no mesocyclones form';
       updateTornadoStatus();
@@ -9212,7 +9222,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const maxAge = t.maxAge || TORNADO_BASE_LIFESPAN;
       const lifeFrac = t.age / maxAge;
       const ropeOut = clamp((lifeFrac - 0.72) / 0.28, 0, 1); // 0 → 1 over the final 28% of life
-      let target = t.fed > 0.30 ? clamp((0.25 + 0.75 * t.fed) * (t.windScale ?? 1.0), 0.10, 1.0) : 0.0;
+      const vortScale = clamp(guiControls.vorticity / TORNADO_VORTICITY_REFERENCE, 0.0, 4.0);
+      const vortStrengthBoost = vortScale <= 1.0
+        ? 0.85 + 0.15 * vortScale
+        : 1.0 + 0.45 * ((vortScale - 1.0) / 3.0);
+      if (t.baseFunnelSize === undefined)
+        t.baseFunnelSize = t.funnelSize ?? 0.5;
+      if (t.fed > 0.35 && ropeOut < 0.5) {
+        const condensationBoost = clamp((t.fed - 0.35) / 0.65, 0.0, 1.0) * (0.14 + 0.22 * Math.max(vortScale - 1.0, 0.0) / 3.0);
+        const targetFunnelSize = clamp(t.baseFunnelSize + condensationBoost, 0.10, 1.0);
+        t.funnelSize += (targetFunnelSize - (t.funnelSize ?? t.baseFunnelSize)) * (1.0 - Math.pow(0.992, steps));
+      }
+      let target = t.fed > 0.30 ? clamp((0.25 + 0.75 * t.fed) * (t.windScale ?? 1.0) * vortStrengthBoost, 0.10, 1.0) : 0.0;
       target *= 1.0 - ropeOut;
       // angular-momentum stretching: spin-up is faster than spin-down, like the
       // real thing — a funnel can go from dust swirl to violent in minutes but
@@ -9228,7 +9249,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (tornadoes.length > 0 && powerLines.length > 0) {
       let plChanged = false;
       for (const t of tornadoes) {
-        if (t.strength < 0.45) continue; // EF2+ wind damage threshold
+        if (t.strength < 0.28) continue; // EF1+ trips/buckles; EF2+ severs
         for (const p of powerLines) {
           if (p.state >= 2) continue;
           const dxPylon = (guiControls.wrapHorizontally
@@ -9245,7 +9266,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               const spanDx = guiControls.wrapHorizontally ? (mod(p.x2 - p.x1 + 0.5, 1.0) - 0.5) : (p.x2 - p.x1);
               if (Math.abs(spanDx) > 1e-5) {
                 const dxFromStart = guiControls.wrapHorizontally ? (mod(t.x - p.x1 + 0.5, 1.0) - 0.5) : (t.x - p.x1);
-                const proj = spanDx > 0 ? clamp(dxFromStart / spanDx, 0.0, 1.0) : clamp(dxFromStart / spanDx, 0.0, 1.0);
+                const proj = clamp(dxFromStart / spanDx, 0.0, 1.0);
                 const closestX = guiControls.wrapHorizontally ? mod(p.x1 + proj * spanDx, 1.0) : (p.x1 + proj * spanDx);
                 const dxSpan = (guiControls.wrapHorizontally ? Math.abs(mod(t.x - closestX + 0.5, 1.0) - 0.5) : Math.abs(t.x - closestX)) * sim_res_x;
                 if (dxSpan <= 8.0) hit = true;
@@ -9253,11 +9274,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             }
           }
           if (hit) {
-            p.state = t.strength >= 0.45 ? 2 : 1;
-            p.arcGlow = 1.0;
-            p.arcUntilIter = iterNum + 360;
-            p.lastFaultBurstIter = iterNum;
-            plChanged = true;
+            const nextState = t.strength >= 0.48 ? 2 : Math.max(p.state, 1);
+            if (nextState > p.state || p.arcGlow < 0.8) {
+              p.state = nextState;
+              p.arcGlow = 1.0;
+              p.arcUntilIter = iterNum + 360;
+              p.lastFaultBurstIter = iterNum;
+              hasFireOrBuiltWalls = true;
+              plChanged = true;
+            }
           }
         }
       }
@@ -9320,7 +9345,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     const spanDx = guiControls.wrapHorizontally ? (mod(x2 - x1 + 0.5, 1.0) - 0.5) : (x2 - x1);
     const spanDist = Math.hypot(spanDx * sim_res_x, (y2 - y1) * sim_res_y);
-    return clamp((spanDist * 0.14) / sim_res_y, 0.002, 0.028);
+    return clamp((spanDist * 0.11) / sim_res_y, 0.0012, 0.014);
   }
 
   function tryPlacePowerLinePylon(simXpos, simYpos)
@@ -9332,6 +9357,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const surfaceCell = findTerrainSurfaceCell(cellX);
     if (surfaceCell < 0)
       return false;
+    const surfaceType = terrainColumnValues[surfaceCell * 4];
+    if (surfaceType === 2 || surfaceType === 7)
+      return false; // transmission pylons sit on solid terrain, not water
     const maxAirCells = Math.max(30, Math.round(sim_res_y * 0.45));
     if (cellY > surfaceCell + maxAirCells)
       return false;
@@ -9339,7 +9367,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const yPos = (surfaceCell + 1) / sim_res_y;
     if (powerLines.some(p => (guiControls.wrapHorizontally ? Math.abs(mod(p.x1 - xPos + 0.5, 1.0) - 0.5) : Math.abs(p.x1 - xPos)) * sim_res_x < 2))
       return false;
-    const pylonH = clamp(960.0 / cellHeight, 12.0, 72.0) / sim_res_y;
+    const pylonH = clamp(240.0 / cellHeight, 4.0, 24.0) / sim_res_y;
     if (lastPowerLineTip && powerLines.includes(lastPowerLineTip) && lastPowerLineTip.y2 < 0) {
       const spanDx = guiControls.wrapHorizontally
         ? Math.abs(mod(xPos - lastPowerLineTip.x1 + 0.5, 1.0) - 0.5)
@@ -9451,6 +9479,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         p.arcGlow = 1.0;
         p.arcUntilIter = Math.max(iterNum, strikeIter) + 360;
         p.lastFaultBurstIter = Math.max(iterNum, strikeIter);
+        hasFireOrBuiltWalls = true;
         changed = true;
       }
     }
@@ -9935,8 +9964,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.14'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.14')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.15'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.15')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11028,7 +11057,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.14');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.15');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11346,6 +11375,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                CtoK(guiControls.waterTemperature)); // can be changed by GUI input
   gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'dryLapse'), dryLapse);
   gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'soundingTex'), 15);
+  gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'powerLineDataTex'), 13);
+  gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'powerLineCount'), 0);
   gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'allowCaves'), guiControls.allowCaves ? 1 : 0);
 
   gl.useProgram(curlProgram);
@@ -11654,6 +11685,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform2f(getUniformLoc(program, 'texelSize'), texelSizeX, texelSizeY);
     gl.uniform1f(getUniformLoc(program, 'dryLapse'), dryLapse);
     gl.uniform1i(getUniformLoc(program, 'soundingTex'), 15);
+    gl.uniform1i(getUniformLoc(program, 'powerLineDataTex'), 13);
+    gl.uniform1i(getUniformLoc(program, 'powerLineCount'), 0);
     gl.uniform1i(getUniformLoc(program, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
     gl.uniform1i(getUniformLoc(program, 'precipUnormSigned'), precipitationFixed && precipitationFixed.unormSigned ? 1 : 0);
     gl.uniform1f(getUniformLoc(program, 'precipUnormMassScale'), 8.0);
@@ -11995,12 +12028,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       powerLineUniformLocations.set(program, locations);
     }
     gl.useProgram(program);
-    if (locations.data != null) gl.uniform1i(locations.data, 13);
+    if (locations.data != null) gl.uniform1i(locations.data, program === lightningLocationProgram ? 5 : 13);
     if (locations.count != null) gl.uniform1i(locations.count, n);
     powerLineUploadedVersion.set(program, powerLinesVersion);
   }
 
   uploadLightningRodUniforms(lightningLocationProgram);
+  uploadPowerLineUniforms(lightningLocationProgram);
 
   // console.time('Set uniforms');
   setGuiUniforms(); // all uniforms changed by gui
@@ -12503,6 +12537,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           const canSkipPrecipBnd = (precipFeedbackCleared && !guiControls.enablePrecipitation && iterNum > precipToolForcedUntil) ||
                                    (numIterations === 1 && !precipQueryPending && !precipFeedbackActiveDetected &&
                                     !(leftMousePressed && guiControls.tool === 'TOOL_PRECIPITATION'));
+          const hasFaultedPowerLines = powerLines.some(p => p.state >= 1 || p.arcGlow > 0.01);
+          if (hasFaultedPowerLines)
+            hasFireOrBuiltWalls = true;
           boundaryProgram = selectBoundaryProgram(
             canSkipPrecipBnd,
             !hasLightningSlotsBnd,
@@ -12515,6 +12552,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           syncBoundaryDynamicUniforms(boundaryProgram);
           gl.uniform1i(getUniformLoc(boundaryProgram, 'tornadoWrapHorizontally'), guiControls.wrapHorizontally);
           uploadLightningRodUniforms(boundaryProgram); // vapor generators emit at the tip (cheap no-op unless the mast list changed)
+          uploadPowerLineUniforms(boundaryProgram); // downed/arcing lines emit arc heat/smoke and can ignite dry brush
 
           gpuProfiler.begin('simulation batch');
           for (var i = 0; i < numIterations; i++) { // Simulation loop
@@ -12574,6 +12612,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
             gl.activeTexture(gl.TEXTURE11);
             gl.bindTexture(gl.TEXTURE_2D, tornadoDataTexture);
+            if (powerLines.length > 0) {
+              gl.activeTexture(gl.TEXTURE13);
+              gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
+            }
             if (i === 0) uploadTornadoUniforms(boundaryProgram, 11); // tornadoes: inflow, updraft, cyclostrophic suction, debris
 
             gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
@@ -12736,6 +12778,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                            manualStrike && manualStrike.variant === 'lightning_generator' && manualStrike.cloudSource ? manualStrike.cloudSource.x : 0,
                            manualStrike && manualStrike.variant === 'lightning_generator' && manualStrike.tipY !== undefined ? manualStrike.tipY : -1.0);
               uploadLightningRodUniforms(lightningLocationProgram); // rods capture CG strikes
+              uploadPowerLineUniforms(lightningLocationProgram); // power pylons & spans also attract nearby CG strikes
 
               gl.activeTexture(gl.TEXTURE0);
               gl.bindTexture(gl.TEXTURE_2D, precipitationFeedbackTexture);
@@ -12747,6 +12790,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               gl.bindTexture(gl.TEXTURE_2D, baseTexture_1);
               gl.activeTexture(gl.TEXTURE4);
               gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
+              if (powerLines.length > 0) {
+                gl.activeTexture(gl.TEXTURE5);
+                gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
+              }
               gl.bindFramebuffer(gl.FRAMEBUFFER, lightningDataFrameBuffs[lightningDst]);
               gl.viewport(0, 0, numLightningSlots, 2);
               gl.drawBuffers([ gl.COLOR_ATTACHMENT0 ]);
@@ -13310,7 +13357,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const simTopPx = Math.max(0, Math.min(sceneHdrFBO.height, Math.ceil((simNdcY1 * 0.5 + 0.5) * sceneHdrFBO.height)));
       const hasValidBand = simBottomPx <= simTopPx;
       const rodsActiveNow = lightningRods.length > 0;
-      const aboveSkyVisible = simTopPx < sceneHdrFBO.height && (rodsActiveNow || cursorType !== 0);
+      const aboveSkyVisible = simTopPx < sceneHdrFBO.height && (rodsActiveNow || powerLines.length > 0 || cursorType !== 0);
       const bandTopPx = aboveSkyVisible ? sceneHdrFBO.height : Math.min(sceneHdrFBO.height, simTopPx + 1);
       const skyScissorActive = !SETUP_MODE && skyCoversViewport && hasValidBand && simBottomPx > 1;
       if (skyScissorActive) {
@@ -14568,7 +14615,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.14');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.15');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
