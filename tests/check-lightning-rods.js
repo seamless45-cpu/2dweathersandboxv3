@@ -249,9 +249,11 @@ const softHdrClamp = (value) => {
   const brightParts = fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'isolateBrightPartsShader.frag'), 'utf8');
   const post = fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'postProcessingShader.frag'), 'utf8');
 
-  check('the bright pass uses the upstream 2% shared scene extraction',
-    /outputCol \*= 0\.02;/.test(brightParts) && /texture\(hdrTex, texCoord\)\.rgb/.test(brightParts),
-    'one multiply, the shipped one');
+  check('the bright pass thresholds above sky/clouds and knee-compresses extreme peaks',
+    /max\(peak - 1\.05, 0\.0\)/.test(brightParts) &&
+    /1\.0 \+ excess \/ 140\.0/.test(brightParts) &&
+    /texture\(hdrTex, texCoord\)\.rgb/.test(brightParts),
+    'clean thresholded HDR bright pass');
   check('nothing in the bright pass singles the channel out',
     !/brightKnee/.test(brightParts) && !/brightCeiling/.test(brightParts) &&
     !/brightGain/.test(brightParts) && !/ambientGain/.test(brightParts),

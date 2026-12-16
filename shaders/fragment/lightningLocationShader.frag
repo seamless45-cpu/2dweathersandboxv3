@@ -278,6 +278,8 @@ vec3 selectCloudToCloudTarget(vec2 originPos, float iter)
       if (texture(baseTex, vec2(cx, cy))[TEMPERATURE] >= 500.0)
         continue; // never terminate inside terrain walls
       vec4 wTarget = texture(waterTex, vec2(cx, cy));
+      if (wTarget[TOTAL] >= 1000.0)
+        continue; // integrity-damaged urban/industrial/runway walls drop below 500.0 in base[TEMPERATURE], so check wall sentinel too
       float targetDensity = max(wTarget[CLOUD] + wTarget[PRECIPITATION], 0.0);
       if (targetDensity < 0.14)
         continue;

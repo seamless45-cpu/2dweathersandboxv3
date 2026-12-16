@@ -24,21 +24,21 @@
     {"@context":"https://schema.org","@type":"WebApplication","name":"2D Weather Sandbox","url":"https://seamless45-cpu.github.io/2dweathersandboxv3/","description":"An interactive 2D weather simulation for exploring clouds, precipitation, wind and lightning.","applicationCategory":"EducationalApplication","operatingSystem":"Web browser"}
     </script>
     <meta name="theme-color" content="#0e2a44" />
-    <meta name="app-version" content="2026-12-14.12" />
+    <meta name="app-version" content="2026-12-14.13" />
     <link rel="manifest" href="manifest.webmanifest" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Weather Sandbox" />
-    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-14.12" />
-    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-14.12" />
-    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-14.12"></script>
-    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-14.12"></script>
-    <script type="text/javascript" src="libraries/chart.js?v=2026-12-14.12"></script>
-    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-14.12"></script>
-    <script type="text/javascript" src="app.js?v=2026-12-14.12"></script>
-    <script type="text/javascript" src="pwa.js?v=2026-12-14.12"></script>
-    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-14.12">
+    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-14.13" />
+    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-14.13" />
+    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-14.13"></script>
+    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-14.13"></script>
+    <script type="text/javascript" src="libraries/chart.js?v=2026-12-14.13"></script>
+    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-14.13"></script>
+    <script type="text/javascript" src="app.js?v=2026-12-14.13"></script>
+    <script type="text/javascript" src="pwa.js?v=2026-12-14.13"></script>
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-14.13">
     <style>
         :root {
             --text-color: #ffffff;
@@ -527,6 +527,51 @@
             width: var(--weather-station-width) !important;
         }
 
+        #stormLabelsLayer {
+            inset: 0;
+            overflow: hidden;
+            pointer-events: none;
+            position: fixed;
+            z-index: 2;
+        }
+
+        .storm-cell-label {
+            position: fixed;
+            left: 0;
+            top: 0;
+            padding: 3px 8px;
+            border-radius: 6px;
+            background: rgba(10, 18, 30, 0.72);
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            color: #eef5ff;
+            font: 600 11px/1.25 system-ui, -apple-system, sans-serif;
+            letter-spacing: 0.04em;
+            white-space: nowrap;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+            backdrop-filter: blur(4px);
+        }
+
+        .storm-cell-label-meta {
+            color: rgba(226, 238, 255, 0.8);
+            font-weight: 500;
+        }
+
+        .storm-cell-label.storm-label--severe {
+            border-color: rgba(250, 204, 21, 0.65);
+            color: #fde047;
+        }
+
+        .storm-cell-label.storm-label--microburst {
+            border-color: rgba(251, 146, 60, 0.75);
+            color: #fdba74;
+        }
+
+        .storm-cell-label.storm-label--tornadic {
+            background: rgba(88, 12, 18, 0.84);
+            border-color: rgba(248, 113, 113, 0.85);
+            color: #fecaca;
+        }
+
         .scroll-downs {
             align-items: center;
             display: flex;
@@ -707,6 +752,7 @@
             <i>Use <b>Lightning Rod</b> or <b>Super Lightning Rod</b> to place a mast on the ground;
                 Shift-click or right-click to remove it. <b>Vapor Generator</b> places a vent that emits water vapour from its
                 tip (adjust <b>Vapor Intensity</b> in User Interaction); same right-click removal.
+                <b>Power Line</b> places transmission pylons and strings sagging conductors between consecutive clicks; lightning and strong tornadoes can trip or sever lines, and Shift-click or right-click removes a pylon.
                 <b>Tornado / Waterspout</b> places a growing funnel on land or water; water produces mist instead of dust. Deep convection, strong wind shear and low-level
                 rotation can also spin one up on their own.
                 <b>Artificial Lightning</b> creates a strike at a click;

@@ -111,9 +111,10 @@ check('the loading bar is the upstream niels747 original (green strip, black cap
   app.indexOf("marginTop: '400px'") > 0 &&
   app.indexOf('ls-window') === -1 && app.indexOf('loading-bolt') === -1 &&
   app.indexOf('loading-bar-fill') === -1);
-check('the Exclusive Features folder is gone; the LAN share lives in Advanced',
+check('the Exclusive Features folder and Weather LAN sharing are gone',
   !/addFolder\('Exclusive Features'\)/.test(app) &&
-  /var advanced_folder = datGui\.addFolder\('Advanced'\);[\s\S]*?advanced_folder\.add\(guiControls, 'shareWeatherDataToLan'\)/.test(app));
+  !/shareWeatherDataToLan|publishWeatherDataIfEnabled|lan_weather_server/.test(app) &&
+  !exists('lan_weather_server.py'));
 check('the reflectivity and CAPE legend scales keep their gradient (data graphics, not chrome)',
   /diagnostic-legend-reflectivity-scale \{\s*background: linear-gradient/.test(css) &&
   /diagnostic-legend-cape-scale \{\s*background: linear-gradient/.test(css));

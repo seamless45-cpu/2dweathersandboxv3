@@ -48,7 +48,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-14.12';
+const VERSION = '2026-12-14.13';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -145,8 +145,7 @@ const DEFERRED = [
 // zip next to index.html, and range requests can't be stored reliably).
 const SKIP = /\.(zip|weathersandbox|mp4|webm)$/i;
 
-// The LAN helper's endpoints answer with live weather-station data; a cached
-// reply would be a stale observation, so they always go to the network.
+// Dynamic API routes are never pulled into the static shell cache.
 const API = /(^|\/)api\//;
 
 const SHELL_PATHS = new Set(

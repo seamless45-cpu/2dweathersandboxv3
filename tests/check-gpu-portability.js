@@ -39,7 +39,7 @@ assert.match(app,/gl\.uniform1i\(gl\.getUniformLocation\(lightningLocationProgra
 assert.match(app,/gl\.uniform4f\(gl\.getUniformLocation\(precipitationProgram, 'precipFixedChannelScales'\)/);
 assert.match(app,/gl\.uniform1f\(getUniformLoc\(universalDisplayProgram, 'fixedPointScale'\)/);
 assert.match(boundary,/precipFeedback \*= precipFixedChannelScales;/); // plain path for SNORM tiers
-assert.match(boundary,/if \(fixedPointFeedback\)\s*precipDeposition \*= vec2\(precipFixedDepositionScale\)/);
+assert.match(boundary,/if \(fixedPointFeedback\)\s*precipDeposition \*= vec3\(precipFixedDepositionScale\)/);
 assert.match(boundary,/uniform vec4 precipFixedChannelScales/);
 assert.match(boundary,/uniform float precipFixedDepositionScale/);
 assert.match(boundary,/uniform bool precipUnormSigned/);

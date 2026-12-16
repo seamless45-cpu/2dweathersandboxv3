@@ -2,7 +2,7 @@
 precision highp float;
 
 in vec4 feedback;
-in vec2 deposition;
+in vec3 deposition;
 in float isStrike;
 
 layout(location = 0) out vec4 feedbackOut;
@@ -13,7 +13,7 @@ layout(location = 2) out vec4 rainDepositionAccumulationOut;
 // into non-negative halves so ONE+ONE UNORM blending round-trips the signed
 // sum exactly:
 //   attachment 0: R heatPlus  G heatMinus  B vaporPlus  A vaporMinus
-//   attachment 1: R rainDep   G snowDep    B 0          A mass
+//   attachment 1: R rainDep   G snowDep    B hailDep    A mass
 //   attachment 2: R rainAccum (persistent gauge, unchanged)
 uniform bool precipUnormSigned;
 uniform vec4 precipFixedChannelScales;  // x/y heat scale (R/G), z/w vapor scale (B/A) on the UNORM tier
@@ -30,7 +30,7 @@ void main() // simply pass through (UNORM tier: split the signed channels)
                          feedback.y / precipFixedChannelScales.y,
                          feedback.z / precipFixedChannelScales.z,
                          feedback.w / precipFixedChannelScales.w);
-      depositionOut = vec4(deposition / precipFixedDepositionScale, 0.0, 0.0);
+      depositionOut = vec4(deposition / precipFixedDepositionScale, 0.0);
       rainDepositionAccumulationOut = vec4(0.0);
       return;
     }
@@ -38,12 +38,12 @@ void main() // simply pass through (UNORM tier: split the signed channels)
                        max(-feedback.y, 0.0) / precipFixedChannelScales.y, // heat-
                        max(feedback.z, 0.0) / precipFixedChannelScales.z,  // vapor+
                        max(-feedback.z, 0.0) / precipFixedChannelScales.w); // vapor-
-    depositionOut = vec4(deposition / precipFixedDepositionScale, 0.0,
+    depositionOut = vec4(deposition / precipFixedDepositionScale,
                          max(feedback.x, 0.0) / precipUnormMassScale);    // mass
     rainDepositionAccumulationOut = vec4(deposition.x / precipFixedDepositionScale, 0.0, 0.0, 0.0);
     return;
   }
   feedbackOut = feedback;
-  depositionOut = vec4(deposition, 0.0, 0.0);
+  depositionOut = vec4(deposition, 0.0);
   rainDepositionAccumulationOut = vec4(deposition.x, 0.0, 0.0, 0.0);
 }

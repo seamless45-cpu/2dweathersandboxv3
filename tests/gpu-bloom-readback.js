@@ -87,13 +87,19 @@ const fs = require("fs"),
         return f;
       }
       let currentProgram = program(current);
-      // Niels747's unmodified bright pass: a single scene sample times 0.02.
+      // Thresholded knee-compressed bright pass: zero below 1.05, soft-knee above.
       let upstreamProgram = program(`#version 300 es
 precision highp float;
 uniform sampler2D hdrTex;
 in vec2 texCoord;
 out vec3 fragmentColor;
-void main() { fragmentColor = texture(hdrTex, texCoord).rgb * 0.02; }`);
+void main() {
+  vec3 c = texture(hdrTex, texCoord).rgb;
+  float peak = max(c.r, max(c.g, c.b));
+  float excess = max(peak - 1.05, 0.0);
+  float gain = excess > 0.0 ? (excess / peak) / (1.0 + excess / 140.0) * 0.025 : 0.0;
+  fragmentColor = c * gain;
+}`);
       function render(p, ratio, uniform, mode = "lightning") {
         const n = 64,
           d = n / ratio;
@@ -101,12 +107,13 @@ void main() { fragmentColor = texture(hdrTex, texCoord).rgb * 0.02; }`);
         for (let y = 0; y < n; y++)
           for (let x = 0; x < n; x++) {
             let k = (y * n + x) * 4;
-            if (uniform || x === 32) data.set([1000, 450, 200, 1000], k);
+            if (uniform || x === 32) data.set(mode === "sky" ? [0.85, 0.90, 1.0, 1] : [1000, 450, 200, 1000], k);
           }
         const scene = new Float32Array(data.length), lightning = new Float32Array(data.length);
         for (let i=0; i<data.length; i+=4) {
           if (data[i] === 0) continue;
-          if (mode === "other" || mode === "fallback") scene.set([1000,450,200,1], i);
+          if (mode === "sky") scene.set([0.85, 0.90, 1.0, 1], i);
+          else if (mode === "other" || mode === "fallback") scene.set([1000,450,200,1], i);
           else if (mode === "mixed") { scene.set([1500,1500,1500,1], i); lightning.set([1000,450,200,1000], i); }
           else {scene.set([1000,450,200,1], i); lightning.set([1000,450,200,1000], i);}
         }
@@ -146,6 +153,7 @@ void main() { fragmentColor = texture(hdrTex, texCoord).rgb * 0.02; }`);
             uniform,
             output: render(currentProgram, ratio, uniform),
             upstream: render(upstreamProgram, ratio, uniform),
+            sky: render(currentProgram, ratio, true, "sky"),
             error: gl.getError(),
           });
       const factory = new Function(
@@ -184,9 +192,9 @@ void main() { fragmentColor = texture(hdrTex, texCoord).rgb * 0.02; }`);
     { current, helper },
   );
   console.log(JSON.stringify(result, null, 2));
-  if (result.bloom.some(x => x.error || x.output.some((v,i) => Math.abs(v-x.upstream[i]) > 0.001)) ||
+  if (result.bloom.some(x => x.error || x.output.some((v,i) => Math.abs(v-x.upstream[i]) > 0.001) || x.sky.some(v => Math.abs(v) > 1e-6)) ||
       result.counts.some(x => x.error || x.count !== (x.compact ? 2 : 7)))
-    throw Error("upstream bright-pass or precipitation regression");
+    throw Error("bright-pass threshold or precipitation regression");
   await b.close();
 })().catch((e) => {
   console.error(e);

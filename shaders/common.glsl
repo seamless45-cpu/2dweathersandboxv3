@@ -48,6 +48,7 @@ precision highp isampler2D;
 // water texture: RGBA32F
 #define TOTAL 0         // Vapor + cloud water             >= 0
 #define CLOUD 1         // cloud water                     >= 0
+#define GROUND_HAIL 1   // ground hail accumulation in cm    0 to 2000 (inside wall)
 #define PRECIPITATION 2 // precipitation in air            >= 0
 #define SOIL_MOISTURE 2 // moisture in surface             >= 0
 #define SMOKE 3         // smoke/dust in air               >= 0 for smoke/dust
@@ -129,6 +130,7 @@ precision highp isampler2D;
 // Precipitation deposition
 #define RAIN_DEPOSITION 0
 #define SNOW_DEPOSITION 1
+#define HAIL_DEPOSITION 2
 
 
 float finiteClamp(float value, float fallback, float minValue, float maxValue)

@@ -3,7 +3,7 @@ const assert=require('assert'),fs=require('fs');
 const shader=fs.readFileSync('shaders/fragment/isolateBrightPartsShader.frag','utf8');
 const app=fs.readFileSync('app.js','utf8');
 assert.match(shader,/texture\(hdrTex, texCoord\)\.rgb/);
-assert.match(shader,/outputCol \*= 0\.02/);
+assert.match(shader,/max\(peak - 1\.05, 0\.0\)/);
 assert.match(shader,/if \(any\(isnan\(outputCol\)\) \|\| any\(isinf\(outputCol\)\)\)/);
 assert.match(app,/if \(guiControls\.bloomEnabled\) \{/);
 // Upstream's single bilinear sample can miss a narrow channel at large

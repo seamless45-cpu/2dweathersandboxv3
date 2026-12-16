@@ -29,7 +29,7 @@ check('precipitation vertex shader declares the brush uniforms',
   /uniform bool precipBrushWrap;/.test(precipVert));
 check('inactive droplets inside the brush spawn directly without cloud cover',
   /bool painted = false;/.test(precipVert) &&
-  /if \(precipBrushActive == 1 && base\[TEMPERATURE\] < 500\. && precipBrush\.w > 0\.0\)/.test(precipVert) &&
+  /if \(precipBrushActive == 1 && water\[TOTAL\] < 1000\. && base\[TEMPERATURE\] < 500\. && precipBrush\.w > 0\.0\)/.test(precipVert) &&
   /if \(painted\) \{/.test(precipVert) &&
   /newMass\[WATER\] = initalMass;\s*\/\/ rain/.test(precipVert) &&
   /newMass\[ICE\] = initalMass;\s*\/\/ snow/.test(precipVert));

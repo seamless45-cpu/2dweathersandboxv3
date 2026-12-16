@@ -603,7 +603,8 @@ const radToDeg = 57.2957795;
 const kmToMil = 0.62137;
 const mToFt = 3.28084;
 
-const saveFileVersionID = 263574036; // Uint32 id to check if save file is compatible
+const saveFileVersionID = 263574037; // Uint32 id to check if save file is compatible
+const COMPATIBLE_SAVE_VERSION_V1 = 263574036;
 
 const guiControls_default = {
   vorticity : 0.005,
@@ -628,7 +629,7 @@ const guiControls_default = {
   subZeroThreshold : 0.005, // 0.01
   spawnChance : 0.00005,    // 30. 10 to 50
   snowDensity : 0.2,        // 0.3
-  fallSpeed : 1.0, // multiplier on drag-limited terminal velocity (1.0 = physical)
+  fallSpeed : 0.0005,       // upstream niels747 fall speed coefficient
   growthRate0C : 0.0001,    // 0.0005
   growthRate_30C : 0.001,   // 0.01
   freezingRate : 0.01,
@@ -699,7 +700,7 @@ const guiControls_default = {
   fullscreenMode : false,
   cameraShakeEnabled : true,
   showWeatherStations : true,
-  shareWeatherDataToLan : false,
+  showStormLabels : true,
   sound : true,
   dryLapseRate : 10.0,     // Real: 9.8 degrees / km
   simHeight : 12000,       // meters
@@ -782,7 +783,8 @@ function lightningRodPreviewRadius(isSuper)
 function setBrushCursor(program, cursorType, cursorX, cursorY)
 {
   cursorX = guiControls.wrapHorizontally ? mod(cursorX, 1.0) : clamp(cursorX, 0.0, 1.0);
-  const cursorRadius = cursorType >= 7.0 ? 8.0 : // tornado funnel cloud-base radius, in cells
+  const cursorRadius = cursorType >= 8.0 ? clamp(680.0 / cellHeight, 8.0, 64.0) : // power line pylon height, in cells
+                       cursorType >= 7.0 ? 8.0 : // tornado funnel cloud-base radius, in cells
                        cursorType >= 6.0 ? vaporTipRadiusCells() :
                        cursorType >= 4.0 ? lightningRodPreviewRadius(cursorType >= 5.0) : guiControls.brushSize * 0.5;
   gl.uniform4f(getUniformLoc(program, 'cursor'), cursorX, cursorY, cursorRadius, cursorType);
@@ -2745,53 +2747,6 @@ class Weatherstation
 
   getYpos() { return this.#y; }
 
-  toShareData()
-  {
-    return {
-      id : this.#id,
-      position : {
-        xCell : this.#x,
-        yCell : this.#y,
-        xMeters : this.#x * cellHeight,
-        altitudeMeters : this.#y * cellHeight
-      },
-      observedAt : this.#time || null,
-      surfaceType : this.#isOnLand ? 'land' : this.#isOnWater ? 'water' : 'air',
-      airTemperatureC : Number.isFinite(this.#temperature) ? this.#temperature : null,
-      nearSurfaceAirTemperatureC : Number.isFinite(this.#nearSurfaceAirTemperature) ?
-        this.#nearSurfaceAirTemperature : null,
-      dewPointC : Number.isFinite(this.#dewpoint) ? this.#dewpoint : null,
-      relativeHumidityPercent : Number.isFinite(this.#relativeHumd) ? this.#relativeHumd : null,
-      windSpeedMetersPerSecond : Number.isFinite(this.#velocity) ? this.#velocity : null,
-      groundTemperatureC : null,
-      waterTemperatureC : this.#isOnWater && Number.isFinite(this.#waterTemperature) ? this.#waterTemperature : null,
-      soilMoistureMm : this.#isOnLand && Number.isFinite(this.#soilMoisture) ? this.#soilMoisture : null,
-      snowDepthCm : this.#isOnLand && Number.isFinite(this.#snowHeight) ? this.#snowHeight : null,
-      snowDepthChangeThisSampleCm : Number.isFinite(this.#snowDepthChangeCm) ?
-        this.#snowDepthChangeCm : null,
-      snowDepthChangeLastHourCm : Number.isFinite(this.#snowDepthChangeLastHourCm) ?
-        this.#snowDepthChangeLastHourCm : null,
-      rainRateMmPerHour : Number.isFinite(this.#rainRate) ? this.#rainRate : null,
-      rainSinceLastSampleMm : Number.isFinite(this.#rainIntervalMm) ? this.#rainIntervalMm : null,
-      rainTipsSinceLastSample : Number.isFinite(this.#rainIntervalTips) ? this.#rainIntervalTips : null,
-      rainBucketWaterMm : Number.isFinite(this.#rainBucketWaterMm) ? this.#rainBucketWaterMm : null,
-      rainTotalLastHourMm : Number.isFinite(this.#hourlyRainTotal) ? this.#hourlyRainTotal : null,
-      rainTotalLast24HoursMm : Number.isFinite(this.#dailyRainTotal) ? this.#dailyRainTotal : null,
-      peakRainRateLastHourMmPerHour : Number.isFinite(this.#peakHourlyRainRate) ?
-        this.#peakHourlyRainRate : null,
-      rainDurationMinutes : Number.isFinite(this.#rainDurationMinutes) ? this.#rainDurationMinutes : null,
-      airQualityIndex : Number.isFinite(this.#airQuality) ? this.#airQuality : null,
-      cloudCoverPercent : Number.isFinite(this.#cloudCoverFraction) ?
-        this.#cloudCoverFraction * 100 : null,
-      cloudCoverOktas : Number.isFinite(this.#cloudOktas) ? this.#cloudOktas : null,
-      cloudCeilingMeters : Number.isFinite(this.#cloudCeilingMeters) ? this.#cloudCeilingMeters : null,
-      skyCondition : this.#skyCondition,
-      weatherIcon : this.getWeatherIcon(),
-      solarPowerWattsPerSquareMeter : Number.isFinite(this.#solarPower) ? this.#solarPower : null,
-      netInfraredPowerWattsPerSquareMeter : Number.isFinite(this.#netIRpow) ? this.#netIRpow : null
-    };
-  }
-
   calculateOverheadClouds(waterColumnData, wallColumnData, width, height, stationLocalX, surfaceY, cellHeightMeters)
   {
     const fovRadius = stationCloudCoverRadiusCells;
@@ -3077,6 +3032,29 @@ var lastLightningGeneratorScanIteration = -1e9;
 const SUPER_LIGHTNING_ROD_REACH_MULT = 2.5;
 const lightningRodStatus = { placed : '0 (0 hits)' };
 const vaporGeneratorStatus = { placed : '0' };
+const MAX_POWER_LINES = 64;
+let powerLines = [];
+let loadedPowerLines = [];
+let powerLinesVersion = 0;
+let lastPowerLineTip = null;
+const powerLineStatus = { placed : '0 (0 faults)' };
+let activeStormCells = [];
+let activeMicrobursts = [];
+var stormLabelScanReadback = { batch : null, syncCapable : true };
+let lastStormScanIteration = -1e9;
+let lastStormScanTime = -Infinity;
+
+function updatePowerLineStatus()
+{
+  let spans = 0;
+  let faults = 0;
+  for (const p of powerLines) {
+    if (p.y2 >= 0) spans++;
+    if (p.state >= 0.5) faults++;
+  }
+  powerLineStatus.placed = powerLines.length + ' (' + spans + ' span' + (spans === 1 ? '' : 's') +
+    (faults ? ', ' + faults + ' fault' + (faults === 1 ? '' : 's') : '') + ')';
+}
 
 function updateLightningRodStatus()
 {
@@ -3186,7 +3164,8 @@ async function startSimulationFromUserAction()
 
     const versionBuffer = await file.slice(0, Uint32Array.BYTES_PER_ELEMENT).arrayBuffer();
     const version = new DataView(versionBuffer).getUint32(0, true);
-    if (version != saveFileVersionID && version != 1939327491) {
+    const hasStructuredMetadata = version == saveFileVersionID || version == COMPATIBLE_SAVE_VERSION_V1;
+    if (!hasStructuredMetadata && version != 1939327491) {
       alert('Incompatible file!');
       fileInput.value = '';
       loadingBar?.remove();
@@ -3226,8 +3205,9 @@ async function startSimulationFromUserAction()
     const precipitation = readArray(Float32Array, loadedDropletCount * 5, 'precipitation data');
     let loadedStationPositions = new Int16Array(0);
     let loadedSettings = null;
+    loadedPowerLines = [];
 
-    if (version == saveFileVersionID) {
+    if (hasStructuredMetadata) {
       const stationCount = readArray(Uint16Array, 1, 'weather station count')[0];
       loadedStationPositions = readArray(Int16Array, stationCount * 2, 'weather station positions');
       for (let stationIndex = 0; stationIndex < stationCount; stationIndex++) {
@@ -3256,7 +3236,7 @@ async function startSimulationFromUserAction()
     console.log('File versionID: ' + version);
     console.log('sim_res_x: ' + sim_res_x);
     console.log('sim_res_y: ' + sim_res_y);
-    if (version != saveFileVersionID)
+    if (!hasStructuredMetadata)
       alert('Save File from older version, settings will not be loaded');
 
     await mainScript(baseTexture, waterTexture, wallTexture, precipitation);
@@ -3454,12 +3434,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // loaded save file) starts without any.
   lightningRods = [];
   tornadoes = [];
+  powerLines = [];
+  lastPowerLineTip = null;
+  activeStormCells = [];
+  activeMicrobursts = [];
   lastTornadoScanIteration = -1e9;
   lastTornadoScanTime = -Infinity;
+  lastStormScanIteration = -1e9;
+  lastStormScanTime = -Infinity;
   lastTornadoGenesisIteration = -1e9;
   lightningRodsVersion++;
+  powerLinesVersion++;
   lightningRodCaptures = 0;
   updateLightningRodStatus();
+  updatePowerLineStatus();
   const artificialLightningStatus = { status : 'Ready' };
 
   let loadedShaderCount = 0;
@@ -3469,13 +3457,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   let lastSaveTime = new Date();
   let weatherStationsVisibilityController;
-  let weatherShareStatusController;
-  const weatherShareStatus = { status : 'Off' };
-  let weatherShareRevision = 0;
-  let weatherShareRequestInProgress = false;
-  let lastWeatherShareErrorLogTime = 0;
-  let nextWeatherShareAttemptTime = 0;
-  let weatherShareRetryDelayMs = 1000;
+  let stormLabelsVisibilityController;
   let currentPerformanceReadouts;
   let currentPerformanceReadoutControllers;
   let currentPerformanceScoreIcon;
@@ -3553,103 +3535,141 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       weatherStationsVisibilityController.updateDisplay();
   }
 
-  function updateWeatherShareStatus(status)
-  {
-    weatherShareStatus.status = status;
-    if (weatherShareStatusController)
-      weatherShareStatusController.updateDisplay();
-  }
+  let stormLabelsLayer = null;
+  let stormLabelNodes = [];
 
-  function createWeatherDataSnapshot()
+  function getStormLabelsLayer()
   {
-    return {
-      schemaVersion : 1,
-      generatedAt : new Date().toISOString(),
-      simulationTime : simDateTime instanceof Date && Number.isFinite(simDateTime.getTime()) ?
-        simDateTime.toISOString() : null,
-      simulation : {
-        resolutionX : sim_res_x,
-        resolutionY : sim_res_y,
-        cellSizeMeters : cellHeight,
-        worldWidthMeters : sim_res_x * cellHeight,
-        worldHeightMeters : sim_height,
-        wrapsHorizontally : guiControls.wrapHorizontally
-      },
-      units : {
-        temperature : 'degrees Celsius',
-        windSpeed : 'meters per second',
-        precipitation : 'millimeters',
-        altitude : 'meters',
-        soilMoisture : 'millimeters',
-        snowDepth : 'centimeters',
-        cloudCover : 'percent and oktas',
-        solarAndInfraredPower : 'watts per square meter'
-      },
-      stations : weatherStations.map(station => station.toShareData())
-    };
-  }
-
-  async function sendWeatherDataSharingState(enabled)
-  {
-    const revision = ++weatherShareRevision;
-    const body = enabled ?
-      {enabled, revision, snapshot : createWeatherDataSnapshot()} :
-      {enabled, revision};
-    const requestController = new AbortController();
-    const requestTimeout = setTimeout(() => requestController.abort(), 3000);
-
-    try {
-      const response = await fetch('http://127.0.0.1:8000/api/publish', {
-        method : 'POST',
-        headers : {'Content-Type' : 'application/json'},
-        body : JSON.stringify(body),
-        signal : requestController.signal
-      });
-      const responseText = await response.text();
-      let result = {};
-      if (responseText) {
-        try {
-          result = JSON.parse(responseText);
-        } catch {
-          if (response.ok)
-            throw new Error('LAN sharing server returned invalid JSON.');
-        }
-      }
-      if (!response.ok)
-        throw new Error(result.error || `LAN sharing request failed with HTTP ${response.status}. ${responseText}`);
-      if (revision === weatherShareRevision) {
-        weatherShareRetryDelayMs = 1000;
-        nextWeatherShareAttemptTime = 0;
-        updateWeatherShareStatus(enabled ?
-          `Live: ${weatherStations.length} station(s)` : 'Off');
-      }
-    } catch (error) {
-      if (revision === weatherShareRevision) {
-        updateWeatherShareStatus(enabled ? 'Unavailable; check server and console' : 'Off');
-        const now = Date.now();
-        if (now - lastWeatherShareErrorLogTime >= 10000) {
-          console.error('Could not update the LAN weather data server.', error);
-          lastWeatherShareErrorLogTime = now;
-        }
-      }
-      if (enabled && revision === weatherShareRevision) {
-        nextWeatherShareAttemptTime = Date.now() + weatherShareRetryDelayMs;
-        weatherShareRetryDelayMs = Math.min(weatherShareRetryDelayMs * 2, 30000);
-      }
-    } finally {
-      clearTimeout(requestTimeout);
+    if (!stormLabelsLayer) {
+      stormLabelsLayer = document.createElement('div');
+      stormLabelsLayer.id = 'stormLabelsLayer';
+      stormLabelsLayer.setAttribute('aria-label', 'Storm cell labels');
+      document.body.appendChild(stormLabelsLayer);
     }
+    return stormLabelsLayer;
   }
 
-  function publishWeatherDataIfEnabled()
+  function setStormLabelsVisible(visible)
   {
-    if (!guiControls.shareWeatherDataToLan || weatherShareRequestInProgress ||
-        Date.now() < nextWeatherShareAttemptTime)
+    if (guiControls)
+      guiControls.showStormLabels = visible;
+    if (stormLabelsLayer)
+      stormLabelsLayer.style.display = visible ? '' : 'none';
+    if (!visible) {
+      for (const node of stormLabelNodes)
+        node.style.display = 'none';
+    }
+    if (stormLabelsVisibilityController)
+      stormLabelsVisibilityController.updateDisplay();
+  }
+
+  function updateStormLabelsFromScan(columns)
+  {
+    if (Array.isArray(columns?.microbursts))
+      activeMicrobursts = columns.microbursts;
+    else
+      activeMicrobursts = [];
+    if (Array.isArray(columns?.storms))
+      activeStormCells = columns.storms;
+    else
+      activeStormCells = [];
+  }
+
+  function renderStormLabels()
+  {
+    const visible = !SETUP_MODE && guiControls && guiControls.showStormLabels &&
+                    guiControls.displayMode === 'DISP_REAL' && !airplaneMode &&
+                    (activeStormCells.length > 0 || activeMicrobursts.length > 0 || tornadoes.length > 0);
+    if (!visible) {
+      if (stormLabelsLayer)
+        stormLabelsLayer.style.display = 'none';
       return;
-    weatherShareRequestInProgress = true;
-    sendWeatherDataSharingState(true).finally(() => {
-      weatherShareRequestInProgress = false;
-    });
+    }
+    const layer = getStormLabelsLayer();
+    layer.style.display = '';
+    const labels = [];
+    const usedTornadoIds = new Set();
+    for (const cell of activeStormCells) {
+      let badgeText = cell.kind;
+      let badgeClass = cell.badgeClass;
+      // Attach any tornado within 10 cells of this storm cell.
+      for (const t of tornadoes) {
+        const dx = Math.abs(mod(t.x - cell.x + 0.5, 1.0) - 0.5) * sim_res_x;
+        if (dx <= 12) {
+          usedTornadoIds.add(t.id);
+          badgeText = (t.isWaterspout ? 'WATERSPOUT ' : 'TORNADO ') + tornadoEfLabel(t.strength);
+          badgeClass = 'storm-label--tornadic';
+          break;
+        }
+      }
+      const meta = cell.downMs >= 14
+        ? ('↓ ' + Math.round(cell.downMs) + ' m/s')
+        : (cell.upMs >= 6 ? ('↑ ' + Math.round(cell.upMs) + ' m/s') : '');
+      labels.push({ x : cell.x, row : cell.labelRow, title : badgeText, meta, badgeClass });
+    }
+    for (const mb of activeMicrobursts) {
+      const covered = labels.some(l => Math.abs(mod(l.x - mb.x + 0.5, 1.0) - 0.5) * sim_res_x <= 10 &&
+                                       l.badgeClass === 'storm-label--microburst');
+      if (!covered) {
+        labels.push({
+          x : mb.x,
+          row : mb.cloudBaseRow,
+          title : 'MICROBURST',
+          meta : '↓ ' + Math.round(mb.downdraftMs) + ' m/s',
+          badgeClass : 'storm-label--microburst',
+        });
+      }
+    }
+    for (const t of tornadoes) {
+      if (usedTornadoIds.has(t.id))
+        continue;
+      labels.push({
+        x : t.x,
+        row : Math.min(sim_res_y - 6, Math.round(t.topY * sim_res_y) + 4),
+        title : (t.isWaterspout ? 'WATERSPOUT ' : 'TORNADO ') + tornadoEfLabel(t.strength),
+        meta : '',
+        badgeClass : 'storm-label--tornadic',
+      });
+    }
+
+    const displayW = getCanvasDisplayWidth();
+    const displayH = getCanvasDisplayHeight();
+    let idx = 0;
+    for (const item of labels) {
+      if (idx >= 12)
+        break;
+      const cellX = item.x * sim_res_x - 0.5;
+      let screenX = simToScreenX(cellX);
+      if (guiControls.wrapHorizontally) {
+        const candidates = [simToScreenX(cellX - sim_res_x), screenX, simToScreenX(cellX + sim_res_x)];
+        screenX = candidates.reduce((best, cur) =>
+          Math.abs(cur - displayW * 0.5) < Math.abs(best - displayW * 0.5) ? cur : best, candidates[0]);
+      }
+      const screenY = clamp(simToScreenY(item.row) - 18, 22, displayH - 36);
+      if (screenX < -120 || screenX > displayW + 120)
+        continue;
+      let node = stormLabelNodes[idx];
+      if (!node) {
+        node = document.createElement('div');
+        node.className = 'storm-cell-label';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'storm-cell-label-title';
+        const metaEl = document.createElement('span');
+        metaEl.className = 'storm-cell-label-meta';
+        node.appendChild(titleEl);
+        node.appendChild(metaEl);
+        layer.appendChild(node);
+        stormLabelNodes.push(node);
+      }
+      node.style.display = '';
+      node.className = 'storm-cell-label ' + item.badgeClass;
+      node.firstChild.textContent = item.title;
+      node.lastChild.textContent = item.meta ? ' · ' + item.meta : '';
+      node.style.transform = 'translate(' + Math.round(screenX) + 'px,' + Math.round(screenY) + 'px) translate(-50%,-100%)';
+      idx++;
+    }
+    for (; idx < stormLabelNodes.length; idx++)
+      stormLabelNodes[idx].style.display = 'none';
   }
 
   function updateCurrentPerformanceDisplay()
@@ -4849,7 +4869,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     async loadImages() { this.#panelImg = await loadImage('resources/img/Panel.png'); }
 
-    async display(pitchAngle, airAngle, altitude, radarAltitude, IAS, trueVel, OAT_C, throttle, N1, elevator, targetPitch, autopilotEn, gearStatus, runwayPointer, vecToRunway, brake)
+    async display(pitchAngle, airAngle, altitude, radarAltitude, IAS, trueVel, OAT_C, throttle, N1, elevator, targetPitch, autopilotEn, gearStatus, runwayPointer, vecToRunway, brake, hazardText = '')
     {
       let ctx = this.#instrumentCanvas.getContext('2d');
       let width = this.#instrumentCanvas.width - 50;
@@ -5127,6 +5147,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         ctx.fillText('BRAKE', 340, 640);
       }
 
+      if (hazardText) {
+        ctx.fillStyle = /STRIKE|TORNADO|WINDSHEAR/.test(hazardText) ? '#FF3B30' : '#FFCC00';
+        ctx.fillText(hazardText, 220, 595);
+      }
+
       ctx.fillStyle = '#AAA';
       ctx.fillText('ELE: ' + elevator.toFixed(2), 500, 640);
     }
@@ -5272,8 +5297,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     #gearStatus; // UP EXTENDING DOWN RETRACTING
     #autopilotEnabled;
     #baseSample = new Float32Array(4 * 2 * 2);
+    #waterSample = new Float32Array(4);
     #wallSample = new Int8Array(4 * 3 * 1);
     #runwayWallSample = null;
+    #icingLoad = 0.0;
+    #hazardAlert = '';
+    #hazardAlertUntil = -1;
 
     jetEngine;
 
@@ -5385,6 +5414,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       cam.tarZoom = 100.0;
 
       this.jetEngine = new JetEngine();
+      this.#icingLoad = 0.0;
+      this.#hazardAlert = '';
+      this.#hazardAlertUntil = -1;
       soundSystem.jetEngineSound.start();
     }
 
@@ -5406,6 +5438,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     {
       airplaneMode = false;
       this.#framesSinceCrash = -1;
+      this.#icingLoad = 0.0;
+      this.#hazardAlert = '';
+      this.#hazardAlertUntil = -1;
       this.phys.pos.x = -99.0;
       this.phys.pos.y = -99.0;
       this.#camFollow = false;
@@ -5518,10 +5553,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       this.#OAT = temperature;
 
-      // gl.readBuffer(gl.COLOR_ATTACHMENT1); // watertexture
-      // var waterTextureValues = new Float32Array(4);
-      // gl.readPixels(Xpos, Ypos, 1, 1, gl.RGBA, gl.FLOAT, waterTextureValues);
-      // let dewpoint = KtoC(dewpoint(waterTextureValues[0]));
+      gl.readBuffer(gl.COLOR_ATTACHMENT1); // watertexture: (total, cloud, precip/ice, smoke/snow)
+      var waterTextureValues = this.#waterSample;
+      gl.readPixels(Xpos, Ypos, 1, 1, gl.RGBA, gl.FLOAT, waterTextureValues);
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, wallFrameBuff);
       gl.readBuffer(gl.COLOR_ATTACHMENT2);
@@ -5648,6 +5682,112 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       let dynamicPressMult = relIndVel.magSq(); // dynamic pressure
       let liftForce = this.Cl(AOA) * dynamicPressMult * 800.0;
       let dragForce = this.Cd(AOA) * dynamicPressMult * 800.0;
+
+      // Atmospheric weather & infrastructure hazards: airframe icing, hail, windshear/tornado turbulence, lightning & wire strikes
+      const simXNorm = mod((Xpos + fractX) / sim_res_x, 1.0);
+      const simYNorm = clamp((Ypos + fractY) / sim_res_y, 0.0, 0.999999);
+      const cloudWater = Number.isFinite(waterTextureValues[1]) ? waterTextureValues[1] : 0.0;
+      const precipWater = Number.isFinite(waterTextureValues[2]) ? waterTextureValues[2] : 0.0;
+      if (this.#OAT >= -22.0 && this.#OAT <= 1.0 && cloudWater > 0.15) {
+        this.#icingLoad = Math.min(1.0, this.#icingLoad + 0.0025 * cloudWater);
+      } else {
+        this.#icingLoad = Math.max(0.0, this.#icingLoad - (this.#OAT > 2.0 ? 0.008 : 0.001));
+      }
+      liftForce *= (1.0 - 0.35 * this.#icingLoad);
+      dragForce *= (1.0 + 0.55 * this.#icingLoad);
+
+      let frameHazard = '';
+      if (this.#icingLoad >= 0.30)
+        frameHazard = 'ICING';
+
+      // Heavy precipitation / subfreezing hail turbulence
+      if (precipWater > 0.35 && this.#OAT < 3.0) {
+        const hailSeverity = Math.min(1.0, (precipWater - 0.35) * 1.4);
+        this.phys.aVel += (Math.random() - 0.5) * 0.025 * hailSeverity;
+        dragForce *= 1.0 + 0.25 * hailSeverity;
+        frameHazard = 'HAIL';
+      }
+
+      // Vertical wind shear / microburst downdraft turbulence in flight
+      const vyRaw = Math.abs(Vy);
+      if (!this.#gearOnGround && vyRaw > 0.085) {
+        this.phys.aVel += (Math.random() - 0.5) * 0.03 * Math.min(vyRaw / 0.15, 1.5);
+        frameHazard = 'WINDSHEAR';
+      }
+
+      // Tornado vortex encounter
+      for (const t of tornadoes) {
+        const dxCells = (guiControls.wrapHorizontally
+          ? Math.abs(mod(simXNorm - t.x + 0.5, 1.0) - 0.5)
+          : Math.abs(simXNorm - t.x)) * sim_res_x;
+        if (dxCells <= 9.0 && simYNorm >= t.baseY - 0.02 && simYNorm <= t.topY + 0.04) {
+          const proximity = (1.0 - dxCells / 9.0) * clamp(t.strength, 0.15, 1.0);
+          this.phys.applyForce(new Vec2D((Math.random() - 0.5) * 2800000.0 * proximity, (Math.random() - 0.35) * 2400000.0 * proximity));
+          this.phys.aVel += (Math.random() - 0.5) * 0.09 * proximity;
+          frameHazard = 'TORNADO';
+          break;
+        }
+      }
+
+      // Direct lightning proximity flash
+      for (let slot = 0; slot < numLightningSlots; slot++) {
+        const startIter = lightningDataValues[slot * 4 + 2];
+        if (startIter <= 0 || iterNum - startIter > 25 || iterNum < startIter)
+          continue;
+        const strikeX = lightningDataValues[slot * 4];
+        const dxCells = (guiControls.wrapHorizontally
+          ? Math.abs(mod(simXNorm - strikeX + 0.5, 1.0) - 0.5)
+          : Math.abs(simXNorm - strikeX)) * sim_res_x;
+        if (dxCells < 3.5 && simYNorm <= lightningDataValues[slot * 4 + 1]) {
+          this.throttle = Math.max(0.0, this.throttle * 0.96);
+          frameHazard = 'LIGHTNING';
+          break;
+        }
+      }
+
+      // Power-line wire / pylon strike at low altitude
+      if (powerLines.length > 0 && heightAboveGround < 250.0) {
+        for (const p of powerLines) {
+          const pylonDx = (guiControls.wrapHorizontally
+            ? Math.abs(mod(simXNorm - p.x1 + 0.5, 1.0) - 0.5)
+            : Math.abs(simXNorm - p.x1)) * sim_res_x;
+          let hitWire = pylonDx < 1.3 && simYNorm >= p.y1 && simYNorm <= p.y1 + p.pylonH;
+          if (!hitWire && p.y2 >= 0.0 && p.state < 1.5) {
+            const spanDx = guiControls.wrapHorizontally ? (mod(p.x2 - p.x1 + 0.5, 1.0) - 0.5) : (p.x2 - p.x1);
+            if (Math.abs(spanDx) > 1e-5) {
+              const midX = guiControls.wrapHorizontally ? mod(p.x1 + 0.5 * spanDx, 1.0) : (p.x1 + 0.5 * spanDx);
+              const dxMid = guiControls.wrapHorizontally ? (mod(simXNorm - midX + 0.5, 1.0) - 0.5) : (simXNorm - midX);
+              if (Math.abs(dxMid) <= Math.abs(0.5 * spanDx)) {
+                const u = 0.5 + dxMid / spanDx;
+                const wireTop = p.y1 + p.pylonH * 0.90 + (p.y2 - p.y1) * u - p.sag * 4.0 * u * (1.0 - u);
+                const wireLow = wireTop - p.pylonH * 0.16;
+                if (simYNorm >= wireLow - 0.6 / sim_res_y && simYNorm <= wireTop + 0.6 / sim_res_y)
+                  hitWire = true;
+              }
+            }
+          }
+          if (hitWire) {
+            p.state = 2;
+            p.arcGlow = 1.0;
+            p.arcUntilIter = iterNum + 65;
+            powerLinesVersion++;
+            updatePowerLineStatus();
+            frameHazard = 'WIRE STRIKE';
+            guiControls.IterPerFrame = 1;
+            guiControls.auto_IterPerFrame = false;
+            this.#framesSinceCrash = 0;
+            soundSystem.jetEngineSound.stop();
+            break;
+          }
+        }
+      }
+
+      if (frameHazard) {
+        this.#hazardAlert = frameHazard;
+        this.#hazardAlertUntil = iterNum + 45;
+      } else if (iterNum > this.#hazardAlertUntil) {
+        this.#hazardAlert = '';
+      }
 
       // console.log(Math.round(liftForce, 1), Math.round(dragForce, 1));
       // console.log((liftForce / dragForce).toFixed(1));
@@ -5815,7 +5955,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       this.#instrumentPanel.display(this.phys.angle * radToDeg, this.#relVelAngle * radToDeg, this.phys.pos.y, this.#radarAltitude, this.#IAS, this.phys.vel, this.#OAT, this.throttle * 100.0,
                                     this.jetEngine.N1, this.elevator, this.#autopilot.targetPitch, this.#autopilotEnabled, this.#gearStatus, vecToRunway.angle() * radToDeg, vecToRunway,
-                                    this.#braking);
+                                    this.#braking, this.#hazardAlert);
     }
   }
 
@@ -6000,7 +6140,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       }
     }
   }
-  guiControls.shareWeatherDataToLan = false;
 
   function setGuiUniforms()
   { // set all uniforms to new values
@@ -6065,6 +6204,32 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     delete parsedGuiControls.complexChargeSeparation;
     delete parsedGuiControls.chargeParticleLightning;
     delete parsedGuiControls.showChargeParticles;
+    if (Array.isArray(parsedGuiControls._powerLines)) {
+      powerLines = parsedGuiControls._powerLines
+        .filter(p => p && Number.isFinite(p.x1) && Number.isFinite(p.y1))
+        .slice(0, MAX_POWER_LINES)
+        .map(p => ({
+          x1 : clamp(Number(p.x1), 0, 0.999999),
+          y1 : clamp(Number(p.y1), 0, 0.999999),
+          x2 : Number.isFinite(p.x2) ? clamp(Number(p.x2), 0, 0.999999) : null,
+          y2 : (Number.isFinite(p.y2) && Number(p.y2) >= 0 && Number.isFinite(p.x2)) ? clamp(Number(p.y2), 0, 0.999999) : -1.0,
+          sag : Number.isFinite(p.sag) ? Math.max(0.0, Number(p.sag)) : 0.008,
+          pylonH : Number.isFinite(p.pylonH) ? clamp(Number(p.pylonH), 0.01, 0.25) : 0.055,
+          state : Number.isFinite(p.state) ? clamp(Number(p.state), 0, 2) : 0,
+          arcGlow : 0.0,
+          arcUntilIter : -1,
+        }));
+      lastPowerLineTip = null;
+      for (let i = powerLines.length - 1; i >= 0; i--) {
+        if (powerLines[i].y2 < 0) {
+          lastPowerLineTip = powerLines[i];
+          break;
+        }
+      }
+      powerLinesVersion++;
+      updatePowerLineStatus();
+    }
+    delete parsedGuiControls._powerLines;
     guiControls = { ...guiControls_default, ...parsedGuiControls }; // load settings object
     const renderQualityScales = RENDER_QUALITY_SCALES;
     if (!Object.prototype.hasOwnProperty.call(renderQualityScales, guiControls.hdrQuality))
@@ -6073,6 +6238,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       guiControls.bloomQuality = guiControls_default.bloomQuality;
     if (!['right', 'left'].includes(guiControls.windPushDirection))
       guiControls.windPushDirection = 'right';
+    if (guiControls.fallSpeed > 0.05 || !Number.isFinite(guiControls.fallSpeed) || guiControls.fallSpeed <= 0.0)
+      guiControls.fallSpeed = guiControls_default.fallSpeed; // migrate legacy 0.4..2.0 drag-multiplier saves
     guiControls.windPushSetTemperature = guiControls.windPushSetTemperature === true;
     guiControls.windPushAirTemperatureC = clamp(Number(guiControls.windPushAirTemperatureC) || 0, -40, 50);
     guiControls.windPushSetHumidity = guiControls.windPushSetHumidity === true;
@@ -6226,6 +6393,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         'Super Lightning Rod' : 'TOOL_SUPER_LIGHTNING_ROD',
         'Lightning Generator' : 'TOOL_LIGHTNING_GENERATOR',
         'Vapor Generator' : 'TOOL_VAPOR_GENERATOR',
+        'Power Line' : 'TOOL_POWER_LINE',
         'Tornado / Waterspout' : 'TOOL_TORNADO',
         'Artificial Lightning' : 'TOOL_ARTIFICIAL_LIGHTNING',
       })
@@ -6300,6 +6468,22 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     UI_folder.add(guiControls, 'tornadoFormation')
       .name('Tornado Formation (Wind + Shear)')
       .listen();
+    updatePowerLineStatus();
+    const powerLineController = UI_folder.add(powerLineStatus, 'placed')
+      .name('Power Lines')
+      .listen();
+    const powerLineInput = powerLineController.domElement.querySelector('input');
+    if (powerLineInput) {
+      powerLineInput.readOnly = true;
+      powerLineInput.title = 'Pick Power Line and click ground to plant transmission pylons and string sagging catenary wires between consecutive pylons. Shift-click or right-click removes the nearest pylon.';
+    }
+    UI_folder.add({ clearPowerLines : function() {
+                      powerLines = [];
+                      lastPowerLineTip = null;
+                      powerLinesVersion++;
+                      updatePowerLineStatus();
+                    } }, 'clearPowerLines')
+      .name('Clear Power Lines');
     const artificialStatusController = UI_folder.add(artificialLightningStatus, 'status')
       .name('Artificial Lightning').listen();
     const artificialStatusInput = artificialStatusController.domElement.querySelector('input');
@@ -6533,7 +6717,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       })
       .name('Snow Density');
 
-    precipitation_folder.add(guiControls, 'fallSpeed', 0.4, 2.0, 0.1)
+    precipitation_folder.add(guiControls, 'fallSpeed', 0.0001, 0.002, 0.0001)
       .onChange(function() {
         gl.useProgram(precipitationProgram);
         gl.uniform1f(gl.getUniformLocation(precipitationProgram, 'fallSpeed'), guiControls.fallSpeed);
@@ -6782,6 +6966,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       .onChange(setWeatherStationsVisible)
       .listen();
     setWeatherStationsVisible(guiControls.showWeatherStations);
+    stormLabelsVisibilityController = performanceFolder.add(guiControls, 'showStormLabels')
+      .name('Storm Cell Labels')
+      .onChange(setStormLabelsVisible)
+      .listen();
+    setStormLabelsVisible(guiControls.showStormLabels);
     performanceFolder.add(guiControls, 'IterPerFrame', 1, 50, 1)
       .onChange(function() { guiControls.auto_IterPerFrame = false; })
       .name('Iterations / Frame')
@@ -6837,6 +7026,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       'Super Sharp Detail Mode': ['Increases the rendering pixel ratio by 2x (4x total rendered pixels across HDR, bloom, and post-processing) for razor-sharp details. Shows a warning before turning on.', 'Very high (4x pixel load & VRAM)', 'high'],
       'Render Precipitation Particles': ['Shows or hides individual falling-particle markers. Hiding them skips their display draw; precipitation simulation and deposition continue.', 'Low to medium', 'medium'],
       'Weather Station Overlays': ['Hides or updates station cards and charts. Hiding them can reduce browser rendering overhead; weather station measurements continue.', 'Low to medium', 'low'],
+      'Storm Cell Labels': ['Shows floating classification badges above deep convective storms, supercells, microbursts, and tornadoes detected in the simulation.', 'Very low', 'low'],
       'Iterations / Frame': ['Controls how many weather simulation steps run per rendered frame. Fewer steps reduce GPU work per frame but slow simulated-time progress; higher values can reduce frame rate.', 'High, with simulation-speed tradeoff', 'high'],
       'Auto Adjust': ['Automatically changes simulation steps per frame to meet the selected Auto FPS Target. This changes simulation-time throughput, not the result of an individual step. Unlocked leaves the iteration count unchanged and lets the browser run at the display refresh rate.', 'Medium, with simulation-speed tradeoff', 'medium'],
       'Auto FPS Target': ['Sets the frame-rate goal for Auto Adjust. Unlocked disables iteration auto-adjustment; the browser schedules rendering at the maximum rate supported by the display. Numeric targets may reduce iterations per frame. Auto Adjust uses the measured browser frame ceiling when it is below the selected target; the saved target is unchanged.', 'Medium, with simulation-speed tradeoff', 'medium'],
@@ -6918,31 +7108,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
 
     var advanced_folder = datGui.addFolder('Advanced');
-
-    // The LAN share lives with the other advanced switches; the old
-    // 'Exclusive Features' folder is gone.
-    advanced_folder.add(guiControls, 'shareWeatherDataToLan')
-      .name('Share Weather Data to LAN')
-      .onChange(function(enabled) {
-        nextWeatherShareAttemptTime = 0;
-        weatherShareRetryDelayMs = 1000;
-        if (enabled) {
-          updateWeatherShareStatus('Connecting to local server...');
-          publishWeatherDataIfEnabled();
-        } else {
-          updateWeatherShareStatus('Off');
-          void sendWeatherDataSharingState(false);
-        }
-      })
-      .listen();
-    weatherShareStatusController = advanced_folder.add(weatherShareStatus, 'status')
-      .name('LAN Share Status');
-    const weatherShareStatusInput = weatherShareStatusController.domElement.querySelector('input');
-    if (weatherShareStatusInput)
-      weatherShareStatusInput.readOnly = true;
-    weatherShareStatusController.domElement.title =
-      'Run lan_weather_server.py, then fetch /api/weather-stations from a device on your LAN.';
-
 
     advanced_folder.add(guiControls, 'enablePrecipitation')
       .onChange(function() {
@@ -7713,6 +7878,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   canvas.addEventListener('contextmenu', function(e) {
     if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR' || guiControls.tool == 'TOOL_TORNADO')
       e.preventDefault();
+    else if (guiControls.tool == 'TOOL_POWER_LINE')
+      e.preventDefault();
   });
   graphCanvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
 
@@ -8152,7 +8319,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // The formation scan reads the active lower troposphere once (cloud, wind,
   // curl, terrain) using persistent pack buffers behind one fence, cropped to
   // the highest observed surface + lookahead when known.
-  function requestTornadoScan()
+  function requestTornadoScan(targetReadback = tornadoScanReadback)
   {
     const w = sim_res_x, h = sim_res_y;
     const scanRows = tornadoMaxSurfaceRow >= 0
@@ -8160,7 +8327,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       : h;
     const pool = acquireTornadoScanPool(w, h);
     if (!pool) {
-      tornadoScanReadback.syncCapable = false;
+      targetReadback.syncCapable = false;
       return false;
     }
     const water = scanRows === h ? pool.water : pool.water.subarray(0, w * scanRows * 4);
@@ -8185,27 +8352,27 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     ok = enqueueRead(curl, pool.pbos.curl, curlFrameBuff, gl.COLOR_ATTACHMENT0, gl.RED, gl.FLOAT, 'curl') && ok;
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
     if (!ok || !batch.packs.length) {
-      abortTornadoScanBatch(batch);
+      abortTornadoScanBatch(batch, targetReadback);
       return false;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (!sync) {
-      abortTornadoScanBatch(batch);
+      abortTornadoScanBatch(batch, targetReadback);
       return false;
     }
     batch.sync = sync;
-    tornadoScanReadback.batch = batch;
+    targetReadback.batch = batch;
     return true;
   }
 
-  function abortTornadoScanBatch(batch)
+  function abortTornadoScanBatch(batch, targetReadback = tornadoScanReadback)
   {
     for (const pack of batch.packs) {
       if (!pack.reusable)
         gl.deleteBuffer(pack.pbo);
     }
     resetTornadoScanPool();
-    tornadoScanReadback.syncCapable = false; // one failure is enough: scan synchronously from now on
+    targetReadback.syncCapable = false; // one failure is enough: scan synchronously from now on
     return false;
   }
 
@@ -8248,6 +8415,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     const w = sim_res_x, h = Math.min(sim_res_y, scanRows || sim_res_y);
     const columns = [];
+    const stormCols = [];
+    const microburstCandidates = [];
     let maxSurface = -1;
     for (let x = 0; x < w; x++) {
       let surface = -1;
@@ -8258,12 +8427,49 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (surface > maxSurface) maxSurface = surface;
       // cloud base = lowest row above the surface holding real cloud water;
       // a funnel needs deep convection to feed on
-      let cloudBase = -1, cloudMax = 0, cloudCells = 0;
+      let cloudBase = -1, cloudTop = -1, cloudMax = 0, cloudCells = 0;
+      let maxUpdraft = 0, minDowndraft = 0, downdraftRow = surface + 1, precipLoad = 0;
       const top = Math.min(h - 1, surface + TORNADO_SCAN_LOOKAHEAD);
       for (let y = surface + 1; y <= top; y++) {
-        const cloud = water[(y * w + x) * 4 + 1];
-        if (cloud > 0.30) { if (cloudBase < 0) cloudBase = y; cloudCells++; }
+        const wOff = (y * w + x) * 4;
+        const cloud = water[wOff + 1];
+        const vy = base[wOff + 1];
+        const precip = water[wOff + 2];
+        if (cloud > 0.30) { if (cloudBase < 0) cloudBase = y; cloudTop = y; cloudCells++; }
         if (cloud > cloudMax) cloudMax = cloud;
+        if (vy > maxUpdraft) maxUpdraft = vy;
+        if (vy < minDowndraft) { minDowndraft = vy; downdraftRow = y; }
+        if (precip > precipLoad) precipLoad = precip;
+      }
+      let stormEntry = null;
+      if (cloudBase >= 0 && cloudCells >= 5 && cloudMax >= 0.34) {
+        stormEntry = {
+          x, surface, cloudBase, cloudTop, cloudMax, cloudCells,
+          maxUpdraft, minDowndraft, downdraftRow, precipLoad,
+          shear : 0, rotation : 0, coherence : 0, isMicroburst : false,
+        };
+        stormCols.push(stormEntry);
+      }
+      if (minDowndraft <= -0.095 && downdraftRow <= Math.min(h - 1, surface + 32)) {
+        const xL = (x - 3 + w) % w;
+        const xR = (x + 3) % w;
+        let divSum = 0, divRows = 0;
+        for (let y = surface + 1; y <= Math.min(surface + 3, h - 1); y++) {
+          divSum += base[(y * w + xR) * 4] - base[(y * w + xL) * 4];
+          divRows++;
+        }
+        const outflowDiv = divSum / Math.max(divRows, 1);
+        if (outflowDiv >= 0.05 || (minDowndraft <= -0.14 && precipLoad >= 0.04)) {
+          const mbItem = {
+            x,
+            surface,
+            cloudBaseRow : cloudBase >= 0 ? cloudBase : Math.min(h - 1, downdraftRow + 4),
+            downdraftMs : Math.abs(minDowndraft) * cellHeight * 3.6,
+            intensity : clamp((-minDowndraft - 0.08) * 6.0 + Math.max(0, outflowDiv) * 3.0, 0.1, 1.0),
+          };
+          microburstCandidates.push(mbItem);
+          if (stormEntry) stormEntry.isMicroburst = true;
+        }
       }
       if (cloudBase < 0 || cloudCells < 8 || cloudMax < 0.48) continue; // needs deep convection, not a passing fair-weather cumulus
       const surfaceWind = base[((surface + 1) * w + x) * 4];
@@ -8282,6 +8488,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (absSum <= 0) continue;
       const rotation = absSum / Math.min(10, h - 1 - surface);
       const coherence = Math.abs(signedSum) / absSum;
+      if (stormEntry) {
+        stormEntry.shear = shear;
+        stormEntry.rotation = rotation;
+        stormEntry.coherence = coherence;
+      }
       // Vortex stretching: dW/dz > 0 in the lowest layer — the updraft
       // accelerating away from the surface is what tightens a pre-existing
       // vertical rotation into a funnel. Measured as the jump between the
@@ -8299,6 +8510,91 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (maxSurface >= 0)
       tornadoMaxSurfaceRow = maxSurface;
     columns.sort((a, b) => b.score - a.score);
+
+    // Group adjacent convective columns into distinct storm cell badges.
+    const storms = [];
+    for (const c of stormCols) {
+      const prev = storms.length > 0 ? storms[storms.length - 1] : null;
+      if (prev && c.x - prev.endX <= 6) {
+        prev.endX = c.x;
+        prev.sumX += c.x;
+        prev.count++;
+        prev.maxCloudCells = Math.max(prev.maxCloudCells, c.cloudCells);
+        prev.maxCloudMax = Math.max(prev.maxCloudMax, c.cloudMax);
+        prev.maxUpdraft = Math.max(prev.maxUpdraft, c.maxUpdraft);
+        prev.minDowndraft = Math.min(prev.minDowndraft, c.minDowndraft);
+        prev.maxPrecip = Math.max(prev.maxPrecip, c.precipLoad);
+        prev.maxShear = Math.max(prev.maxShear, c.shear);
+        prev.maxRotation = Math.max(prev.maxRotation, c.rotation);
+        prev.maxCoherence = Math.max(prev.maxCoherence, c.coherence);
+        prev.labelRow = Math.max(prev.labelRow, c.cloudTop);
+        prev.hasMicroburst = prev.hasMicroburst || c.isMicroburst;
+      } else {
+        storms.push({
+          startX : c.x, endX : c.x, sumX : c.x, count : 1,
+          maxCloudCells : c.cloudCells, maxCloudMax : c.cloudMax,
+          maxUpdraft : c.maxUpdraft, minDowndraft : c.minDowndraft,
+          maxPrecip : c.precipLoad, maxShear : c.shear,
+          maxRotation : c.rotation, maxCoherence : c.coherence,
+          labelRow : c.cloudTop, hasMicroburst : c.isMicroburst,
+        });
+      }
+    }
+    const classifiedStorms = [];
+    for (const s of storms) {
+      if (s.count < 3 && s.maxUpdraft < 0.06 && !s.hasMicroburst)
+        continue;
+      const centerX = ((s.sumX / s.count) + 0.5) / w;
+      const upMs = s.maxUpdraft * cellHeight * 3.6;
+      const downMs = Math.abs(s.minDowndraft) * cellHeight * 3.6;
+      let kind = 'TOWERING CUMULUS';
+      let badgeClass = 'storm-label--cumulus';
+      if (s.hasMicroburst && downMs >= 14) {
+        kind = 'MICROBURST';
+        badgeClass = 'storm-label--microburst';
+      } else if (s.maxShear >= 0.045 && s.maxRotation >= 0.0014 && s.maxCoherence >= 0.32) {
+        kind = 'SUPERCELL';
+        badgeClass = 'storm-label--severe';
+      } else if (s.maxCloudCells >= 12 || s.maxUpdraft >= 0.13 || s.maxPrecip >= 0.10) {
+        kind = 'THUNDERSTORM';
+        badgeClass = 'storm-label--storm';
+      }
+      classifiedStorms.push({
+        x : centerX,
+        labelRow : Math.min(h - 3, s.labelRow + 2),
+        kind,
+        badgeClass,
+        upMs,
+        downMs,
+        widthCells : s.count,
+      });
+    }
+    classifiedStorms.sort((a, b) => (b.upMs + b.downMs) - (a.upMs + a.downMs));
+
+    const microbursts = [];
+    for (const m of microburstCandidates) {
+      const prev = microbursts.length > 0 ? microbursts[microbursts.length - 1] : null;
+      if (prev && m.x - prev.endX <= 6) {
+        prev.endX = m.x;
+        if (m.intensity > prev.intensity) {
+          prev.x = (m.x + 0.5) / w;
+          prev.cloudBaseRow = m.cloudBaseRow;
+          prev.downdraftMs = m.downdraftMs;
+          prev.intensity = m.intensity;
+        }
+      } else {
+        microbursts.push({
+          endX : m.x,
+          x : (m.x + 0.5) / w,
+          cloudBaseRow : m.cloudBaseRow,
+          downdraftMs : m.downdraftMs,
+          intensity : m.intensity,
+        });
+      }
+    }
+
+    columns.storms = classifiedStorms;
+    columns.microbursts = microbursts;
     return columns;
   }
 
@@ -8368,6 +8664,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // cooldown so consecutive scans cannot pump out a funnel each time.
   function spawnTornadoFromColumns(columns, iterNum)
   {
+    updateStormLabelsFromScan(columns);
     // The vorticity slider is the gameplay lever for how tornado-prone the
     // world is: it scales every formation bar inversely and shortens the
     // genesis cooldown. At the factory setting (vorticity = 0.005) the bars
@@ -8468,6 +8765,59 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (!fields)
       return;
     spawnTornadoFromColumns(analyzeTornadoScan(fields.water, fields.base, fields.wall, fields.curl, fields.scanRows), scanIter);
+  }
+
+  function pollStormLabelScan()
+  {
+    const batch = stormLabelScanReadback.batch;
+    if (!batch)
+      return;
+    if (!guiControls.showStormLabels || guiControls.tornadoFormation) {
+      for (const pack of batch.packs) {
+        if (!pack.reusable) gl.deleteBuffer(pack.pbo);
+      }
+      gl.deleteSync(batch.sync);
+      stormLabelScanReadback.batch = null;
+      return;
+    }
+    const status = gl.clientWaitSync(batch.sync, 0, 0);
+    if (status === gl.WAIT_FAILED) {
+      for (const pack of batch.packs) {
+        if (!pack.reusable) gl.deleteBuffer(pack.pbo);
+      }
+      if (typeof resetTornadoScanPool === 'function')
+        resetTornadoScanPool();
+      gl.deleteSync(batch.sync);
+      stormLabelScanReadback.batch = null;
+      stormLabelScanReadback.syncCapable = false;
+      return;
+    }
+    if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
+      return;
+    const pack = batch.packs.shift();
+    if (pack) {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack.pbo);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pack.array);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      if (!pack.reusable) gl.deleteBuffer(pack.pbo);
+    }
+    if (batch.packs.length) return;
+    gl.deleteSync(batch.sync);
+    stormLabelScanReadback.batch = null;
+    updateStormLabelsFromScan(analyzeTornadoScan(batch.water, batch.base, batch.wall, batch.curl, batch.scanRows));
+  }
+
+  function runStormLabelScan()
+  {
+    if (!guiControls.showStormLabels || guiControls.tornadoFormation)
+      return;
+    if (stormLabelScanReadback.batch || tornadoScanReadback.batch)
+      return;
+    if (stormLabelScanReadback.syncCapable && requestTornadoScan(stormLabelScanReadback))
+      return;
+    const fields = readTornadoScanSync();
+    if (fields)
+      updateStormLabelsFromScan(analyzeTornadoScan(fields.water, fields.base, fields.wall, fields.curl, fields.scanRows));
   }
 
   function pollTornadoGate()
@@ -8797,6 +9147,38 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       t.x = guiControls.wrapHorizontally ? mod(t.x + step, 1.0) : clamp(t.x + step, 0.0, 0.999999);
     }
     tornadoes = tornadoes.filter(t => t.strength >= 0.02 || t.age < 60);
+    if (tornadoes.length > 0 && powerLines.length > 0) {
+      let plChanged = false;
+      for (const t of tornadoes) {
+        if (t.strength < 0.45) continue; // EF2+ wind damage threshold
+        for (const p of powerLines) {
+          if (p.state >= 2) continue;
+          const dxPylon = (guiControls.wrapHorizontally
+            ? Math.abs(mod(t.x - p.x1 + 0.5, 1.0) - 0.5)
+            : Math.abs(t.x - p.x1)) * sim_res_x;
+          let hit = dxPylon <= 7.0;
+          if (!hit && p.y2 >= 0.0) {
+            const midX = guiControls.wrapHorizontally
+              ? mod(p.x1 + 0.5 * (mod(p.x2 - p.x1 + 0.5, 1.0) - 0.5), 1.0)
+              : 0.5 * (p.x1 + p.x2);
+            const dxSpan = (guiControls.wrapHorizontally
+              ? Math.abs(mod(t.x - midX + 0.5, 1.0) - 0.5)
+              : Math.abs(t.x - midX)) * sim_res_x;
+            if (dxSpan <= 9.0) hit = true;
+          }
+          if (hit) {
+            p.state = t.strength >= 0.65 ? 2 : 1;
+            p.arcGlow = t.strength >= 0.65 ? 0.7 : 1.0;
+            p.arcUntilIter = iterNum + 50;
+            plChanged = true;
+          }
+        }
+      }
+      if (plChanged) {
+        powerLinesVersion++;
+        updatePowerLineStatus();
+      }
+    }
     updateTornadoStatus();
   }
 
@@ -8845,6 +9227,158 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   }
 
   const isTornadoTool = () => guiControls.tool == 'TOOL_TORNADO';
+
+  // ---- Power Lines: transmission pylons + catenary conductors --------------
+  function computePowerLineSag(x1, y1, x2, y2)
+  {
+    const spanDx = guiControls.wrapHorizontally ? (mod(x2 - x1 + 0.5, 1.0) - 0.5) : (x2 - x1);
+    const spanDist = Math.hypot(spanDx * sim_res_x, (y2 - y1) * sim_res_y);
+    return clamp((spanDist * 0.14) / sim_res_y, 0.002, 0.028);
+  }
+
+  function tryPlacePowerLinePylon(simXpos, simYpos)
+  {
+    if (!Number.isFinite(simXpos) || !Number.isFinite(simYpos) || powerLines.length >= MAX_POWER_LINES)
+      return false;
+    const cellX = clamp(Math.floor(clamp(simXpos, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
+    const cellY = clamp(Math.floor(clamp(simYpos, 0, 0.999999) * sim_res_y), 0, sim_res_y - 1);
+    const surfaceCell = findTerrainSurfaceCell(cellX);
+    if (surfaceCell < 0)
+      return false;
+    const maxAirCells = Math.max(3, Math.round(sim_res_y * 0.04));
+    if (cellY > surfaceCell + maxAirCells)
+      return false;
+    const xPos = mod((cellX + 0.5) / sim_res_x, 1.0);
+    const yPos = (surfaceCell + 1) / sim_res_y;
+    if (powerLines.some(p => (guiControls.wrapHorizontally ? Math.abs(mod(p.x1 - xPos + 0.5, 1.0) - 0.5) : Math.abs(p.x1 - xPos)) * sim_res_x < 3))
+      return false;
+    const pylonH = clamp(680.0 / cellHeight, 8.0, 64.0) / sim_res_y;
+    if (lastPowerLineTip && powerLines.includes(lastPowerLineTip) && lastPowerLineTip.y2 < 0) {
+      const spanDx = guiControls.wrapHorizontally
+        ? Math.abs(mod(xPos - lastPowerLineTip.x1 + 0.5, 1.0) - 0.5)
+        : Math.abs(xPos - lastPowerLineTip.x1);
+      if (spanDx > 0.001 && spanDx <= 0.30) {
+        lastPowerLineTip.x2 = xPos;
+        lastPowerLineTip.y2 = yPos;
+        lastPowerLineTip.sag = computePowerLineSag(lastPowerLineTip.x1, lastPowerLineTip.y1, xPos, yPos);
+      }
+    }
+    const newEntry = {
+      x1 : xPos,
+      y1 : yPos,
+      x2 : null,
+      y2 : -1.0,
+      sag : 0.008,
+      pylonH,
+      state : 0,
+      arcGlow : 0.0,
+      arcUntilIter : -1,
+    };
+    powerLines.push(newEntry);
+    lastPowerLineTip = newEntry;
+    powerLinesVersion++;
+    updatePowerLineStatus();
+    return true;
+  }
+
+  function tryRemoveNearestPowerLine(simXpos, simYpos)
+  {
+    if (!Number.isFinite(simXpos) || !Number.isFinite(simYpos) || powerLines.length === 0)
+      return false;
+    const wrappedX = guiControls.wrapHorizontally ? mod(simXpos, 1.0) : clamp(simXpos, 0.0, 1.0);
+    const maxHorizDist = Math.max(12.0 / sim_res_x, 0.015);
+    let bestIdx = -1;
+    let bestDx = Infinity;
+    for (let i = 0; i < powerLines.length; i++) {
+      const p = powerLines[i];
+      const dx = guiControls.wrapHorizontally ? Math.abs(mod(wrappedX - p.x1 + 0.5, 1.0) - 0.5) : Math.abs(wrappedX - p.x1);
+      if (dx <= maxHorizDist && simYpos >= p.y1 - 0.03 && simYpos <= p.y1 + p.pylonH + 0.05 && dx < bestDx) {
+        bestDx = dx;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0)
+      return false;
+    const removed = powerLines[bestIdx];
+    powerLines.splice(bestIdx, 1);
+    if (lastPowerLineTip === removed)
+      lastPowerLineTip = null;
+    for (const p of powerLines) {
+      if (p.y2 >= 0 && Math.abs(p.x2 - removed.x1) < 1e-5 && Math.abs(p.y2 - removed.y1) < 1e-5) {
+        p.x2 = null;
+        p.y2 = -1.0;
+        lastPowerLineTip = p;
+      }
+    }
+    powerLinesVersion++;
+    updatePowerLineStatus();
+    return true;
+  }
+
+  function placePowerLineAtClientPoint(clientX, clientY)
+  {
+    const rect = canvas.getBoundingClientRect();
+    return tryPlacePowerLinePylon(screenToSimX(clientX - rect.left), screenToSimY(clientY - rect.top));
+  }
+
+  function removePowerLineAtClientPoint(clientX, clientY)
+  {
+    const rect = canvas.getBoundingClientRect();
+    return tryRemoveNearestPowerLine(screenToSimX(clientX - rect.left), screenToSimY(clientY - rect.top));
+  }
+
+  function damagePowerLinesFromStrike(targetX, strikeIter)
+  {
+    if (powerLines.length === 0)
+      return;
+    let changed = false;
+    for (const p of powerLines) {
+      const dxPylon = (guiControls.wrapHorizontally
+        ? Math.abs(mod(targetX - p.x1 + 0.5, 1.0) - 0.5)
+        : Math.abs(targetX - p.x1)) * sim_res_x;
+      let hit = dxPylon <= 6.0;
+      if (!hit && p.y2 >= 0) {
+        const spanDx = guiControls.wrapHorizontally ? (mod(p.x2 - p.x1 + 0.5, 1.0) - 0.5) : (p.x2 - p.x1);
+        if (Math.abs(spanDx) > 1e-5) {
+          const midX = guiControls.wrapHorizontally ? mod(p.x1 + 0.5 * spanDx, 1.0) : (p.x1 + 0.5 * spanDx);
+          const dxMid = guiControls.wrapHorizontally ? (mod(targetX - midX + 0.5, 1.0) - 0.5) : (targetX - midX);
+          if (Math.abs(dxMid) <= Math.abs(0.5 * spanDx) + 4.0 / sim_res_x)
+            hit = true;
+        }
+      }
+      if (hit) {
+        p.state = (p.state >= 1 && Math.random() < 0.35) ? 2 : 1;
+        p.arcGlow = 1.0;
+        p.arcUntilIter = strikeIter + 70;
+        changed = true;
+      }
+    }
+    if (changed) {
+      powerLinesVersion++;
+      updatePowerLineStatus();
+    }
+  }
+
+  function updatePowerLines(iterNum)
+  {
+    if (powerLines.length === 0)
+      return;
+    let changed = false;
+    for (const p of powerLines) {
+      if (p.arcGlow > 0.0) {
+        if (iterNum >= p.arcUntilIter) {
+          p.arcGlow = Math.max(0.0, p.arcGlow - 0.08);
+          changed = true;
+        } else {
+          // Subtle electrical flicker during active trip arc.
+          p.arcGlow = 0.55 + 0.45 * Math.abs(Math.sin(iterNum * 0.9 + p.x1 * 40.0));
+          changed = true;
+        }
+      }
+    }
+    if (changed)
+      powerLinesVersion++;
+  }
 
   // A bounded queue survives pause and full slot arrays; a click inserts one
   // ordinary CG event on the next available simulation iteration.
@@ -8898,6 +9432,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           weatherStations.push(new Weatherstation(simXpos, simYpos)); // add weather station
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING') {
         queueArtificialLightningAtClientPoint(e.clientX, e.clientY);
+      } else if (guiControls.tool == 'TOOL_POWER_LINE') {
+        if (e.shiftKey)
+          removePowerLineAtClientPoint(e.clientX, e.clientY);
+        else
+          placePowerLineAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_TORNADO') {
         // Shift+click removes the nearest funnel; normal left-click roots one on the terrain
         if (e.shiftKey)
@@ -8911,6 +9450,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         else
           placeLightningRodAtClientPoint(e.clientX, e.clientY);
       }
+    } else if (e.button == 2 && !SETUP_MODE && guiControls.tool == 'TOOL_POWER_LINE') {
+      removePowerLineAtClientPoint(e.clientX, e.clientY);
     } else if (e.button == 2 && !SETUP_MODE && guiControls.tool == 'TOOL_TORNADO') {
       removeTornadoAtClientPoint(e.clientX, e.clientY);
     } else if (e.button == 2 && !SETUP_MODE && (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR')) {
@@ -8951,6 +9492,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       if (SETUP_MODE) {
         startSimulation();
+      } else if (guiControls.tool == 'TOOL_POWER_LINE' && event.changedTouches.length) {
+        placePowerLineAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_TORNADO' && event.changedTouches.length) {
         placeTornadoAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if ((guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR') && event.changedTouches.length) {
@@ -9285,8 +9828,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.12'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.12')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.13'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.13')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -10328,7 +10871,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.12');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.13');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -10621,6 +11164,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1i(getUniformLoc(program, 'lightningDataTex'), 8);
     gl.uniform1i(getUniformLoc(program, 'lightningRenderStateTex'), 11);
     gl.uniform1i(getUniformLoc(program, 'lightningActiveTex'), 12);
+    gl.uniform1i(getUniformLoc(program, 'powerLineDataTex'), 13);
+    gl.uniform1i(getUniformLoc(program, 'powerLineCount'), 0);
     gl.uniform1i(getUniformLoc(program, 'ambientLightTex'), 9);
     gl.uniform1f(getUniformLoc(program, 'dryLapse'), dryLapse);
     gl.uniform1f(getUniformLoc(program, 'cellHeight'), cellHeight);
@@ -10933,6 +11478,59 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       tornadoZeroApplied.delete(program);
   }
 
+  // Power lines: RGBA32F table (MAX_POWER_LINES x 2) on unit 13.
+  // Row 0: (x1, y1, x2, y2); Row 1: (sag, pylonH, state, arcGlow).
+  const powerLineDataTexture = gl.createTexture();
+  const powerLineTextureData = new Float32Array(MAX_POWER_LINES * 2 * 4);
+  let powerLineTextureVersion = -1;
+  const powerLineUploadedVersion = new WeakMap();
+  const powerLineUniformLocations = new WeakMap();
+  gl.activeTexture(gl.TEXTURE13);
+  gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, MAX_POWER_LINES, 2, 0, gl.RGBA, gl.FLOAT, powerLineTextureData);
+
+  function uploadPowerLineUniforms(program)
+  {
+    const n = Math.min(powerLines.length, MAX_POWER_LINES);
+    if (powerLineTextureVersion !== powerLinesVersion) {
+      powerLineTextureData.fill(0);
+      for (let i = 0; i < n; i++) {
+        const p = powerLines[i];
+        const row0 = i * 4;
+        const row1 = (MAX_POWER_LINES + i) * 4;
+        powerLineTextureData[row0] = p.x1;
+        powerLineTextureData[row0 + 1] = p.y1;
+        powerLineTextureData[row0 + 2] = p.x2 != null ? p.x2 : p.x1;
+        powerLineTextureData[row0 + 3] = p.y2 != null ? p.y2 : -1.0;
+        powerLineTextureData[row1] = p.sag;
+        powerLineTextureData[row1 + 1] = p.pylonH;
+        powerLineTextureData[row1 + 2] = p.state;
+        powerLineTextureData[row1 + 3] = p.arcGlow;
+      }
+      gl.activeTexture(gl.TEXTURE13);
+      gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAX_POWER_LINES, 2, gl.RGBA, gl.FLOAT, powerLineTextureData);
+      powerLineTextureVersion = powerLinesVersion;
+    }
+    if (powerLineUploadedVersion.get(program) === powerLinesVersion) return;
+    let locations = powerLineUniformLocations.get(program);
+    if (!locations) {
+      locations = {
+        data : gl.getUniformLocation(program, 'powerLineDataTex'),
+        count : gl.getUniformLocation(program, 'powerLineCount'),
+      };
+      powerLineUniformLocations.set(program, locations);
+    }
+    gl.useProgram(program);
+    if (locations.data != null) gl.uniform1i(locations.data, 13);
+    if (locations.count != null) gl.uniform1i(locations.count, n);
+    powerLineUploadedVersion.set(program, powerLinesVersion);
+  }
+
   uploadLightningRodUniforms(lightningLocationProgram);
 
   // console.time('Set uniforms');
@@ -11027,11 +11625,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const offset = acceptedSlot * 4;
     const targetX = manualSlotReadback[offset];
     const manualGroundStrike = ['ordinary_cg', 'positive_cg', 'superbolt', 'hyperbolt'].includes(sample.strike.variant);
-    if (manualGroundStrike && countedSlotStartIter[acceptedSlot] !== sample.iteration &&
-        lightningRods.some(rod => Math.abs(targetX - rod.x) < 1e-4)) {
-      lightningRodCaptures++;
-      countedSlotStartIter[acceptedSlot] = sample.iteration;
-      updateLightningRodStatus();
+    if (manualGroundStrike) {
+      if (typeof damagePowerLinesFromStrike === 'function')
+        damagePowerLinesFromStrike(targetX, sample.iteration);
+      if (countedSlotStartIter[acceptedSlot] !== sample.iteration &&
+          lightningRods.some(rod => Math.abs(targetX - rod.x) < 1e-4)) {
+        lightningRodCaptures++;
+        countedSlotStartIter[acceptedSlot] = sample.iteration;
+        updateLightningRodStatus();
+      }
     }
     if (guiControls.sound && soundSystem && sample.iteration > lastPlayedLightningSoundIteration) {
       const thunderIntensity = sample.strike.variant === 'lightning_generator'
@@ -11134,7 +11736,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const animationFrameCeiling = await measureAnimationFrameCeiling();
   let lastFpsSampleTime = performance.now();
   setInterval(calcFps, 1000); // log fps
-  setInterval(publishWeatherDataIfEnabled, 1000);
   // The first bolt, just after the loading screen has gone. One worker, and it
   // starts a second late on purpose: the first frames are the expensive ones.
   setTimeout(startLightningTextureWorker, 1200);
@@ -11149,6 +11750,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     pollTornadoGate();
     pollTornadoScan();
     pollTornadoSteering();
+    pollStormLabelScan();
     pollWeatherStationReadback();
     pollCapeHoverReadback();
     pollGeneratorRodReadback();
@@ -11345,6 +11947,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       pollTornadoGate();
       pollTornadoScan();
       pollTornadoSteering();
+      pollStormLabelScan();
       gpuProfiler.cpuEnd('tornado readbacks');
 
       if (!guiControls.paused) { // Simulation part
@@ -11676,6 +12279,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gpuProfiler.cpuBegin('station readback poll');
         pollWeatherStationReadback(); // fence-polled; never blocks
         gpuProfiler.cpuEnd('station readback poll');
+        const hasPowerLines = typeof powerLines !== 'undefined' && powerLines.length > 0;
+        const powerLineStrikeDue = hasPowerLines && (guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil) &&
+                                   iterNum != lastRodCaptureCheckIteration && (rodCaptureFrame % 12) === 0;
         gpuProfiler.cpuBegin('lightning readback poll');
         let completedLightning = lightningReadback.poll();
         gpuProfiler.cpuEnd('lightning readback poll');
@@ -11683,16 +12289,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           completedLightning = null; // a simulation reset superseded this snapshot
         gpuProfiler.cpuBegin('lightning event query poll');
         const lightningEventReady = lightningEventGate.poll(lightningReadbackGeneration,
-          lightningSoundDue || rodCaptureCheckDue || superboltCheckDue);
+          lightningSoundDue || rodCaptureCheckDue || powerLineStrikeDue || superboltCheckDue);
         gpuProfiler.cpuEnd('lightning event query poll');
-        if (lightningSoundDue || rodCaptureCheckDue || superboltCheckDue) {
+        if (lightningSoundDue || rodCaptureCheckDue || powerLineStrikeDue || superboltCheckDue) {
           gpuProfiler.cpuBegin('lightning event query request');
           const lightningSuperboltOnly = !guiControls.sound && lightningRods.length === 0 && guiControls.cameraShakeEnabled !== false;
-          lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, lightningSuperboltOnly);
+          if (hasPowerLines)
+            lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, false);
+          else
+            lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, lightningSuperboltOnly);
           gpuProfiler.cpuEnd('lightning event query request');
         }
         if (!completedLightning && lightningEventReady &&
-            (guiControls.sound || guiControls.cameraShakeEnabled !== false || lightningRods.length > 0)) {
+            (guiControls.sound || guiControls.cameraShakeEnabled !== false || lightningRods.length > 0 || hasPowerLines)) {
           gpuProfiler.cpuBegin('lightning readback request');
           const request = lightningReadback.request(lightningDataFrameBuffs[lightningDataSrc], {
             sound: guiControls.sound, superbolt: guiControls.cameraShakeEnabled !== false, iteration: iterNum,
@@ -11734,7 +12343,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             }
           }
 
-          if (lightningRods.length > 0) {
+          if (lightningRods.length > 0 || powerLines.length > 0) {
             let capturesUpdated = false;
             for (let slot = 0; slot < numLightningSlots; slot++) {
               const start = Math.round(lightningDataValues[slot * 4 + START_ITERNUM_INDEX]);
@@ -11745,9 +12354,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               const strikeIntensity = lightningDataValues[slot * 4 + 3];
               const metaType = lightningDataValues[(numLightningSlots + slot) * 4 + 1];
               const isCGStrike = strikeIntensity > 1.0 && Math.abs(metaType - 2.0) >= 0.5 && metaType < 3.5;
-              if (isCGStrike && lightningRods.some(rod => Math.abs(targetX - rod.x) < 1e-4)) {
-                lightningRodCaptures++;
-                capturesUpdated = true;
+              if (isCGStrike) {
+                if (powerLines.length > 0)
+                  damagePowerLinesFromStrike(targetX, start);
+                if (lightningRods.some(rod => Math.abs(targetX - rod.x) < 1e-4)) {
+                  lightningRodCaptures++;
+                  capturesUpdated = true;
+                }
               }
             }
             if (capturesUpdated)
@@ -11821,11 +12434,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // every few hundred iterations scan the whole column to see whether deep
         // convection + wind shear + low-level rotation demand a new one.
         updateTornadoes(iterNum);
+        updatePowerLines(iterNum);
         if (guiControls.tornadoFormation && iterNum >= lastTornadoScanIteration + TORNADO_SCAN_INTERVAL &&
             performance.now() - lastTornadoScanTime >= TORNADO_SCAN_MIN_MS) {
           lastTornadoScanIteration = iterNum;
           lastTornadoScanTime = performance.now();
           tornadoFormationScan(iterNum);
+        } else if (!guiControls.tornadoFormation && guiControls.showStormLabels &&
+                   iterNum >= lastStormScanIteration + TORNADO_SCAN_INTERVAL &&
+                   performance.now() - lastStormScanTime >= TORNADO_SCAN_MIN_MS) {
+          lastStormScanIteration = iterNum;
+          lastStormScanTime = performance.now();
+          runStormLabelScan();
         }
 
       } // end of simulation part
@@ -11843,6 +12463,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     windPushControlsVisibilityUpdater();
     if (guiControls.tool == 'TOOL_WIND_PUSH') {
       cursorType = 3.0; // configurable wind push area
+    } else if (!SETUP_MODE && guiControls.tool == 'TOOL_POWER_LINE') {
+      cursorType = 8.0; // power line pylon placement preview
     } else if (!SETUP_MODE && guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD') {
       cursorType = 5.0;
     } else if (!SETUP_MODE && guiControls.tool == 'TOOL_VAPOR_GENERATOR') {
@@ -12206,6 +12828,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
       gl.activeTexture(gl.TEXTURE12);
       gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
+      uploadPowerLineUniforms(realisticDisplayProgram);
+      gl.activeTexture(gl.TEXTURE13);
+      gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
       if (hasLightningCoverage)
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE, gl.COLOR_ATTACHMENT2, gl.COLOR_ATTACHMENT3]);
       else if (hasLightningBloom)
@@ -12609,6 +13234,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         weatherStations[i].updateCanvas(); // update weather stations
       }
     }
+    renderStormLabels();
     gpuProfiler.cpuEnd('station UI');
     gpuProfiler.cpuEnd('station UI and contrast');
 
@@ -13164,7 +13790,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // JSON.stringify emits raw NaN/Infinity tokens for non-finite numbers, which JSON.parse
     // then rejects — the save would be unloadable. Fall back to the default for the offending key.
-    let strGuiControls = JSON.stringify(guiControls, (key, value) => {
+    const saveGuiPayload = { ...guiControls };
+    if (powerLines.length > 0) {
+      saveGuiPayload._powerLines = powerLines.map(p => ({
+        x1 : p.x1,
+        y1 : p.y1,
+        x2 : p.x2,
+        y2 : p.y2,
+        sag : p.sag,
+        pylonH : p.pylonH,
+        state : p.state >= 1.5 ? 2 : (p.state >= 0.5 ? 1 : 0),
+      }));
+    }
+    let strGuiControls = JSON.stringify(saveGuiPayload, (key, value) => {
       if (typeof value === 'number' && !Number.isFinite(value)) {
         const fallback = guiControls_default[key];
         return (typeof fallback === 'number' && Number.isFinite(fallback)) ? fallback : 0;
@@ -13283,7 +13921,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.12');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.13');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

@@ -11,7 +11,7 @@ assert.match(scene, /strikePeak \* upstreamLightningColor/);
 assert.match(scene, /lightningBloomLight \* \(1\.0 - terrainOcclusion\)/);
 assert.match(scene, /lightningBloomOutput = vec4\(bloomSource, bloomPeak\)/);
 assert.match(scene, /lightningBloomOutput = vec4\(0\.0\)/);
-assert.match(bright, /outputCol \*= 0\.02/);
+assert.match(bright, /max\(peak - 1\.05, 0\.0\)/);
 assert.doesNotMatch(bright, /lightningBloomTex/);
 assert.match(post, /if \(bloomEnabled\)/);
 assert.match(scene, /textureLod\(lightningTex, lightningTexCoord, 0\.0\)/);
