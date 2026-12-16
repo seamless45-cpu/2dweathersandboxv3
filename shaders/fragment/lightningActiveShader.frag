@@ -18,5 +18,9 @@ void main()
   float anyActive = 0.0;
   for (int slot = 0; slot < 6; slot++)
     anyActive = max(anyActive, texelFetch(lightningRenderStateTex, ivec2(slot, 0), 0).w);
+#ifdef DISCARD_QUIET
+  if (anyActive < 0.5)
+    discard;
+#endif
   activeOutput = vec4(anyActive, 0.0, 0.0, 1.0);
 }

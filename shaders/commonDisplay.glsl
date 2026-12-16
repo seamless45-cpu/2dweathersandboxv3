@@ -389,15 +389,9 @@ void bilerpWallVisScene(sampler2D firstTex, sampler2D secondTex, isampler2D wall
   vec2 uv01 = uv00 + vec2(0.0, texelSize.y);
   vec2 uv11 = uv00 + texelSize;
 
-  ivec4 wa = texture(wallTex, uv00);
-  ivec4 wb = texture(wallTex, uv10);
-  ivec4 wc = texture(wallTex, uv01);
-  ivec4 wd = texture(wallTex, uv11);
-
-  nearestWall = fpos.x < 0.5 ? (fpos.y < 0.5 ? wa : wc)
-                             : (fpos.y < 0.5 ? wb : wd);
   nearestCellUV = fpos.x < 0.5 ? (fpos.y < 0.5 ? uv00 : uv01)
                                : (fpos.y < 0.5 ? uv10 : uv11);
+  nearestWall = texture(wallTex, nearestCellUV);
 
   first = vec4(0.0);
   second = vec4(0.0);
@@ -407,6 +401,25 @@ void bilerpWallVisScene(sampler2D firstTex, sampler2D secondTex, isampler2D wall
     // completely for deep rock, runway surface, and deep water.
     return;
   }
+
+  // Open air (>= 3 cells from any wall): all 4 stencil cells are fluid, so skip
+  // the remaining 3 wallTex taps and fetch baseTex only if smoke/vectors need it.
+  if (nearestWall[1] >= 3) {
+    vec4 row0_2 = mix(texture(secondTex, uv00), texture(secondTex, uv10), fpos.x);
+    vec4 row1_2 = mix(texture(secondTex, uv01), texture(secondTex, uv11), fpos.x);
+    second = mix(row0_2, row1_2, fpos.y);
+    if (vectorsEnabled || second[2] != 0.0) {
+      vec4 row0_1 = mix(texture(firstTex, uv00), texture(firstTex, uv10), fpos.x);
+      vec4 row1_1 = mix(texture(firstTex, uv01), texture(firstTex, uv11), fpos.x);
+      first = mix(row0_1, row1_1, fpos.y);
+    }
+    return;
+  }
+
+  ivec4 wa = texture(wallTex, uv00);
+  ivec4 wb = texture(wallTex, uv10);
+  ivec4 wc = texture(wallTex, uv01);
+  ivec4 wd = texture(wallTex, uv11);
 
   float mixAB = fpos.x;
   float mixCD = fpos.x;

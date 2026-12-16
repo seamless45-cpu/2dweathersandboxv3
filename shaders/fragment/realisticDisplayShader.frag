@@ -56,9 +56,11 @@ uniform float iterNum;
 uniform bool lightningBloomEnabled;
 
 layout(location = 0) out vec4 fragmentColor;
+#ifndef SINGLE_MRT_DISPLAY
 layout(location = 1) out vec4 lightningBloomOutput;
 layout(location = 2) out vec4 lightningBackgroundOutput;
 layout(location = 3) out vec4 lightningCoverageOutput;
+#endif
 
 #include "common.glsl"
 
@@ -1060,14 +1062,21 @@ float rand(float n) { return fract(sin(n) * 43758.5453123); }
 
 void main()
 {
+#ifdef SINGLE_MRT_DISPLAY
+  vec4 lightningBloomOutput;
+  vec4 lightningBackgroundOutput;
+  vec4 lightningCoverageOutput;
+#endif
 #ifndef DISABLE_LIGHTNING_DISPLAY
   screenTexDx = dFdx(texCoord);
   screenTexDy = dFdy(texCoord);
 #endif
+#ifndef DISABLE_POWER_LINES_DISPLAY
   vec2 plScreenPx = vec2(
     max(length(vec2(dFdx(texCoord.x), dFdy(texCoord.x))), texelSize.x * 0.25),
     max(length(vec2(dFdx(texCoord.y), dFdy(texCoord.y))), texelSize.y * 0.25)
   );
+#endif
   color = vec3(0.0);
   opacity = 1.0;
   emittedLight = vec3(0.0);
@@ -1093,8 +1102,51 @@ void main()
   bool clearAirCursorCheck = false;
   vec3 cursorBaseScene = vec3(0.0);
 
+#ifdef SUBSURFACE_ONLY_DISPLAY
+  if (texCoord.y >= 0.0) {
+    fragmentColor = vec4(0.0);
+    discard;
+  }
+  vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y));
+  wall = texture(wallTex, bndFragCoord * texelSize);
+  shadowLight = minShadowLight;
+  float depth = float(-wall[VERT_DISTANCE]) - fragCoord.y;
+  if (depth >= 3.34) {
+    color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+  } else {
+    water = bilerpWallVis(waterTex, wallTex, bndFragCoord);
+    color = getWallColor(depth);
+  }
+  if (fragCoord.y <= -127.0) {
+    lightIntensity = 0.0;
+  } else {
+    lightIntensity = texture(lightTex, vec2(texCoord.x, texelSize.y))[0] / standardSunBrightness;
+    lightIntensity *= exp2(fragCoord.y);
+  }
+  float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.);
+  vec3 finalLight = sunColor(scatering) * lightIntensity;
+  if (texCoord.y > -1.0 / 15.0) {
+    vec3 ambientLight = texture(ambientLightTex, texCoord).rgb;
+    float t = 1.0 + texCoord.y * 15.0;
+    onLight += ambientLight * (t * t * sqrt(t));
+  }
+  finalLight += vec3(shadowLight) + onLight;
+  fragmentColor = vec4(softHdrClamp(max(color * finalLight, 0.0)), 1.0);
+  lightningBackgroundOutput = fragmentColor;
+  lightningCoverageOutput = vec4(0.0);
+  lightningBloomOutput = vec4(0.0);
+  return;
+#endif
+  if (false) {
+  }
+#ifdef DISABLE_ABOVE_SKY_DISPLAY
+  else if (texCoord.y > 1.0) {
+    fragmentColor = vec4(0.0);
+    discard;
+  }
+#else
   // above simulation area
-  if (texCoord.y > 1.0) {
+  else if (texCoord.y > 1.0) {
 #ifdef DISABLE_RODS_DISPLAY
     opacity = 0.0; fragmentColor = vec4(0.0); skipAboveSky = true;
 #else
@@ -1114,7 +1166,15 @@ void main()
       shadowLight = minShadowLight;
     }
 #endif
-  } else if (texCoord.y < 0.) { // < texelSize.y below simulation area
+  }
+#endif
+#ifdef DISABLE_SUBSURFACE_DISPLAY
+  else if (texCoord.y < 0.0) {
+    fragmentColor = vec4(0.0);
+    discard;
+  }
+#else
+  else if (texCoord.y < 0.) { // < texelSize.y below simulation area
     terrainOcclusion = 1.0;
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
     wall = texture(wallTex, bndFragCoord * texelSize);                           // texCoord
@@ -1136,13 +1196,19 @@ void main()
     }
     lightIntensityLoaded = true;
 
-  } else {
+  }
+#endif
+  else {
 #ifndef DISABLE_LIGHTNING_DISPLAY
     lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
 #endif
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
     vec2 nearestCellUV;
+#ifdef DISABLE_VECTORS_DISPLAY
+    bilerpWallVisScene(baseTex, waterTex, wallTex, bndFragCoord, false, base, water, wall, nearestCellUV);
+#else
     bilerpWallVisScene(baseTex, waterTex, wallTex, bndFragCoord, displayVectorField != 0.0, base, water, wall, nearestCellUV);
+#endif
     lightSampleCoord = bndFragCoord * texelSize;
 
     shadowLight = minShadowLight;
@@ -1161,6 +1227,7 @@ void main()
       //   color = vec3(0, 0, 0);
       //   break;
 
+#ifndef DISABLE_RUNWAY_DISPLAY
     case WALLTYPE_RUNWAY:
 
       if (wall[VERT_DISTANCE] == 0) {
@@ -1190,6 +1257,7 @@ void main()
 
         break;
       }
+#endif
 
     case WALLTYPE_URBAN:
     case WALLTYPE_INDUSTRIAL:
@@ -1347,12 +1415,13 @@ void main()
       float localX = fract(fragCoord.x);
       float localY = fract(fragCoord.y);
       ivec4 wallX0Ym = texture(wallTex, texCoordX0Ym);
-      bool nightTime = abs(sunAngle) > 85.0 * deg2rad; // false = day time
 
 #define texAspect 2560. / 4096. // height / width of tree texture
 #define maxTreeHeight 40.       // height in meters when vegetation max = 127
 #define maxBuildingHeight 400.  // height in meters upto wich the urban texture reaches
 
+#ifndef DISABLE_URBAN_INDUS_DISPLAY
+      bool nightTime = abs(sunAngle) > 85.0 * deg2rad; // false = day time
 
       if (wallX0Ym[TYPE] == WALLTYPE_URBAN) {
 
@@ -1433,7 +1502,7 @@ void main()
           terrainOcclusion = max(terrainOcclusion, texCol.a);
         }
       }
-
+#endif
 
       if (wall[VERT_DISTANCE] == 1) {
 
@@ -1454,7 +1523,11 @@ void main()
         treeTexCoordY = 1. - treeTexCoordY;                 // texture is upside down
 
         vec4 texCol = vec4(0.0);
+#ifndef DISABLE_URBAN_INDUS_DISPLAY
         if (wallX0Ym[TYPE] == WALLTYPE_LAND || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
+#else
+        if (wallX0Ym[TYPE] == WALLTYPE_LAND) { // land below
+#endif
           vec4 surfaceWater = texture(waterTex, texCoordX0Ym);                     // snow on land below
           float snow = surfaceWater[SNOW];
           float hail = surfaceWater[GROUND_HAIL];
@@ -1511,12 +1584,14 @@ void main()
         }
       }
     }
+#ifndef DISABLE_VECTORS_DISPLAY
     float arrow = displayVectorField != 0.0 ? vectorField(base.xy, displayVectorField) : 0.0;
 
     if (arrow > 0.5) {
       fragmentColor = vec4(vec3(1., 1., 0.), 1.);
       return; // exit shader
     }
+#endif
 
     // color.rg += vec2(arrow);
     // color.b -= arrow;
@@ -1739,6 +1814,7 @@ void main()
 #endif
 
   if (!skipAboveSky) {
+#ifndef DISABLE_POWER_LINES_DISPLAY
   if (powerLineCount > 0) {
     float worldScaleX = 1.0 / max(aspectRatios[0], 1e-4);
     for (int pi = 0; pi < powerLineCount; pi++) {
@@ -1964,6 +2040,7 @@ void main()
       }
     }
   }
+#endif
   opacity = clamp(opacity, 0.0, 1.0);
   if (opacity == 0.0 && all(equal(emittedLight, vec3(0.0))) && all(equal(rodGlow, vec3(0.0))) && all(equal(lightningBloomLight, vec3(0.0)))) {
     // Transparent clear air: skip lightTex, ambientLightTex, softHdrClamp, and all three MRT framebuffer blends.

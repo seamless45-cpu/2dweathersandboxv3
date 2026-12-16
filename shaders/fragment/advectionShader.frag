@@ -126,7 +126,24 @@ void main()
     vec2 advectSt = advectPos - 0.5;
     float advectFyShift = advectSt.y + 0.05 - floor(advectSt.y);
     vec4 advectedBase, advectedWater;
-    if (advectFyShift < 1.0) {
+    if (wall[DISTANCE] >= 3 && max(abs(velAtP.x), abs(velAtP.y)) < 0.94 && advectFyShift < 1.0) {
+      vec2 advIpos = floor(advectSt);
+      vec2 advFpos = advectSt - advIpos;
+      vec2 advUv00 = (advIpos + vec2(0.5, 0.5)) * texelSize;
+      vec2 advUv10 = advUv00 + vec2(texelSize.x, 0.0);
+      vec2 advUv01 = advUv00 + vec2(0.0, texelSize.y);
+      vec2 advUv11 = advUv00 + texelSize;
+      vec4 b0 = mix(texture(baseTex, advUv00), texture(baseTex, advUv10), advFpos.x);
+      vec4 b1 = mix(texture(baseTex, advUv01), texture(baseTex, advUv11), advFpos.x);
+      advectedBase = mix(b0, b1, advFpos.y);
+      vec4 w0 = mix(texture(waterTex, advUv00), texture(waterTex, advUv10), advFpos.x);
+      vec4 w1 = mix(texture(waterTex, advUv01), texture(waterTex, advUv11), advFpos.x);
+      advectedWater = mix(w0, w1, advFpos.y);
+      base[PRESSURE] = advectedBase[PRESSURE];
+      base[TEMPERATURE] = advectedBase[TEMPERATURE];
+      water.xyw = advectedWater.xyw;
+      water[PRECIPITATION] = mix(w0[PRECIPITATION], w1[PRECIPITATION], advectFyShift);
+    } else if (advectFyShift < 1.0) {
       float advectedPrecip;
       bilerpWallPairWithShift(baseTex, waterTex, wallTex, advectPos, advectFyShift, advectedBase, advectedWater, advectedPrecip);
       base[PRESSURE] = advectedBase[PRESSURE];
@@ -204,6 +221,7 @@ void main()
 
     // Radiative cooling and heating effects
 
+#ifndef DISABLE_GLOBAL_EFFECTS_ADV
     if (texCoord.y > globalEffectsStartAlt && texCoord.y < globalEffectsEndAlt) {
       if (globalDrying > 0.0)
         water[TOTAL] -= clamp(globalDrying, 0., max(water[TOTAL] - maxWater(max(realTemp - 20.0, CtoK(-80.))), 0.)); // only dry down to a dew point 20 C below the temperature
@@ -213,6 +231,7 @@ void main()
 
       // No sounding forcing is the common case. Skip profile texture reads
       // and the associated arithmetic when they cannot affect the state.
+#ifndef DISABLE_SOUNDING_ADV
       if (soundingForcing != 0.0) {
         int soundingArrayindex = int(texCoord.y * (1.0 / texelSize.y));
         float Tdiff = base[TEMPERATURE] - getRealWorldSounding_T(soundingArrayindex);
@@ -226,12 +245,14 @@ void main()
           base[VX] -= velDiff * map_rangeC(soundingForcing, 0.9, 1.0, 0.0, 0.001);
         }
       }
+#endif
 
       // if (texCoord.y > 0.93) {
       //   base[TEMPERATURE] -= (KtoC(realTemp) - -55.0) * 0.0005; // tropopause temperature stabilization
       //   water[TOTAL] -= (water[TOTAL] - 0.0125) * 0.0001;       // keep stratosphere dew point around -80C
       // }
     }
+#endif
 
     // water[0] -= max(water[1] - 0.1, 0.0) * 0.0001; // Precipitation effect
     // drying !
@@ -260,6 +281,17 @@ void main()
     wall[VEGETATION] = min(max(wall[VEGETATION], 0), 127);
     water[SOIL_MOISTURE] = max(water[SOIL_MOISTURE], 0.0);
     water[GROUND_HAIL] = max(water[GROUND_HAIL], 0.0);
+
+#ifdef DISABLE_USER_INPUT_ADV
+    if (wallX0Yp[DISTANCE] == 0) {
+      water[TOTAL] = (wall[TYPE] == WALLTYPE_WATER || wall[TYPE] == WALLTYPE_SUPER_LAKE) ? 1002.0 : 1001.0;
+      stabilizeBaseState(base);
+      water[GROUND_HAIL] = finiteClamp(water[GROUND_HAIL], 0.0, 0.0, 2000.0);
+      water[SOIL_MOISTURE] = finiteClamp(water[SOIL_MOISTURE], 0.0, 0.0, 10000.0);
+      water[SNOW] = finiteClamp(water[SNOW], 0.0, 0.0, 40000.0);
+      return;
+    }
+#endif
 
     if (wallX0Yp[DISTANCE] != 0) { // cell above is not wall, surface layer
 
@@ -294,6 +326,7 @@ void main()
 
   // USER INPUT:
 
+#ifndef DISABLE_USER_INPUT_ADV
   bool inBrush = false;           // if cell is in brush area
   float weight = 1.0;             // 1.0 at center, 0.0 at border
 
@@ -504,6 +537,7 @@ void main()
       }
     }
   }
+#endif // !DISABLE_USER_INPUT_ADV
 
   if (wall[DISTANCE] == 0) { // is wall
 
@@ -519,6 +553,7 @@ void main()
 
   // Normal aircraft flight has no simulation-grid effect; only water dumps
   // and crashes need distance and influence calculations.
+#ifndef DISABLE_AIRPLANE_ADV
   if (airplaneValues[3] < 0.0 || airplaneValues[3] > 0.9) {
     vec2 vecFromPlane;
 
@@ -566,6 +601,7 @@ void main()
       }
     }
   }
+#endif // !DISABLE_AIRPLANE_ADV
 
   stabilizeBaseState(base);
   if (wall[DISTANCE] != 0) {

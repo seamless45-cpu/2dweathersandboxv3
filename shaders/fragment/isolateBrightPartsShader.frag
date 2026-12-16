@@ -25,6 +25,10 @@ void main()
   // without blooming into a solid white slab.
   float peak = max(outputCol.r, max(outputCol.g, outputCol.b));
   float excess = max(peak - 1.05, 0.0);
+#ifdef BLOOM_DISCARD_DARK
+  if (excess <= 0.0)
+    discard;
+#endif
   float gain = excess > 0.0 ? (excess / peak) / (1.0 + excess / 240.0) * 0.025 : 0.0;
 
   fragmentColor = outputCol * gain;

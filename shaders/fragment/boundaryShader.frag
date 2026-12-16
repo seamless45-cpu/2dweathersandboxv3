@@ -107,7 +107,32 @@ void main()
 {
   base = texture(baseTex, texCoord);
   water = texture(waterTex, texCoord);
+  wall = texture(wallTex, texCoord);
+  ivec4 wallX0Yp = texture(wallTex, texCoordX0Yp);
 
+  // Underground cells (below the surface row) never use precipitation feedback,
+  // horizontal wall neighbors, sunlight, vorticity, or lightning strikes.
+  if (wall[DISTANCE] == 0 && wallX0Yp[DISTANCE] == 0 && wallX0Yp[VERT_DISTANCE] <= 0) {
+    wall[VERT_DISTANCE] = wallX0Yp[VERT_DISTANCE] - 1;
+    water.gba = texture(waterTex, texCoordX0Yp).gba;
+    wall[VEGETATION] = wallX0Yp[VEGETATION];
+    if (wallX0Yp[TYPE] == WALLTYPE_WATER || wallX0Yp[TYPE] == WALLTYPE_SUPER_LAKE) {
+      wall[VEGETATION] = 0;
+      if (wall[TYPE] == WALLTYPE_FIRE)
+        wall[TYPE] = WALLTYPE_LAND;
+      if (wall[TYPE] == WALLTYPE_WATER || wall[TYPE] == WALLTYPE_SUPER_LAKE)
+        base[TEMPERATURE] = texture(baseTex, texCoordX0Yp)[TEMPERATURE];
+    } else {
+      wall[TYPE] = wallX0Yp[TYPE];
+    }
+    stabilizeBaseState(base);
+    water[GROUND_HAIL] = finiteClamp(water[GROUND_HAIL], 0.0, 0.0, 2000.0);
+    water[SOIL_MOISTURE] = finiteClamp(water[SOIL_MOISTURE], 0.0, 0.0, 10000.0);
+    water[SNOW] = finiteClamp(water[SNOW], 0.0, 0.0, 40000.0);
+    return;
+  }
+
+#ifndef DISABLE_PRECIP_BND
   vec4 precipFeedback = texture(precipFeedbackTex, texCoord);
   if (fixedPointFeedback) {
     if (precipUnormSigned) {
@@ -125,17 +150,13 @@ void main()
       precipFeedback *= precipFixedChannelScales;
     }
   }
+#else
+  vec4 precipFeedback = vec4(0.0);
+#endif
 
-
-  float realTemp = potentialToRealT(base[TEMPERATURE]);
-
-  wall = texture(wallTex, texCoord);
   ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
   ivec4 wallX0Ym = texture(wallTex, texCoordX0Ym);
   ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
-  ivec4 wallX0Yp = texture(wallTex, texCoordX0Yp);
-
-  vec4 light = texture(lightTex, texCoord);
 
   bool treeStruck = false;
   bool treeBurst = false;
@@ -155,6 +176,7 @@ void main()
   // layer (the strike itself) and the two cells above it (the debris column) —
   // so the rest of the grid never pays for it. A strike hashes stably here so
   // the surface layer can run a stable fire lottery on it below.
+#ifndef DISABLE_LIGHTNING_SLOTS_BND
   if (wall[VERT_DISTANCE] >= 0 && wall[VERT_DISTANCE] <= 2)
   for (int i = 0; i < LIGHTNING_SLOTS; i++) {
     vec4 strike = texelFetch(lightningDataTex, ivec2(i, 0), 0);
@@ -183,14 +205,18 @@ void main()
       burstHeat = max(burstHeat, meta.w >= 1.5 ? 4.0 : 2.0);
     }
   }
+#endif
 
   if (wall[DISTANCE] != 0) {                         // is fluid, not wall
+
+    vec4 light = texture(lightTex, texCoord);
 
     wall[TYPE] = wallX0Ym[TYPE];                     // copy wall type from wall below
 
     if (wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE)
       base[TEMPERATURE] += light[NET_HEATING]; // IR heating/cooling effect
 
+#ifndef DISABLE_PRECIP_BND
     base[TEMPERATURE] += precipFeedback[HEAT]; // rain cools air and riming heats air
 
 
@@ -212,6 +238,9 @@ void main()
     water[SMOKE] /= 1. + max(-precipFeedback[VAPOR] * 0.1, 0.0) + precipFeedback[MASS] * 0.000; // rain formation in clouds removes smoke
                                                                                                 // quickly , falling rain slower
     water[SMOKE] -= precipFeedback[MASS] * 0.0001;                                              // linearly to remove last little bit
+#else
+    water[PRECIPITATION] = max(water[PRECIPITATION] * 0.997 - 0.00001, 0.0);
+#endif
 
 
     water[SMOKE] -= max((water[SMOKE] - 4.0) * 0.01, 0.); // dissipate fire color to smoke
@@ -315,6 +344,7 @@ void main()
     // active tornado/waterspout columns so forced lifting does not roll up
     // into giant secondary curl vortices.
     float tornadoVortDamp = 1.0;
+#ifndef DISABLE_TORNADO_BND
     if (tornadoCount > 0) {
       for (int ti = 0; ti < tornadoCount; ti++) {
         vec4 tInfo = texelFetch(tornadoDataTex, ivec2(ti, 0), 0);
@@ -332,7 +362,7 @@ void main()
         float wGrowth = fParam > 0.0
           ? mix(0.18 * fParam, clamp(fParam, 0.08, 1.0), smoothstep(0.02, 0.14, clamp(tStrength, 0.0, 1.0)))
           : smoothstep(0.15, 0.85, clamp(tStrength, 0.0, 1.0));
-        float tInfluence = mix(5.2, 11.3, wGrowth) + 4.0;
+        float tInfluence = (fParam > 0.0 ? mix(6.5, 15.0, wGrowth) : mix(5.2, 11.3, wGrowth)) + 4.0;
         float tDx = texCoord.x - tInfo.x;
         float tDxCells = (tornadoWrapHorizontally ? mod(tDx + 0.5, 1.0) - 0.5 : tDx) * resolution.x;
         float tR = abs(tDxCells);
@@ -343,6 +373,7 @@ void main()
         }
       }
     }
+#endif
 
     float velocityFactor = length(base.xy) * 0.1; // 0.2
 
@@ -373,6 +404,7 @@ void main()
     // see vaporTipRadiusCells) centered on the mast tip, with a smooth falloff,
     // a small upward push so the plume rises instead of lingering, and damped
     // horizontal momentum inside the disc so the stream stays laminar.
+#ifndef DISABLE_RODS_BND
     if (rodCount > 0 && vaporIntensity01 > 0.0) {
       const float vaporMassRate = 6.0;      // g/kg of water vapour per iteration at full intensity
       // The plume rises because condensation warms it (the over-saturation
@@ -384,6 +416,7 @@ void main()
       // floor so the plume still leaves the tip, and it is 4.4x weaker overall.
       const float vaporBuoyancy = 0.0045;   // upward push per iteration at full intensity (was 0.02)
       const float vaporMinPush = 0.20;      // fraction of the push that always applies
+      float realTemp = potentialToRealT(base[TEMPERATURE]);
       float satCapacity = maxWater(realTemp);
       float supersat = clamp((water[TOTAL] - satCapacity) / max(satCapacity, 1e-3), 0.0, 1.0);
       float pushScale = vaporMinPush + (1.0 - vaporMinPush) * supersat;
@@ -403,6 +436,7 @@ void main()
         base.xy *= mix(1.0, 0.55, weight * vaporIntensity01);
       }
     }
+#endif
 
     // Tornadoes: each active vortex is a vertical column rooted at the terrain
     // under its axis and capped at the cloud base. The imposed circulation is a
@@ -419,6 +453,7 @@ void main()
     // (e) a localized screen-plane swirl at the base (the dust dance), and
     // (f) pressure-deficit condensation of the local water vapor — the funnel
     // is condensation of real humidity, not a painted tube.
+#ifndef DISABLE_TORNADO_BND
     if (tornadoCount > 0) {
       const float inflowGain = 0.018;      // horizontal convergence per iteration (kept measured so continuity lift doesn't form curl eddies)
       const float updraftGain = 0.008;     // core updraft per iteration (kept controlled to avoid excessive lifting & curl roll-up)
@@ -456,12 +491,16 @@ void main()
           growth = smoothstep(0.15, 0.85, clamp(strength, 0.0, 1.0));
         }
         float heightT = clamp(dyCells / columnCells, 0.0, 1.0);
-        float baseCoreRadius = mix(1.4, 5.0, growth);
+        float baseCoreRadius = funnelSizeParam > 0.0
+          ? mix(2.2, 7.2, growth)
+          : mix(1.4, 5.0, growth);
         float taper = funnelSizeParam > 0.0
-          ? mix(0.60, 1.30, smoothstep(0.0, 0.85, heightT))
+          ? mix(0.78, 1.35, smoothstep(0.0, 0.85, heightT))
           : mix(0.86, 1.30, smoothstep(0.0, 0.85, heightT));
         float coreRadius = baseCoreRadius * taper;
-        float influenceCells = mix(5.2, 11.3, growth);
+        float influenceCells = funnelSizeParam > 0.0
+          ? mix(6.5, 15.0, growth)
+          : mix(5.2, 11.3, growth);
         if (rCells > influenceCells)
           continue;
         // Rankine vortex tangential profile: v = Vmax * r/Rc inside the core,
@@ -524,6 +563,7 @@ void main()
         // 0.010 with a 30%-capacity ramp). Capped by the uncondensed water
         // actually present, exactly as before.
         float uncondensed = max(water[TOTAL] - water[CLOUD], 0.0);
+        float realTemp = potentialToRealT(base[TEMPERATURE]);
         float satCapacity = maxWater(realTemp);
         float dryness = clamp((water[TOTAL] - 0.90 * satCapacity) / max(0.60 * satCapacity, 1e-3), 0.0, 1.0);
         float condense = min(strength * core * dryness * condenseRate, uncondensed);
@@ -563,6 +603,7 @@ void main()
         }
       }
     }
+#endif
 
     if (nextToWall) {
       if (wall[TYPE] != WALLTYPE_WATER && wall[TYPE] != WALLTYPE_SUPER_LAKE) { // any land
@@ -579,18 +620,25 @@ void main()
 
         float albedoTotal = 1.0;
 
-        if (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_FIRE) {
+        if (wall[TYPE] == WALLTYPE_LAND
+#ifndef DISABLE_BUILT_WALLS_BND
+            || wall[TYPE] == WALLTYPE_FIRE
+#endif
+        ) {
           float albedoSoil = map_rangeC(soilMoisture, 0., 20., ALBEDO_DRYSOIL, ALBEDO_WETSOIL);
           albedoSoil = map_rangeC(snowCover, 0.0, fullWhiteSnowHeight, albedoSoil, ALBEDO_SNOW);                         // add snow albedo
           float fullVegetationAlbedo = map_range(snowCover, 0., fullWhiteSnowHeight, ALBEDO_FOREST, ALBEDO_SNOW_FOREST); // the albedo of full tree height with snow taken into account
           albedoTotal = map_range(float(wallX0Ym[VEGETATION]), 0., 127., albedoSoil, fullVegetationAlbedo);
-        } else if (wall[TYPE] == WALLTYPE_URBAN) {
+        }
+#ifndef DISABLE_BUILT_WALLS_BND
+        else if (wall[TYPE] == WALLTYPE_URBAN) {
           albedoTotal = ALBEDO_URBAN;
         } else if (wall[TYPE] == WALLTYPE_INDUSTRIAL) {
           albedoTotal = ALBEDO_INDUSTRIAL;
         } else if (wall[TYPE] == WALLTYPE_RUNWAY) {
           albedoTotal = ALBEDO_RUNWAY;
         }
+#endif
 
         lightPower *= (1. - albedoTotal);
         lightPower *= lightHeatingConst;
@@ -630,10 +678,15 @@ void main()
 
       if (wall[VERT_DISTANCE] == 1) {
         float surfaceDrag = 0.0015; // water or runway
+#ifndef DISABLE_BUILT_WALLS_BND
         if (wall[TYPE] == WALLTYPE_URBAN)
           surfaceDrag = 0.040;
         else if (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_FIRE)
           surfaceDrag = map_rangeC(float(wall[VEGETATION]), 50., 127., 0.0015, 0.020);
+#else
+        if (wall[TYPE] == WALLTYPE_LAND)
+          surfaceDrag = map_rangeC(float(wall[VEGETATION]), 50., 127., 0.0015, 0.020);
+#endif
 
         // base[VX] *= 1. - surfaceDrag;                        // surface drag
         base[VX] -= abs(base[VX]) * base[VX] * surfaceDrag * 50.; // quadratic surface drag
@@ -655,8 +708,9 @@ void main()
       // completely untouched.
       if (water[PRECIPITATION] > 0.18 && base[VY] < -0.025 && wall[VERT_DISTANCE] >= 2) {
         base[VY] -= min((water[PRECIPITATION] - 0.18) * 0.005, 0.012);
-        if (realTemp > 273.15) {
-          float satCap = maxWater(realTemp);
+        float realTempMicro = potentialToRealT(base[TEMPERATURE]);
+        if (realTempMicro > 273.15) {
+          float satCap = maxWater(realTempMicro);
           float subsat = clamp((satCap - water[TOTAL]) / max(satCap, 1e-3), 0.0, 1.0);
           base[TEMPERATURE] -= min(water[PRECIPITATION] * subsat * 0.006, 0.020);
         }
@@ -689,6 +743,7 @@ void main()
       vec4 waterInSurface = texture(waterTex, texCoordX0Ym);
 
       switch (wall[TYPE]) {
+#ifndef DISABLE_BUILT_WALLS_BND
       case WALLTYPE_FIRE:
         if (wall[VERT_DISTANCE] == 1) { // forest fire & one above surface
           float fireIntensity = calcFireIntensity(wall[VEGETATION], waterInSurface[SOIL_MOISTURE], water[PRECIPITATION]);
@@ -734,9 +789,10 @@ void main()
       case WALLTYPE_URBAN:
         water[SMOKE] += 0.000002; // Urban produces smog
         // nobreak!
+#endif
       case WALLTYPE_LAND:
         if (wall[VERT_DISTANCE] <= wallVerticalInfluence) {
-
+          float realTemp = potentialToRealT(base[TEMPERATURE]);
           float evaporation = calcEvaporation(realTemp, water[TOTAL], float(wall[VEGETATION]), waterInSurface[SOIL_MOISTURE]) / influenceDevider;
 
           water[TOTAL] += evaporation;
@@ -752,6 +808,7 @@ void main()
       {
         float waterMult = wall[TYPE] == WALLTYPE_SUPER_LAKE ? 10.0 : 1.0; // 10x heat exchange, 10x evaporation
         if (wall[VERT_DISTANCE] <= wallVerticalInfluence) {
+          float realTemp = potentialToRealT(base[TEMPERATURE]);
           float LocalWaterTemperature = texture(baseTex, texCoordX0Ym)[TEMPERATURE];                                       // water temperature
           base[TEMPERATURE] += (LocalWaterTemperature - realTemp - 1.0) / influenceDevider * waterHeatExchangeRate * waterMult;        // air heated or cooled by water
 
@@ -788,11 +845,13 @@ void main()
       vec4 waterX0Yp = texture(waterTex, texCoordX0Yp);
       vec4 baseAboveSurface = texture(baseTex, texCoordX0Yp);
 
+#ifndef DISABLE_PRECIP_BND
       vec3 precipDeposition = texture(precipDepositionTex, texCoord).xyz;
       if (fixedPointFeedback)
         precipDeposition *= vec3(precipFixedDepositionScale);
-
-      vec4 lightAboveSurface = texture(lightTex, texCoordX0Yp); // sample cell above surface
+#else
+      vec3 precipDeposition = vec3(0.0);
+#endif
 
       // A stroke to the crown of a tree (vegetation 51..127 is the tree tier):
       // a direct strike ALWAYS consumes the crown. Only about one strike in ten
@@ -810,6 +869,7 @@ void main()
 
       // Direct tornado core damage to trees and built structures on the surface.
       float tornadoSurfaceDamage = 0.0;
+#ifndef DISABLE_TORNADO_BND
       if (tornadoCount > 0) {
         for (int i = 0; i < tornadoCount; i++) {
           vec4 t = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
@@ -824,7 +884,7 @@ void main()
           float growth = fParam > 0.0
             ? mix(0.18 * fParam, clamp(fParam, 0.08, 1.0), smoothstep(0.02, 0.14, clamp(strength, 0.0, 1.0)))
             : smoothstep(0.15, 0.85, clamp(strength, 0.0, 1.0));
-          float damageReach = mix(1.4, 5.0, growth) * 1.4;
+          float damageReach = (fParam > 0.0 ? mix(2.2, 7.2, growth) : mix(1.4, 5.0, growth)) * 1.4;
           float tDx = texCoord.x - t.x;
           float rCells = abs((tornadoWrapHorizontally ? mod(tDx + 0.5, 1.0) - 0.5 : tDx) * resolution.x);
           if (rCells <= damageReach) {
@@ -838,8 +898,10 @@ void main()
           random2d(vec2(fragCoord.x * 13.7 + 0.3, iterNum * 1.91)) < tornadoSurfaceDamage * 0.08) {
         wall[VEGETATION] = max(wall[VEGETATION] - 5, 15);
       }
+#endif
 
       switch (wall[TYPE]) {
+#ifndef DISABLE_BUILT_WALLS_BND
       case WALLTYPE_RUNWAY:
         if (base[TEMPERATURE] < 100.0 || base[TEMPERATURE] > 1000.0)
           base[TEMPERATURE] = 1000.0;
@@ -868,22 +930,22 @@ void main()
               wall[TYPE] = WALLTYPE_LAND;             // turn off fire
           }
         }
+#endif
       case WALLTYPE_LAND:                                                                                          // no break,can also be fire or urban:
         water[SOIL_MOISTURE] = clamp(water[SOIL_MOISTURE] + precipDeposition[RAIN_DEPOSITION] * depositionMassToSoilWaterMm, 0.0, 1000.0);
         water[SNOW] = clamp(water[SNOW] + precipDeposition[SNOW_DEPOSITION] * snowMassToHeight, 0.0, 4000.0);      // snow accumulation in cm
         water[GROUND_HAIL] = clamp(water[GROUND_HAIL] + precipDeposition[HAIL_DEPOSITION] * snowMassToHeight * 0.75, 0.0, 2000.0);
 
 
-        vec4 waterAboveSurface = texture(waterTex, texCoordX0Yp);
-
         float realTempAboveSurface = potentialToRealT(baseAboveSurface[TEMPERATURE], texCoordX0Yp.y);
 
-        float evaporation = calcEvaporation(realTempAboveSurface, waterAboveSurface[TOTAL], float(wall[VEGETATION]), water[SOIL_MOISTURE]) * 0.10;
+        float evaporation = calcEvaporation(realTempAboveSurface, waterX0Yp[TOTAL], float(wall[VEGETATION]), water[SOIL_MOISTURE]) * 0.10;
 
         water[SOIL_MOISTURE] -= evaporation;
 
 
         if (int(iterNum) % 100 == 0) { // snow and soil moisture smoothing
+          vec4 lightAboveSurface = texture(lightTex, texCoordX0Yp); // sample cell above surface
 
           // average out snow cover
           const float snowSmoothingRate = 0.02; // max 0.9
@@ -932,7 +994,7 @@ void main()
 
           if (subInterval % (int(water[SOIL_MOISTURE] * 0.1 + water[SNOW] * 0.5) + 10) == 0 && wall[VEGETATION] >= minimalFireVegetation &&
               wallX0Yp[TYPE] != WALLTYPE_WATER && wallX0Yp[TYPE] != WALLTYPE_SUPER_LAKE &&   // land buried under a water wall is never ignited
-              (wallXmY0[TYPE] == WALLTYPE_FIRE || wallXpY0[TYPE] == WALLTYPE_FIRE || texture(waterTex, texCoordX0Yp)[SMOKE] > 4.5)) { // if left or right is on fire or fire is blowing over
+              (wallXmY0[TYPE] == WALLTYPE_FIRE || wallXpY0[TYPE] == WALLTYPE_FIRE || waterX0Yp[SMOKE] > 4.5)) { // if left or right is on fire or fire is blowing over
             wall[TYPE] = WALLTYPE_FIRE;                                                                                               // spread fire
           }
           //}
@@ -946,6 +1008,7 @@ void main()
         const float waterTempUpdateInterval = 20.0; // Update less often but with bigger value to reduce rounding error
 
         if (dynamicWaterTemperature >= 1.0 && mod(iterNum, waterTempUpdateInterval) < 0.5) {
+          vec4 lightAboveSurface = texture(lightTex, texCoordX0Yp); // sample cell above surface
 
           // average out temperature
           float numNeighbors = 0.;
@@ -967,7 +1030,7 @@ void main()
             base[TEMPERATURE] = CtoK(25.0);
           }
 
-          float airTemperature = potentialToRealT(texture(baseTex, texCoordX0Yp)[TEMPERATURE], texCoordX0Yp.y);
+          float airTemperature = potentialToRealT(baseAboveSurface[TEMPERATURE], texCoordX0Yp.y);
 
           float netWaterHeating = 0.0;
           netWaterHeating += (airTemperature - base[TEMPERATURE]) * waterHeatExchangeRate * waterMult; // water heated or cooled by the air above

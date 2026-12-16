@@ -700,7 +700,8 @@ const guiControls_default = {
   fullscreenMode : false,
   cameraShakeEnabled : true,
   showWeatherStations : true,
-  showStormLabels : true,
+  showStormLabels : false,
+  showTornadoLabels : true,
   sound : true,
   dryLapseRate : 10.0,     // Real: 9.8 degrees / km
   simHeight : 12000,       // meters
@@ -1668,11 +1669,15 @@ function createLightningEventGate(gl, program, framebuffer, vao)
   let query = null, sample = null, ready = false, cutoff = 0, generation = -1;
   let supported = true;
   let locTex = null, locAfter = null, locSuperboltOnly = null, cachedProgram = null;
+  let defaultRestoreState = null;
   function reset(nextGeneration) {
     if (query) gl.deleteQuery(query);
     query = null; sample = null; ready = false; cutoff = 0; generation = nextGeneration;
   }
   return {
+    setRestoreDefaults(vaoBind, viewport) {
+      defaultRestoreState = { vao: vaoBind, viewport };
+    },
     poll(currentGeneration, due) {
       if (generation !== currentGeneration) reset(currentGeneration);
       if (!supported) return due;
@@ -1696,14 +1701,15 @@ function createLightningEventGate(gl, program, framebuffer, vao)
         locAfter = gl.getUniformLocation(program, 'afterIteration');
         locSuperboltOnly = gl.getUniformLocation(program, 'superboltOnly');
       }
-      const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-      const previousProgram = gl.getParameter(gl.CURRENT_PROGRAM);
-      const previousViewport = gl.getParameter(gl.VIEWPORT);
-      const previousVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
-      const colorMask = gl.getParameter(gl.COLOR_WRITEMASK);
-      const activeTexture = gl.getParameter(gl.ACTIVE_TEXTURE);
+      const fastRestore = defaultRestoreState;
+      const previousFramebuffer = fastRestore ? null : gl.getParameter(gl.FRAMEBUFFER_BINDING);
+      const previousProgram = fastRestore ? null : gl.getParameter(gl.CURRENT_PROGRAM);
+      const previousViewport = fastRestore ? fastRestore.viewport : gl.getParameter(gl.VIEWPORT);
+      const previousVao = fastRestore ? fastRestore.vao : gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+      const colorMask = fastRestore ? [true, true, true, true] : gl.getParameter(gl.COLOR_WRITEMASK);
+      const activeTexture = fastRestore ? gl.TEXTURE0 : gl.getParameter(gl.ACTIVE_TEXTURE);
       gl.activeTexture(gl.TEXTURE0);
-      const previousTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+      const previousTexture = fastRestore ? null : gl.getParameter(gl.TEXTURE_BINDING_2D);
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.viewport(0, 0, 1, 1);
@@ -2075,9 +2081,13 @@ function ensureLightningBloomTarget(enabled)
 
 const clearLightningBloom = new Float32Array([0, 0, 0, 0]);
 const clearDisplayBackground = new Float32Array([0, 0, 0, 1]);
+let bloomBufferZeroed = false;
+let bloomDetectedBright = false;
 
 function createBloomFBOs()
 {
+  bloomBufferZeroed = false;
+  bloomDetectedBright = false;
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   let res = new Vec2D(
     Math.max(1, Math.floor(canvas.width * bloomRenderScale)),
@@ -2180,7 +2190,7 @@ function createAmbientLightFBOs()
 
   // console.log('createAmbientLightFBOs');
 
-  for (let i = 0; i < 80; i++) { // max iterations
+  for (let i = 1; i < 80; i++) { // half-res pyramid base feeds full-grid bilinear lookups cleanly
     let width = res.x >> i;      // right shift to devide by 2 multiple times
     let height = res.y >> i;
 
@@ -3458,6 +3468,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let lastSaveTime = new Date();
   let weatherStationsVisibilityController;
   let stormLabelsVisibilityController;
+  let tornadoLabelsVisibilityController;
   let currentPerformanceReadouts;
   let currentPerformanceReadoutControllers;
   let currentPerformanceScoreIcon;
@@ -3553,14 +3564,32 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     if (guiControls)
       guiControls.showStormLabels = visible;
-    if (stormLabelsLayer)
-      stormLabelsLayer.style.display = visible ? '' : 'none';
     if (!visible) {
+      activeStormCells = [];
+      activeMicrobursts = [];
+    }
+    if (!visible && !(guiControls && guiControls.showTornadoLabels)) {
+      if (stormLabelsLayer)
+        stormLabelsLayer.style.display = 'none';
       for (const node of stormLabelNodes)
         node.style.display = 'none';
     }
     if (stormLabelsVisibilityController)
       stormLabelsVisibilityController.updateDisplay();
+  }
+
+  function setTornadoLabelsVisible(visible)
+  {
+    if (guiControls)
+      guiControls.showTornadoLabels = visible;
+    if (!visible && !(guiControls && guiControls.showStormLabels)) {
+      if (stormLabelsLayer)
+        stormLabelsLayer.style.display = 'none';
+      for (const node of stormLabelNodes)
+        node.style.display = 'none';
+    }
+    if (tornadoLabelsVisibilityController)
+      tornadoLabelsVisibilityController.updateDisplay();
   }
 
   function updateStormLabelsFromScan(columns)
@@ -3577,9 +3606,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   function renderStormLabels()
   {
-    const visible = !SETUP_MODE && guiControls && guiControls.showStormLabels &&
+    const showStorms = Boolean(guiControls && guiControls.showStormLabels);
+    const showTornadoes = Boolean(guiControls && guiControls.showTornadoLabels);
+    const visible = !SETUP_MODE && guiControls &&
                     guiControls.displayMode === 'DISP_REAL' && !airplaneMode &&
-                    (activeStormCells.length > 0 || activeMicrobursts.length > 0 || tornadoes.length > 0);
+                    ((showStorms && (activeStormCells.length > 0 || activeMicrobursts.length > 0)) ||
+                     (showTornadoes && tornadoes.length > 0));
     if (!visible) {
       if (stormLabelsLayer)
         stormLabelsLayer.style.display = 'none';
@@ -3588,55 +3620,46 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const layer = getStormLabelsLayer();
     layer.style.display = '';
     const labels = [];
-    const usedTornadoIds = new Set();
-    for (const cell of activeStormCells) {
-      let badgeText = cell.kind;
-      let badgeClass = cell.badgeClass;
-      // Attach any tornado within 10 cells of this storm cell.
-      for (const t of tornadoes) {
-        const dx = Math.abs(mod(t.x - cell.x + 0.5, 1.0) - 0.5) * sim_res_x;
-        if (dx <= 12) {
-          usedTornadoIds.add(t.id);
-          badgeText = (t.isWaterspout ? 'WATERSPOUT ' : 'TORNADO ') + tornadoEfLabel(t.strength);
-          badgeClass = 'storm-label--tornadic';
-          break;
+    if (showStorms) {
+      for (const cell of activeStormCells) {
+        const meta = cell.downMs >= 14
+          ? ('↓ ' + Math.round(cell.downMs) + ' m/s')
+          : (cell.upMs >= 6 ? ('↑ ' + Math.round(cell.upMs) + ' m/s') : '');
+        labels.push({ x : cell.x, row : cell.labelRow, title : cell.kind, meta, badgeClass : cell.badgeClass, isTornado : false });
+      }
+      for (const mb of activeMicrobursts) {
+        const covered = labels.some(l => Math.abs(mod(l.x - mb.x + 0.5, 1.0) - 0.5) * sim_res_x <= 10 &&
+                                         l.badgeClass === 'storm-label--microburst');
+        if (!covered) {
+          labels.push({
+            x : mb.x,
+            row : mb.cloudBaseRow,
+            title : 'MICROBURST',
+            meta : '↓ ' + Math.round(mb.downdraftMs) + ' m/s',
+            badgeClass : 'storm-label--microburst',
+            isTornado : false,
+          });
         }
       }
-      const meta = cell.downMs >= 14
-        ? ('↓ ' + Math.round(cell.downMs) + ' m/s')
-        : (cell.upMs >= 6 ? ('↑ ' + Math.round(cell.upMs) + ' m/s') : '');
-      labels.push({ x : cell.x, row : cell.labelRow, title : badgeText, meta, badgeClass });
     }
-    for (const mb of activeMicrobursts) {
-      const covered = labels.some(l => Math.abs(mod(l.x - mb.x + 0.5, 1.0) - 0.5) * sim_res_x <= 10 &&
-                                       l.badgeClass === 'storm-label--microburst');
-      if (!covered) {
+    if (showTornadoes) {
+      for (const t of tornadoes) {
         labels.push({
-          x : mb.x,
-          row : mb.cloudBaseRow,
-          title : 'MICROBURST',
-          meta : '↓ ' + Math.round(mb.downdraftMs) + ' m/s',
-          badgeClass : 'storm-label--microburst',
+          x : t.x,
+          row : Math.min(sim_res_y - 6, Math.round(t.topY * sim_res_y) + 4),
+          title : (t.isWaterspout ? 'WATERSPOUT ' : 'TORNADO ') + tornadoEfLabel(t.strength),
+          meta : '',
+          badgeClass : 'storm-label--tornadic',
+          isTornado : true,
         });
       }
-    }
-    for (const t of tornadoes) {
-      if (usedTornadoIds.has(t.id))
-        continue;
-      labels.push({
-        x : t.x,
-        row : Math.min(sim_res_y - 6, Math.round(t.topY * sim_res_y) + 4),
-        title : (t.isWaterspout ? 'WATERSPOUT ' : 'TORNADO ') + tornadoEfLabel(t.strength),
-        meta : '',
-        badgeClass : 'storm-label--tornadic',
-      });
     }
 
     const displayW = getCanvasDisplayWidth();
     const displayH = getCanvasDisplayHeight();
-    let idx = 0;
+    const positioned = [];
     for (const item of labels) {
-      if (idx >= 12)
+      if (positioned.length >= 12)
         break;
       const cellX = item.x * sim_res_x - 0.5;
       let screenX = simToScreenX(cellX);
@@ -3645,9 +3668,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         screenX = candidates.reduce((best, cur) =>
           Math.abs(cur - displayW * 0.5) < Math.abs(best - displayW * 0.5) ? cur : best, candidates[0]);
       }
-      const screenY = clamp(simToScreenY(item.row) - 18, 22, displayH - 36);
       if (screenX < -120 || screenX > displayW + 120)
         continue;
+      let screenY = clamp(simToScreenY(item.row) - 18, 22, displayH - 36);
+      for (const placed of positioned) {
+        if (Math.abs(screenX - placed.screenX) < 115 && Math.abs(screenY - placed.screenY) < 26)
+          screenY = clamp(placed.screenY - 28, 22, displayH - 36);
+      }
+      positioned.push({ item, screenX, screenY });
+    }
+    let idx = 0;
+    for (const { item, screenX, screenY } of positioned) {
       let node = stormLabelNodes[idx];
       if (!node) {
         node = document.createElement('div');
@@ -5267,6 +5298,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
   }
 
+  let cachedPlanePos = [0.0, -10.0, 0.0];
+  let cachedPlaneDirGear = [0.0, 0.0];
+  let cachedAirplaneValues = [0.0, -10.0, 0.0, 0.0];
+  let hasFireOrBuiltWalls = false;
+  let hasUrbanIndusWalls = false;
+  let hasRunwayWalls = false;
+
   class Airplane
   {
     #instrumentPanel;
@@ -5445,6 +5483,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       this.phys.pos.y = -99.0;
       this.#camFollow = false;
       this.display(); // run display function one more time to update uniforms
+      cachedPlanePos = [0.0, -10.0, 0.0];
+      cachedAirplaneValues = [0.0, -10.0, 0.0, 0.0];
       gl.useProgram(skyBackgroundDisplayProgram);
       gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'planePos'), 0.0, -10.0, 0.0);
       this.#instrumentPanel.remove();
@@ -5652,6 +5692,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       let gearPos = clamp(-(heightAboveGround - gearTouchAlt), 0.0, 5.0) + this.#gearExtPos; // 0 is all the way down, positive is up into the airplane
 
+      cachedPlaneDirGear = [this.directionIsLeft ? 1 : 0, gearPos];
       gl.useProgram(skyBackgroundDisplayProgram);
       gl.uniform2f(getUniformLoc(skyBackgroundDisplayProgram, 'planeDirectionAndGearPos'), this.directionIsLeft, gearPos);
 
@@ -5659,6 +5700,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         guiControls.IterPerFrame = 1;
         guiControls.auto_IterPerFrame = false;
         this.#framesSinceCrash = 0;
+        hasFireOrBuiltWalls = true;
         soundSystem.jetEngineSound.stop();
       }
 
@@ -5940,10 +5982,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       let normYpos = (this.phys.pos.y / cellHeight + 1.0) / sim_res_y;
 
       // console.log(normXpos, normYpos);
+      const planeYaw = this.directionIsLeft ? this.phys.angle : -this.phys.angle;
+      const planeAction = this.#framesSinceCrash > 0 ? 1.0 : (zPressed ? -1.0 : 0.0);
+      cachedPlanePos = [normXpos, normYpos, planeYaw];
+      cachedAirplaneValues = [normXpos, normYpos, this.throttle, planeAction];
+      if (this.#framesSinceCrash > 0)
+        hasFireOrBuiltWalls = true;
       gl.useProgram(skyBackgroundDisplayProgram);
-      gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'planePos'), normXpos, normYpos, this.directionIsLeft ? this.phys.angle : -this.phys.angle);
+      gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'planePos'), normXpos, normYpos, planeYaw);
       gl.useProgram(advectionProgram);
-      gl.uniform4f(getUniformLoc(advectionProgram, 'airplaneValues'), normXpos, normYpos, this.throttle, this.#framesSinceCrash > 0 ? 1.0 : (zPressed ? -1.0 : 0.0));
+      gl.uniform4f(getUniformLoc(advectionProgram, 'airplaneValues'), normXpos, normYpos, this.throttle, planeAction);
       gl.useProgram(skyBackgroundDisplayProgram);
 
       if (this.#camFollow) {
@@ -6086,6 +6134,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (typeof resetGeneratorRodReadback === 'function') resetGeneratorRodReadback();
     if (typeof soundingGraph !== 'undefined' && soundingGraph && typeof soundingGraph.reset === 'function')
       soundingGraph.reset();
+  if (typeof resetDrawGateQueries === 'function') resetDrawGateQueries();
     if (capeHoverReadback.pbo) {
       gl.deleteBuffer(capeHoverReadback.pbo);
       capeHoverReadback.pbo = null;
@@ -6257,6 +6306,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     guiControls.spatialUpscalingEnabled = guiControls.spatialUpscalingEnabled === true;
     guiControls.zoomSupersampleEnabled = guiControls.zoomSupersampleEnabled === true;
     guiControls.anisotropicFiltering = guiControls.anisotropicFiltering === true;
+    guiControls.showStormLabels = guiControls.showStormLabels === true;
+    guiControls.showTornadoLabels = guiControls.showTornadoLabels !== false;
     guiControls.motionBlurIntensity = clamp(Number(guiControls.motionBlurIntensity) || 0, 0, 350);
     guiControls.fullscreenMode = isDocumentFullscreen();
     if (!['Unlocked', '30', '60', '90', '120', '144', '165', '240'].includes(guiControls.autoFpsTarget))
@@ -6971,6 +7022,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       .onChange(setStormLabelsVisible)
       .listen();
     setStormLabelsVisible(guiControls.showStormLabels);
+    tornadoLabelsVisibilityController = performanceFolder.add(guiControls, 'showTornadoLabels')
+      .name('Tornado Labels')
+      .onChange(setTornadoLabelsVisible)
+      .listen();
+    setTornadoLabelsVisible(guiControls.showTornadoLabels);
     performanceFolder.add(guiControls, 'IterPerFrame', 1, 50, 1)
       .onChange(function() { guiControls.auto_IterPerFrame = false; })
       .name('Iterations / Frame')
@@ -7027,6 +7083,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       'Render Precipitation Particles': ['Shows or hides individual falling-particle markers. Hiding them skips their display draw; precipitation simulation and deposition continue.', 'Low to medium', 'medium'],
       'Weather Station Overlays': ['Hides or updates station cards and charts. Hiding them can reduce browser rendering overhead; weather station measurements continue.', 'Low to medium', 'low'],
       'Storm Cell Labels': ['Shows floating classification badges above deep convective storms, supercells, microbursts, and tornadoes detected in the simulation.', 'Very low', 'low'],
+      'Tornado Labels': ['Shows floating EF/status badges above active tornadoes and waterspouts.', 'Very low', 'low'],
       'Iterations / Frame': ['Controls how many weather simulation steps run per rendered frame. Fewer steps reduce GPU work per frame but slow simulated-time progress; higher values can reduce frame rate.', 'High, with simulation-speed tradeoff', 'high'],
       'Auto Adjust': ['Automatically changes simulation steps per frame to meet the selected Auto FPS Target. This changes simulation-time throughput, not the result of an individual step. Unlocked leaves the iteration count unchanged and lets the browser run at the display refresh rate.', 'Medium, with simulation-speed tradeoff', 'medium'],
       'Auto FPS Target': ['Sets the frame-rate goal for Auto Adjust. Unlocked disables iteration auto-adjustment; the browser schedules rendering at the maximum rate supported by the display. Numeric targets may reduce iterations per frame. Auto Adjust uses the measured browser frame ceiling when it is below the selected target; the saved target is unchanged.', 'Medium, with simulation-speed tradeoff', 'medium'],
@@ -8807,10 +8864,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     updateStormLabelsFromScan(analyzeTornadoScan(batch.water, batch.base, batch.wall, batch.curl, batch.scanRows));
   }
 
-  function runStormLabelScan()
+  function dispatchStormLabelScan()
   {
-    if (!guiControls.showStormLabels || guiControls.tornadoFormation)
-      return;
     if (stormLabelScanReadback.batch || tornadoScanReadback.batch)
       return;
     if (stormLabelScanReadback.syncCapable && requestTornadoScan(stormLabelScanReadback))
@@ -8818,6 +8873,22 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const fields = readTornadoScanSync();
     if (fields)
       updateStormLabelsFromScan(analyzeTornadoScan(fields.water, fields.base, fields.wall, fields.curl, fields.scanRows));
+  }
+
+  function runStormLabelScan(scanIter)
+  {
+    if (!guiControls.showStormLabels || guiControls.tornadoFormation)
+      return;
+    if (stormLabelScanReadback.batch || tornadoScanReadback.batch)
+      return;
+    if (tornadoGate) {
+      const maxScanRow = tornadoMaxSurfaceRow >= 0
+        ? Math.min(sim_res_y, tornadoMaxSurfaceRow + TORNADO_SCAN_LOOKAHEAD + 2)
+        : sim_res_y;
+      if (tornadoGate.request(waterTexture_1, sim_res_x, sim_res_y, maxScanRow, scanIter, lightningReadbackGeneration))
+        return;
+    }
+    dispatchStormLabelScan();
   }
 
   function pollTornadoGate()
@@ -8829,6 +8900,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     if (!guiControls.tornadoFormation) {
       lastTornadoScanNote = '';
+      if (!guiControls.showStormLabels)
+        return;
+      if (!gate.found) {
+        updateStormLabelsFromScan(null);
+        return;
+      }
+      dispatchStormLabelScan();
       return;
     }
     if (!gate.found) {
@@ -9857,12 +9935,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.13'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.13')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.14'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.14')
   ]);
 
   let realisticDisplayShaderSource = '';
   let postProcessingShaderSource = '';
+  let advectionShaderSource = '';
+  let boundaryShaderSource = '';
+  let skyBackgroundDisplayShaderSource = '';
+  let isolateBrightPartsShaderSource = '';
+  let lightningActiveShaderSource = '';
 
   const [
     simVertexShader,
@@ -9939,10 +10022,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // create programs
   const pressureProgram = createProgram(simVertexShader, pressureShader);
   const velocityProgram = createProgram(simVertexShader, velocityShader);
-  const advectionProgram = createProgram(simVertexShader, advectionShader);
+  const baseAdvectionProgram = createProgram(simVertexShader, advectionShader);
+  let advectionProgram = baseAdvectionProgram;
   const curlProgram = createProgram(simVertexShader, curlShader);
   const vorticityProgram = createProgram(simVertexShader, vorticityShader);
-  const boundaryProgram = createProgram(simVertexShader, boundaryShader);
+  const baseBoundaryProgram = createProgram(simVertexShader, boundaryShader);
+  let boundaryProgram = baseBoundaryProgram;
 
   const lightingProgram = createProgram(simVertexShader, lightingShader);
 
@@ -9962,7 +10047,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const reflectivityDisplayProgram = createProgram(dispVertexShader, reflectivityDisplayShader);
   const capeDisplayProgram = createProgram(dispVertexShader, capeDisplayShader);
   const capeColumnProgram = createProgram(simVertexShader, capeColumnShader);
-  const skyBackgroundDisplayProgram = createProgram(realDispVertexShader, skyBackgroundDisplayShader);
+  const baseSkyBackgroundDisplayProgram = createProgram(realDispVertexShader, skyBackgroundDisplayShader);
+  let skyBackgroundDisplayProgram = baseSkyBackgroundDisplayProgram;
   const realisticDisplayProgram = createProgram(realDispVertexShader, realisticDisplayShader);
   const IRtempDisplayProgram = createProgram(dispVertexShader, IRtempDisplayShader);
 
@@ -10467,6 +10553,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let hyperboltShakeStartTimeMs = -1;
   let hyperboltShakePhaseSeed = 0;
 
+  let bloomQueryPending = null;
+  let lightActQueryPending = null;
+  let lightningActiveDetected = false;
+  let precipQueryPending = null;
+  let precipFeedbackActiveDetected = true;
+  let drawGateQuerySupported = typeof gl.createQuery === 'function';
+  function resetDrawGateQueries()
+  {
+    if (bloomQueryPending) gl.deleteQuery(bloomQueryPending);
+    if (lightActQueryPending) gl.deleteQuery(lightActQueryPending);
+    if (precipQueryPending) gl.deleteQuery(precipQueryPending);
+    bloomQueryPending = null;
+    lightActQueryPending = null;
+    precipQueryPending = null;
+    lightningActiveDetected = false;
+    bloomDetectedBright = false;
+    bloomBufferZeroed = false;
+    precipFeedbackActiveDetected = true;
+  }
+
   // Set up Textures
   async function setupTextures()
   {
@@ -10489,6 +10595,28 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lastPrecipBrushActive = -1;
     lastLightningSlotIter = -1e9;
     lightningRenderStateCleared = false;
+    hasFireOrBuiltWalls = false;
+    hasUrbanIndusWalls = false;
+    hasRunwayWalls = false;
+    bloomBufferZeroed = false;
+    bloomDetectedBright = false;
+    if (typeof resetDrawGateQueries === 'function') resetDrawGateQueries();
+    if (initialWallTex != null) {
+      for (let k = 0; k < initialWallTex.length; k += 4) {
+        if (initialWallTex[k + 1] !== 0)
+          continue;
+        const wt = initialWallTex[k];
+        if (wt === 3) {
+          hasFireOrBuiltWalls = true;
+        } else if (wt === 4 || wt === 6) {
+          hasFireOrBuiltWalls = true;
+          hasUrbanIndusWalls = true;
+        } else if (wt === 5) {
+          hasFireOrBuiltWalls = true;
+          hasRunwayWalls = true;
+        }
+      }
+    }
     gl.bindTexture(gl.TEXTURE_2D, baseTexture_0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, sim_res_x, sim_res_y, 0, gl.RGBA, gl.FLOAT, initialBaseTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -10900,7 +11028,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.13');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.14');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11058,6 +11186,119 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   gl.uniform1i(gl.getUniformLocation(setupProgram, 'soundingTex'), 15);
 
+  function compileFragmentVariant(vertShader, fragSource, defs, label)
+  {
+    const src = defs.length
+      ? fragSource.replace('#version 300 es\n', '#version 300 es\n' + defs.map(d => '#define ' + d).join('\n') + '\n')
+      : fragSource;
+    const fragShader = gl.createShader(gl.FRAGMENT_SHADER);
+    if (!fragShader)
+      throw new Error('Unable to allocate shader variant: ' + label);
+    gl.shaderSource(fragShader, src);
+    gl.compileShader(fragShader);
+    if (!gl.getShaderParameter(fragShader, gl.COMPILE_STATUS)) {
+      const error = new Error(label + ' COMPILATION ' + gl.getShaderInfoLog(fragShader));
+      gl.deleteShader(fragShader);
+      throw error;
+    }
+    const program = createProgram(vertShader, fragShader);
+    gl.deleteShader(fragShader);
+    return program;
+  }
+
+  let currentBoundarySunAngle = (guiControls.sunAngle - 90.0) * degToRad;
+  let currentRealisticSunAngle = (guiControls.sunAngle - 90) * degToRad;
+
+  const advectionVariants = new Array(16).fill(null);
+  function syncAdvectionDynamicUniforms(program)
+  {
+    const waterTempK = CtoK(guiControls.waterTemperature);
+    const startAlt = guiControls.globalEffectsStartAlt / guiControls.simHeight;
+    const endAlt = guiControls.globalEffectsEndAlt / guiControls.simHeight;
+    let s = program.__advSynced;
+    if (!s) {
+      s = program.__advSynced = {};
+    }
+    if (s.evapHeat !== guiControls.evapHeat) {
+      gl.uniform1f(getUniformLoc(program, 'evapHeat'), guiControls.evapHeat);
+      s.evapHeat = guiControls.evapHeat;
+    }
+    if (s.meltingHeat !== guiControls.meltingHeat) {
+      gl.uniform1f(getUniformLoc(program, 'meltingHeat'), guiControls.meltingHeat);
+      s.meltingHeat = guiControls.meltingHeat;
+    }
+    if (s.condensationRate !== guiControls.condensationRate) {
+      gl.uniform1f(getUniformLoc(program, 'condensationRate'), guiControls.condensationRate);
+      s.condensationRate = guiControls.condensationRate;
+    }
+    if (s.globalDrying !== guiControls.globalDrying) {
+      gl.uniform1f(getUniformLoc(program, 'globalDrying'), guiControls.globalDrying);
+      s.globalDrying = guiControls.globalDrying;
+    }
+    if (s.globalHeating !== guiControls.globalHeating) {
+      gl.uniform1f(getUniformLoc(program, 'globalHeating'), guiControls.globalHeating);
+      s.globalHeating = guiControls.globalHeating;
+    }
+    if (s.soundingForcing !== guiControls.soundingForcing) {
+      gl.uniform1f(getUniformLoc(program, 'soundingForcing'), guiControls.soundingForcing);
+      s.soundingForcing = guiControls.soundingForcing;
+    }
+    if (s.startAlt !== startAlt) {
+      gl.uniform1f(getUniformLoc(program, 'globalEffectsStartAlt'), startAlt);
+      s.startAlt = startAlt;
+    }
+    if (s.endAlt !== endAlt) {
+      gl.uniform1f(getUniformLoc(program, 'globalEffectsEndAlt'), endAlt);
+      s.endAlt = endAlt;
+    }
+    if (s.waterTempK !== waterTempK) {
+      gl.uniform1f(getUniformLoc(program, 'waterTemperature'), waterTempK);
+      s.waterTempK = waterTempK;
+    }
+    if (s.ax !== cachedAirplaneValues[0] || s.ay !== cachedAirplaneValues[1] ||
+        s.az !== cachedAirplaneValues[2] || s.aw !== cachedAirplaneValues[3]) {
+      gl.uniform4f(getUniformLoc(program, 'airplaneValues'),
+                   cachedAirplaneValues[0], cachedAirplaneValues[1],
+                   cachedAirplaneValues[2], cachedAirplaneValues[3]);
+      s.ax = cachedAirplaneValues[0];
+      s.ay = cachedAirplaneValues[1];
+      s.az = cachedAirplaneValues[2];
+      s.aw = cachedAirplaneValues[3];
+    }
+  }
+  function initAdvectionProgram(program)
+  {
+    gl.useProgram(program);
+    gl.uniform1i(getUniformLoc(program, 'baseTex'), 0);
+    gl.uniform1i(getUniformLoc(program, 'waterTex'), 1);
+    gl.uniform1i(getUniformLoc(program, 'wallTex'), 2);
+    gl.uniform2f(getUniformLoc(program, 'texelSize'), texelSizeX, texelSizeY);
+    gl.uniform2f(getUniformLoc(program, 'resolution'), sim_res_x, sim_res_y);
+    gl.uniform1i(getUniformLoc(program, 'soundingTex'), 15);
+    gl.uniform1f(getUniformLoc(program, 'dryLapse'), dryLapse);
+    gl.uniform1f(getUniformLoc(program, 'waterTemperature'), CtoK(guiControls.waterTemperature));
+    gl.uniform1i(getUniformLoc(program, 'userInputType'), -1);
+    program.__lastInputType = -1;
+    syncAdvectionDynamicUniforms(program);
+  }
+  function selectAdvectionProgram(noUserInput, noAirplane, noSounding, noGlobalEffects)
+  {
+    const key = (noUserInput ? 1 : 0) | (noAirplane ? 2 : 0) | (noSounding ? 4 : 0) | (noGlobalEffects ? 8 : 0);
+    let program = advectionVariants[key];
+    if (!program) {
+      const defs = [];
+      if (noUserInput) defs.push('DISABLE_USER_INPUT_ADV');
+      if (noAirplane) defs.push('DISABLE_AIRPLANE_ADV');
+      if (noSounding) defs.push('DISABLE_SOUNDING_ADV');
+      if (noGlobalEffects) defs.push('DISABLE_GLOBAL_EFFECTS_ADV');
+      program = defs.length
+        ? compileFragmentVariant(simVertexShader, advectionShaderSource, defs, 'shaders/fragment/advectionShader.frag')
+        : baseAdvectionProgram;
+      initAdvectionProgram(program);
+      advectionVariants[key] = program;
+    }
+    return program;
+  }
   gl.useProgram(advectionProgram);
   gl.uniform1i(gl.getUniformLocation(advectionProgram, 'baseTex'), 0);
   gl.uniform1i(gl.getUniformLocation(advectionProgram, 'waterTex'), 1);
@@ -11068,6 +11309,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1f(gl.getUniformLocation(advectionProgram, 'dryLapse'), dryLapse);
   gl.uniform1f(gl.getUniformLocation(advectionProgram, 'waterTemperature'),
                CtoK(guiControls.waterTemperature)); // can be changed by GUI input
+  advectionVariants[0] = baseAdvectionProgram;
+  baseAdvectionProgram.__lastInputType = -1;
+  // Precompile the steady-state clear/no-input advection variant.
+  selectAdvectionProgram(true, true, true, true);
 
   gl.useProgram(pressureProgram);
   gl.uniform1i(gl.getUniformLocation(pressureProgram, 'baseTex'), 0);
@@ -11150,6 +11395,57 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(precipDisplayProgram, 'waterTex'), 0);
   gl.uniform1i(gl.getUniformLocation(precipDisplayProgram, 'wallTex'), 2);
 
+  const skyVariants = new Array(4).fill(null);
+  function syncSkyDynamicUniforms(program)
+  {
+    let s = program.__skySynced;
+    if (!s)
+      s = program.__skySynced = {};
+    if (s.minShadowLight !== minShadowLight) {
+      gl.uniform1f(getUniformLoc(program, 'minShadowLight'), minShadowLight);
+      s.minShadowLight = minShadowLight;
+    }
+    if (s.px !== cachedPlanePos[0] || s.py !== cachedPlanePos[1] || s.pz !== cachedPlanePos[2]) {
+      gl.uniform3f(getUniformLoc(program, 'planePos'), cachedPlanePos[0], cachedPlanePos[1], cachedPlanePos[2]);
+      s.px = cachedPlanePos[0];
+      s.py = cachedPlanePos[1];
+      s.pz = cachedPlanePos[2];
+    }
+    if (s.dg0 !== cachedPlaneDirGear[0] || s.dg1 !== cachedPlaneDirGear[1]) {
+      gl.uniform2f(getUniformLoc(program, 'planeDirectionAndGearPos'), cachedPlaneDirGear[0], cachedPlaneDirGear[1]);
+      s.dg0 = cachedPlaneDirGear[0];
+      s.dg1 = cachedPlaneDirGear[1];
+    }
+  }
+  function initSkyBackgroundDisplayProgram(program)
+  {
+    gl.useProgram(program);
+    gl.uniform2f(getUniformLoc(program, 'resolution'), sim_res_x, sim_res_y);
+    gl.uniform2f(getUniformLoc(program, 'texelSize'), texelSizeX, texelSizeY);
+    gl.uniform1f(getUniformLoc(program, 'simHeight'), guiControls.simHeight);
+    gl.uniform1i(getUniformLoc(program, 'lightTex'), 3);
+    gl.uniform1i(getUniformLoc(program, 'ambientLightTex'), 9);
+    gl.uniform1i(getUniformLoc(program, 'precipFeedbackTex'), 7);
+    gl.uniform1i(getUniformLoc(program, 'planeTex'), 8);
+    gl.uniform1i(getUniformLoc(program, 'planeGearTex'), 10);
+    syncSkyDynamicUniforms(program);
+  }
+  function selectSkyBackgroundDisplayProgram(noCoverage, noAirplane)
+  {
+    const key = (noCoverage ? 1 : 0) | (noAirplane ? 2 : 0);
+    let program = skyVariants[key];
+    if (!program) {
+      const defs = [];
+      if (noCoverage) defs.push('DISABLE_LIGHTNING_COVERAGE_SKY');
+      if (noAirplane) defs.push('DISABLE_AIRPLANE_SKY');
+      program = defs.length
+        ? compileFragmentVariant(realDispVertexShader, skyBackgroundDisplayShaderSource, defs, 'shaders/fragment/skyBackgroundDisplayShader.frag')
+        : baseSkyBackgroundDisplayProgram;
+      initSkyBackgroundDisplayProgram(program);
+      skyVariants[key] = program;
+    }
+    return program;
+  }
   gl.useProgram(skyBackgroundDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(skyBackgroundDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
   gl.uniform2f(gl.getUniformLocation(skyBackgroundDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
@@ -11161,6 +11457,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(skyBackgroundDisplayProgram, 'planeTex'), 8);
   gl.uniform1i(gl.getUniformLocation(skyBackgroundDisplayProgram, 'planeGearTex'), 10);
   gl.uniform3f(gl.getUniformLocation(skyBackgroundDisplayProgram, 'planePos'), 0.0, -10.0, 0.0);
+  skyVariants[0] = baseSkyBackgroundDisplayProgram;
+  // Precompile quiet/airplane-free sky variants.
+  selectSkyBackgroundDisplayProgram(true, true);
+  selectSkyBackgroundDisplayProgram(false, true);
 
   gl.useProgram(universalDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(universalDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
@@ -11172,8 +11472,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1f(gl.getUniformLocation(universalDisplayProgram, 'fixedPointScale'), 1.0);
   gl.uniform1f(gl.getUniformLocation(universalDisplayProgram, 'precipFeedbackSigned'), 0.0);
 
-  let currentRealisticSunAngle = (guiControls.sunAngle - 90) * degToRad;
   const realisticDisplayVariants = new Array(8).fill(null);
+  const realisticDisplayVariantsByKey = new Map();
   const realisticDisplaySolarCache = new WeakMap();
   function initRealisticDisplayProgram(program)
   {
@@ -11200,44 +11500,54 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(getUniformLoc(program, 'cellHeight'), cellHeight);
     realisticDisplaySolarCache.set(program, { sunAngle: currentRealisticSunAngle, minShadowLight });
   }
+  function getRealisticDisplayVariant(defs)
+  {
+    if (!defs.length)
+      return realisticDisplayProgram;
+    const key = defs.join('|');
+    let program = realisticDisplayVariantsByKey.get(key);
+    if (!program) {
+      program = compileFragmentVariant(realDispVertexShader, realisticDisplayShaderSource, defs, 'shaders/fragment/realisticDisplayShader.frag');
+      initRealisticDisplayProgram(program);
+      realisticDisplayVariantsByKey.set(key, program);
+    }
+    return program;
+  }
   function selectRealisticDisplayProgram(noLightning, noRods, noCursor)
   {
     const key = (noLightning ? 1 : 0) | (noRods ? 2 : 0) | (noCursor ? 4 : 0);
     let program = realisticDisplayVariants[key];
     if (!program) {
       const defs = [];
-      if (noLightning) defs.push('#define DISABLE_LIGHTNING_DISPLAY');
-      if (noRods) defs.push('#define DISABLE_RODS_DISPLAY');
-      if (noCursor) defs.push('#define DISABLE_CURSOR_DISPLAY');
+      if (noLightning) defs.push('DISABLE_LIGHTNING_DISPLAY');
+      if (noRods) defs.push('DISABLE_RODS_DISPLAY');
+      if (noCursor) defs.push('DISABLE_CURSOR_DISPLAY');
       if (!defs.length) {
         realisticDisplayVariants[key] = realisticDisplayProgram;
         return realisticDisplayProgram;
       }
-      const src = realisticDisplayShaderSource.replace('#version 300 es\n', '#version 300 es\n' + defs.join('\n') + '\n');
-      const fragShader = gl.createShader(gl.FRAGMENT_SHADER);
-      if (!fragShader)
-        throw new Error('Unable to allocate shader variant: realisticDisplayShader.frag');
-      gl.shaderSource(fragShader, src);
-      gl.compileShader(fragShader);
-      if (!gl.getShaderParameter(fragShader, gl.COMPILE_STATUS)) {
-        const error = new Error('shaders/fragment/realisticDisplayShader.frag COMPILATION ' + gl.getShaderInfoLog(fragShader));
-        gl.deleteShader(fragShader);
-        throw error;
-      }
-      program = createProgram(realDispVertexShader, fragShader);
-      gl.deleteShader(fragShader);
-      initRealisticDisplayProgram(program);
+      program = getRealisticDisplayVariant(defs);
       realisticDisplayVariants[key] = program;
     }
     return program;
   }
   initRealisticDisplayProgram(realisticDisplayProgram);
   realisticDisplayVariants[0] = realisticDisplayProgram;
-  // Precompile the common rod-free scene variants so mode/tool switches never stall.
-  selectRealisticDisplayProgram(false, true, false);
-  selectRealisticDisplayProgram(false, true, true);
-  selectRealisticDisplayProgram(true, true, false);
-  selectRealisticDisplayProgram(true, true, true);
+  const subsurfaceDisplayProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY']);
+  const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY']);
+  // Precompile the default clear-sky scene band + subsurface variants.
+  getRealisticDisplayVariant([
+    'SINGLE_MRT_DISPLAY',
+    'DISABLE_LIGHTNING_DISPLAY',
+    'DISABLE_RODS_DISPLAY',
+    'DISABLE_CURSOR_DISPLAY',
+    'DISABLE_POWER_LINES_DISPLAY',
+    'DISABLE_VECTORS_DISPLAY',
+    'DISABLE_SUBSURFACE_DISPLAY',
+    'DISABLE_ABOVE_SKY_DISPLAY',
+    'DISABLE_URBAN_INDUS_DISPLAY',
+    'DISABLE_RUNWAY_DISPLAY'
+  ]);
 
   gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
@@ -11268,6 +11578,121 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'precipFixedDepositionScale'),
                  precipitationFixed.depositionScale);
   }
+  const boundaryVariants = new Array(32).fill(null);
+  function syncBoundaryDynamicUniforms(program)
+  {
+    const vapor01 = clamp(guiControls.vaporIntensity, 0.0, 100.0) / 100.0;
+    const tipRadius = vaporTipRadiusCells();
+    const dynWater = guiControls.dynamicWaterTemperature ? 1.0 : 0.0;
+    const waterTempK = CtoK(guiControls.waterTemperature);
+    const caves = guiControls.allowCaves ? 1 : 0;
+    const wrapTornado = guiControls.wrapHorizontally ? 1 : 0;
+    let s = program.__bndSynced;
+    if (!s)
+      s = program.__bndSynced = {};
+    if (s.vorticity !== guiControls.vorticity) {
+      gl.uniform1f(getUniformLoc(program, 'vorticity'), guiControls.vorticity);
+      s.vorticity = guiControls.vorticity;
+    }
+    if (s.landEvaporation !== guiControls.landEvaporation) {
+      gl.uniform1f(getUniformLoc(program, 'landEvaporation'), guiControls.landEvaporation);
+      s.landEvaporation = guiControls.landEvaporation;
+    }
+    if (s.waterEvaporation !== guiControls.waterEvaporation) {
+      gl.uniform1f(getUniformLoc(program, 'waterEvaporation'), guiControls.waterEvaporation);
+      s.waterEvaporation = guiControls.waterEvaporation;
+    }
+    if (s.dynWater !== dynWater) {
+      gl.uniform1f(getUniformLoc(program, 'dynamicWaterTemperature'), dynWater);
+      s.dynWater = dynWater;
+    }
+    if (s.evapHeat !== guiControls.evapHeat) {
+      gl.uniform1f(getUniformLoc(program, 'evapHeat'), guiControls.evapHeat);
+      s.evapHeat = guiControls.evapHeat;
+    }
+    if (s.waterWeight !== guiControls.waterWeight) {
+      gl.uniform1f(getUniformLoc(program, 'waterWeight'), guiControls.waterWeight);
+      s.waterWeight = guiControls.waterWeight;
+    }
+    if (s.vapor01 !== vapor01) {
+      gl.uniform1f(getUniformLoc(program, 'vaporIntensity01'), vapor01);
+      s.vapor01 = vapor01;
+    }
+    if (s.tipRadius !== tipRadius) {
+      gl.uniform1f(getUniformLoc(program, 'vaporTipRadiusCells'), tipRadius);
+      s.tipRadius = tipRadius;
+    }
+    if (s.waterTempK !== waterTempK) {
+      gl.uniform1f(getUniformLoc(program, 'waterTemperature'), waterTempK);
+      s.waterTempK = waterTempK;
+    }
+    if (s.caves !== caves) {
+      gl.uniform1i(getUniformLoc(program, 'allowCaves'), caves);
+      s.caves = caves;
+    }
+    if (s.sunAngle !== currentBoundarySunAngle) {
+      gl.uniform1f(getUniformLoc(program, 'sunAngle'), currentBoundarySunAngle);
+      s.sunAngle = currentBoundarySunAngle;
+    }
+    if (s.wrapTornado !== wrapTornado) {
+      gl.uniform1i(getUniformLoc(program, 'tornadoWrapHorizontally'), wrapTornado);
+      s.wrapTornado = wrapTornado;
+    }
+  }
+  function initBoundaryProgram(program)
+  {
+    gl.useProgram(program);
+    gl.uniform1i(getUniformLoc(program, 'baseTex'), 0);
+    gl.uniform1i(getUniformLoc(program, 'waterTex'), 1);
+    gl.uniform1i(getUniformLoc(program, 'vortForceTex'), 2);
+    gl.uniform1i(getUniformLoc(program, 'wallTex'), 3);
+    gl.uniform1i(getUniformLoc(program, 'lightTex'), 4);
+    gl.uniform1i(getUniformLoc(program, 'precipFeedbackTex'), 5);
+    gl.uniform1i(getUniformLoc(program, 'precipDepositionTex'), 6);
+    gl.uniform1i(getUniformLoc(program, 'lightningDataTex'), 7);
+    gl.uniform2f(getUniformLoc(program, 'resolution'), sim_res_x, sim_res_y);
+    gl.uniform2f(getUniformLoc(program, 'texelSize'), texelSizeX, texelSizeY);
+    gl.uniform1f(getUniformLoc(program, 'dryLapse'), dryLapse);
+    gl.uniform1i(getUniformLoc(program, 'soundingTex'), 15);
+    gl.uniform1i(getUniformLoc(program, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
+    gl.uniform1i(getUniformLoc(program, 'precipUnormSigned'), precipitationFixed && precipitationFixed.unormSigned ? 1 : 0);
+    gl.uniform1f(getUniformLoc(program, 'precipUnormMassScale'), 8.0);
+    if (precipitationFixed) {
+      gl.uniform4f(getUniformLoc(program, 'precipFixedChannelScales'),
+                   precipitationFixed.channelScales[0], precipitationFixed.channelScales[1],
+                   precipitationFixed.channelScales[2], precipitationFixed.channelScales[3]);
+      gl.uniform1f(getUniformLoc(program, 'precipFixedDepositionScale'),
+                   precipitationFixed.depositionScale);
+    }
+    program.__iterNumLoc = gl.getUniformLocation(program, 'iterNum');
+    syncBoundaryDynamicUniforms(program);
+  }
+  function selectBoundaryProgram(noPrecip, noLightningSlots, noRods, noTornado, noBuiltWalls)
+  {
+    const key = (noPrecip ? 1 : 0) | (noLightningSlots ? 2 : 0) | (noRods ? 4 : 0) |
+                (noTornado ? 8 : 0) | (noBuiltWalls ? 16 : 0);
+    let program = boundaryVariants[key];
+    if (!program) {
+      const defs = [];
+      if (noPrecip) defs.push('DISABLE_PRECIP_BND');
+      if (noLightningSlots) defs.push('DISABLE_LIGHTNING_SLOTS_BND');
+      if (noRods) defs.push('DISABLE_RODS_BND');
+      if (noTornado) defs.push('DISABLE_TORNADO_BND');
+      if (noBuiltWalls) defs.push('DISABLE_BUILT_WALLS_BND');
+      program = defs.length
+        ? compileFragmentVariant(simVertexShader, boundaryShaderSource, defs, 'shaders/fragment/boundaryShader.frag')
+        : baseBoundaryProgram;
+      initBoundaryProgram(program);
+      boundaryVariants[key] = program;
+    }
+    return program;
+  }
+  boundaryVariants[0] = baseBoundaryProgram;
+  baseBoundaryProgram.__iterNumLoc = gl.getUniformLocation(baseBoundaryProgram, 'iterNum');
+  // Precompile common clear-sky & stormy rod/tornado-free boundary variants.
+  selectBoundaryProgram(true, false, true, true, true);
+  selectBoundaryProgram(true, true, true, true, true);
+  selectBoundaryProgram(false, false, true, true, true);
   gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'baseTex'), 0);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'waterTex'), 1);
@@ -11316,7 +11741,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(capeColumnProgram, 'waterTex'), 1);
   gl.uniform1i(gl.getUniformLocation(capeColumnProgram, 'wallTex'), 2);
 
-  const postProcessingVariants = new Array(64).fill(null);
+  const postProcessingVariants = new Array(128).fill(null);
   const postExposureCache = new WeakMap();
   function initPostProcessingProgram(program)
   {
@@ -11332,14 +11757,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(getUniformLoc(program, 'exposure'), guiControls.exposure);
     postExposureCache.set(program, guiControls.exposure);
   }
-  function selectPostProcessingProgram(hasCoverage, hasSpatial, hasZoom, hasFxaa, hasTaa, hasMotionBlur)
+  function selectPostProcessingProgram(hasCoverage, hasSpatial, hasZoom, hasFxaa, hasTaa, hasMotionBlur, hasBloom = true)
   {
     const key = (hasCoverage ? 1 : 0) | (hasSpatial ? 2 : 0) | (hasZoom ? 4 : 0) |
-                (hasFxaa ? 8 : 0) | (hasTaa ? 16 : 0) | (hasMotionBlur ? 32 : 0);
+                (hasFxaa ? 8 : 0) | (hasTaa ? 16 : 0) | (hasMotionBlur ? 32 : 0) | (hasBloom ? 64 : 0);
     let program = postProcessingVariants[key];
     if (!program) {
-      if (key === 63) {
-        postProcessingVariants[63] = postProcessingProgram;
+      if (key === 127) {
+        postProcessingVariants[127] = postProcessingProgram;
         return postProcessingProgram;
       }
       const defs = [];
@@ -11349,6 +11774,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (!hasFxaa) defs.push('#define DISABLE_FXAA_POST');
       if (!hasTaa) defs.push('#define DISABLE_TAA_POST');
       if (!hasMotionBlur) defs.push('#define DISABLE_MOTION_BLUR_POST');
+      if (!hasBloom) defs.push('#define DISABLE_BLOOM_POST');
       const src = postProcessingShaderSource.replace('#version 300 es\n', '#version 300 es\n' + defs.join('\n') + '\n');
       const fragShader = gl.createShader(gl.FRAGMENT_SHADER);
       if (!fragShader)
@@ -11370,14 +11796,28 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   initPostProcessingProgram(postProcessingProgram);
   gl.uniform1i(getUniformLoc(postProcessingProgram, 'velocityTex'), 3);
   gl.uniform2f(getUniformLoc(postProcessingProgram, 'motionBlurResolution'), sim_res_x, sim_res_y);
-  postProcessingVariants[63] = postProcessingProgram;
-  // Precompile the fast default variants (optional post filters off, coverage on/off).
-  selectPostProcessingProgram(false, false, false, false, false, false);
-  selectPostProcessingProgram(true, false, false, false, false, false);
+  postProcessingVariants[127] = postProcessingProgram;
+  // Precompile the fast default variants (optional post filters off, bloom/coverage on/off).
+  selectPostProcessingProgram(false, false, false, false, false, false, false);
+  selectPostProcessingProgram(false, false, false, false, false, false, true);
+  selectPostProcessingProgram(true, false, false, false, false, false, true);
 
 
   gl.useProgram(isolateBrightPartsProgram);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'hdrTex'), 0);
+  const isolateBrightPartsGateProgram = compileFragmentVariant(
+    postProcessingVertexShader, isolateBrightPartsShaderSource, ['BLOOM_DISCARD_DARK'],
+    'shaders/fragment/isolateBrightPartsShader.frag'
+  );
+  gl.useProgram(isolateBrightPartsGateProgram);
+  gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'hdrTex'), 0);
+
+  const lightningActiveGateProgram = compileFragmentVariant(
+    simVertexShader, lightningActiveShaderSource, ['DISCARD_QUIET'],
+    'shaders/fragment/lightningActiveShader.frag'
+  );
+  gl.useProgram(lightningActiveGateProgram);
+  gl.uniform1i(gl.getUniformLocation(lightningActiveGateProgram, 'lightningRenderStateTex'), 0);
 
   gl.useProgram(lightningLocationProgram);
   gl.uniform1i(gl.getUniformLocation(lightningLocationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
@@ -11630,6 +12070,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightningDataValues = new Float32Array(numLightningSlots * 2 * 4);
   const lightningReadback = createLightningReadback(gl, lightningDataValues, numLightningSlots, gpuProfilerEnabled ? gpuProfiler : null, 'lightning');
   const lightningEventGate = createLightningEventGate(gl, lightningEventProgram, lightningActiveFrameBuff, fluidVao);
+  lightningEventGate.setRestoreDefaults(fluidVao, [0, 0, sim_res_x, sim_res_y]);
   tornadoGate = createTornadoEventGate(gl, tornadoGateProgram, tornadoGateFrameBuff, fluidVao);
   const manualSlotReadback = new Float32Array(numLightningSlots * 2 * 4);
   const manualLightningReadback = createLightningReadback(gl, manualSlotReadback, numLightningSlots, gpuProfilerEnabled ? gpuProfiler : null, 'manual lightning');
@@ -11821,6 +12262,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     let motionBlurSimulationSteps = 0;
     let artificialAttemptedThisFrame = false;
+    if (lightActQueryPending && gl.getQueryParameter(lightActQueryPending, gl.QUERY_RESULT_AVAILABLE)) {
+      lightningActiveDetected = Boolean(gl.getQueryParameter(lightActQueryPending, gl.QUERY_RESULT));
+      gl.deleteQuery(lightActQueryPending);
+      lightActQueryPending = null;
+      if (lightningActiveDetected)
+        hasFireOrBuiltWalls = true;
+    }
+    if (precipQueryPending && gl.getQueryParameter(precipQueryPending, gl.QUERY_RESULT_AVAILABLE)) {
+      precipFeedbackActiveDetected = Boolean(gl.getQueryParameter(precipQueryPending, gl.QUERY_RESULT));
+      gl.deleteQuery(precipQueryPending);
+      precipQueryPending = null;
+    }
+    const lightningActiveForFrame = iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending || lightningActiveDetected;
+    if (lightningActiveForFrame)
+      hasFireOrBuiltWalls = true;
     gpuProfiler.cpuBegin('manual lightning readback poll');
     acknowledgeManualLightning(manualLightningReadback.poll());
     gpuProfiler.cpuEnd('manual lightning readback poll');
@@ -11885,7 +12341,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       // gl.clear(gl.COLOR_BUFFER_BIT);
       gl.disable(gl.BLEND);
-      gl.useProgram(advectionProgram);
 
       var inputType = -1;
       if (leftMousePressed) {
@@ -11895,9 +12350,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           inputType = 1;
         else if (guiControls.tool == 'TOOL_WATER')
           inputType = 2;
-        else if (guiControls.tool == 'TOOL_SMOKE')
+        else if (guiControls.tool == 'TOOL_SMOKE') {
           inputType = 3;
-        else if (guiControls.tool == 'TOOL_WIND')
+          if (!ctrlPressed && guiControls.brushIntensity > 4.5)
+            hasFireOrBuiltWalls = true;
+        } else if (guiControls.tool == 'TOOL_WIND')
           inputType = 4;
         else if (guiControls.tool == 'TOOL_WIND_PUSH')
           inputType = 5;
@@ -11930,6 +12387,28 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         else if (guiControls.tool == 'TOOL_PRECIPITATION')
           inputType = 23;
 
+        if (inputType === 13)
+          hasFireOrBuiltWalls = true;
+        else if (inputType === 14 || inputType === 16) {
+          hasFireOrBuiltWalls = true;
+          hasUrbanIndusWalls = true;
+        } else if (inputType === 15) {
+          hasFireOrBuiltWalls = true;
+          hasRunwayWalls = true;
+        } else if (inputType === 3 && !ctrlPressed && guiControls.brushIntensity > 4.5) {
+          hasFireOrBuiltWalls = true;
+        }
+      }
+
+      const noUserInputAdv = !leftMousePressed || inputType < 0;
+      const noAirplaneAdv = !airplaneMode || (!airplane.hasCrashed() && !zPressed);
+      const noSoundingAdv = guiControls.soundingForcing === 0;
+      const noGlobalAdv = guiControls.globalDrying === 0 && guiControls.globalHeating === 0 && guiControls.soundingForcing === 0;
+      advectionProgram = selectAdvectionProgram(noUserInputAdv, noAirplaneAdv, noSoundingAdv, noGlobalAdv);
+      gl.useProgram(advectionProgram);
+      syncAdvectionDynamicUniforms(advectionProgram);
+
+      if (leftMousePressed) {
         var intensity = guiControls.brushIntensity;
 
         if (ctrlPressed) {
@@ -11963,7 +12442,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       }
       if (inputType >= 10 && inputType !== 23)
         tornadoMaxSurfaceRow = -1;
-      gl.uniform1i(getUniformLoc(advectionProgram, 'userInputType'), inputType);
+      if (advectionProgram.__lastInputType !== inputType) {
+        gl.uniform1i(getUniformLoc(advectionProgram, 'userInputType'), inputType);
+        advectionProgram.__lastInputType = inputType;
+      }
 
 
       // guiControls.IterPerFrame = 1.0 / timePerIteration * 3600 / 60.0;
@@ -12014,7 +12496,23 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           let numIterations = guiControls.IterPerFrame;
           if (airplaneMode)
             numIterations = 1;
+          const hasVaporGeneratorsBnd = lightningRods.some(rod => rod.isVapor);
+          const hasTornadoBnd = tornadoes.length > 0;
+          const hasLightningSlotsBnd = guiControls.enablePrecipitation || pendingArtificialLightning.length > 0 ||
+                                       iterNum <= manualLightningActiveUntil || iterNum <= lastLightningSlotIter + 4;
+          const canSkipPrecipBnd = (precipFeedbackCleared && !guiControls.enablePrecipitation && iterNum > precipToolForcedUntil) ||
+                                   (numIterations === 1 && !precipQueryPending && !precipFeedbackActiveDetected &&
+                                    !(leftMousePressed && guiControls.tool === 'TOOL_PRECIPITATION'));
+          boundaryProgram = selectBoundaryProgram(
+            canSkipPrecipBnd,
+            !hasLightningSlotsBnd,
+            !hasVaporGeneratorsBnd,
+            !hasTornadoBnd,
+            !hasFireOrBuiltWalls
+          );
+          uniformLocation_boundaryProgram_iterNum = boundaryProgram.__iterNumLoc;
           gl.useProgram(boundaryProgram);
+          syncBoundaryDynamicUniforms(boundaryProgram);
           gl.uniform1i(getUniformLoc(boundaryProgram, 'tornadoWrapHorizontally'), guiControls.wrapHorizontally);
           uploadLightningRodUniforms(boundaryProgram); // vapor generators emit at the tip (cheap no-op unless the mast list changed)
 
@@ -12191,7 +12689,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               gl.beginTransformFeedback(gl.POINTS);
               gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
               if (i === 0) gpuProfiler.begin('precipitation');
+              const pq = (drawGateQuerySupported && !precipQueryPending && i === numIterations - 1) ? gl.createQuery() : null;
+              if (pq) gl.beginQuery(gl.ANY_SAMPLES_PASSED, pq);
               gl.drawArrays(gl.POINTS, 0, NUM_DROPLETS);
+              if (pq) {
+                gl.endQuery(gl.ANY_SAMPLES_PASSED);
+                precipQueryPending = pq;
+              }
               if (i === 0) gpuProfiler.end('precipitation');
               gl.endTransformFeedback();
               gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
@@ -12475,7 +12979,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                    performance.now() - lastStormScanTime >= TORNADO_SCAN_MIN_MS) {
           lastStormScanIteration = iterNum;
           lastStormScanTime = performance.now();
-          runStormLabelScan();
+          runStormLabelScan(iterNum);
         }
 
       } // end of simulation part
@@ -12628,8 +13132,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     previousZoomSupersampleActive = zoomSupersampleActive;
     if (guiControls.displayMode == 'DISP_REAL') {
-      const lightningStateNeeded = guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil || iterNum <= lastLightningSlotIter + 2048;
-      if (lightningStateNeeded || !lightningRenderStateCleared) {
+      const lightningStateNeeded = lightningActiveForFrame;
+      if (lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048 || !lightningRenderStateCleared) {
         // Only 24 fragments compute strike age, lifetime, flicker, intensity
         // and variant curves; scene pixels consume the resulting state directly.
         gl.bindVertexArray(fluidVao);
@@ -12652,40 +13156,40 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // Fold the six slot states into a 1 x 1 flag the full-screen scene pass
         // can test with a single texelFetch instead of scanning every slot per
         // pixel. Cheap (six taps on a 1 x 1 target) and exact.
-        gl.useProgram(lightningActiveProgram);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
         gl.bindFramebuffer(gl.FRAMEBUFFER, lightningActiveFrameBuff);
         gl.viewport(0, 0, 1, 1);
+        gl.clearBufferfv(gl.COLOR, 0, clearLightningBloom);
+        gl.useProgram(lightningActiveGateProgram);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
+        const lq = (drawGateQuerySupported && !lightActQueryPending) ? gl.createQuery() : null;
+        if (lq) gl.beginQuery(gl.ANY_SAMPLES_PASSED, lq);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        lightningRenderStateCleared = !lightningStateNeeded;
+        if (lq) {
+          gl.endQuery(gl.ANY_SAMPLES_PASSED);
+          lightActQueryPending = lq;
+        }
+        lightningRenderStateCleared = !(lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048);
       }
 
       if (ambientLightDirty) { //  Ambient Light Calculation
-        // The emitted-light pyramid is two full down/up rounds of a sim-res
-        // RGBA16F chain (~34 halving draws). Everything it feeds — ambient sky
-        // and lightning/fire glow — lives on a hundreds-of-milliseconds
-        // timescale, so refreshing it every second frame is indistinguishable,
-        // while in quiet weather (the expensive-looking case for anyone zooming
-        // around a static sky) that is ~half the pyramid work saved. The flag is
-        // retained on skipped frames so paused or single-step changes still refresh.
+        // Half-res emitted-light pyramid (1000x150 base -> ~240x135..2x1): pass 0
+        // step 0 overwrites ambientLightFBOs[0] directly without a prior clear,
+        // eliminating full-res clears and 75% of pyramid fillrate cleanly.
         if (frameNum % 2 === 0) {
         gpuProfiler.begin('ambient blur');
         gl.bindVertexArray(postProcessingVao);
 
-        gl.bindFramebuffer(gl.FRAMEBUFFER, ambientLightFBOs[0].frameBuffer);
-        gl.viewport(0, 0, ambientLightFBOs[0].width, ambientLightFBOs[0].height);
-        gl.clearColor(0.0, 0.0, 0.0, 1.0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-
+        if (ambientLightFBOs.length) {
         let prevFBO = emittedLightFBO; // the previous FBO
 
         gl.useProgram(bloomBlurProgram);
+        gl.disable(gl.BLEND);
 
         for (let blurTimes = 0; blurTimes < 2; blurTimes++) { // blur twice for smoother result
 
           // downsample
-          for (let i = 1; i < ambientLightFBOs.length; i++) {
+          for (let i = (blurTimes === 0 ? 0 : 1); i < ambientLightFBOs.length; i++) {
             let destFBO = ambientLightFBOs[i];
             gl.uniform2f(uBloomBlurTexelSize, prevFBO.texelSizeX, prevFBO.texelSizeY);
 
@@ -12723,6 +13227,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           }
           gl.disable(gl.BLEND);
         }
+        }
         gl.bindVertexArray(fluidVao);
         gpuProfiler.end('ambient blur');
         ambientLightDirty = false;
@@ -12735,7 +13240,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // Niels747 bloom reads the shared HDR scene directly, without a separate
       // lightning attachment or contact halo. Saved bloom settings are untouched.
       const hasLightningBloom = ensureLightningBloomTarget(false);
-      const hasLightningCoverage = ensureLightningCoverageTarget(sceneHdrFBO);
+      const hasLightningCoverage = lightningStateNeeded && ensureLightningCoverageTarget(sceneHdrFBO);
       const skyCoversViewport = displayMeshCoversViewport(renderViewX, renderViewY, cam.curZoom,
         horizontalDisplayMult, 45.0, sim_aspect, canvas_aspect);
       if (!skyCoversViewport) {
@@ -12788,7 +13293,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.activeTexture(gl.TEXTURE10);
       gl.bindTexture(gl.TEXTURE_2D, A380GearTexture);
 
+      skyBackgroundDisplayProgram = selectSkyBackgroundDisplayProgram(!hasLightningCoverage, !airplaneMode);
       gl.useProgram(skyBackgroundDisplayProgram);
+      syncSkyDynamicUniforms(skyBackgroundDisplayProgram);
       gl.uniform2f(getUniformLoc(skyBackgroundDisplayProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
       gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'view'), renderViewX, renderViewY, cam.curZoom);
       gl.uniform1f(getUniformLoc(skyBackgroundDisplayProgram, 'Xmult'), horizontalDisplayMult);
@@ -12797,9 +13304,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       gl.drawBuffers(hasLightningCoverage ? [gl.COLOR_ATTACHMENT0, gl.NONE, gl.COLOR_ATTACHMENT2] : [gl.COLOR_ATTACHMENT0]);
 
+      const simNdcY0 = (-1.0 + renderViewY * sim_aspect) * cam.curZoom * (canvas_aspect / sim_aspect);
+      const simNdcY1 = (1.0 + renderViewY * sim_aspect) * cam.curZoom * (canvas_aspect / sim_aspect);
+      const simBottomPx = Math.max(0, Math.min(sceneHdrFBO.height, Math.floor((simNdcY0 * 0.5 + 0.5) * sceneHdrFBO.height)));
+      const simTopPx = Math.max(0, Math.min(sceneHdrFBO.height, Math.ceil((simNdcY1 * 0.5 + 0.5) * sceneHdrFBO.height)));
+      const hasValidBand = simBottomPx <= simTopPx;
+      const rodsActiveNow = lightningRods.length > 0;
+      const aboveSkyVisible = simTopPx < sceneHdrFBO.height && (rodsActiveNow || cursorType !== 0);
+      const bandTopPx = aboveSkyVisible ? sceneHdrFBO.height : Math.min(sceneHdrFBO.height, simTopPx + 1);
+      const skyScissorActive = !SETUP_MODE && skyCoversViewport && hasValidBand && simBottomPx > 1;
+      if (skyScissorActive) {
+        const skyScissorY = Math.max(0, simBottomPx - 1);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, skyScissorY, sceneHdrFBO.width, sceneHdrFBO.height - skyScissorY);
+      }
       gpuProfiler.begin('sky');
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to hdrFramebuffer
       gpuProfiler.end('sky');
+      if (skyScissorActive)
+        gl.disable(gl.SCISSOR_TEST);
 
       gl.enable(gl.BLEND);
       // Premultiplied alpha: the realistic display premultiplies its surface
@@ -12809,34 +13332,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
 
       // draw clouds and terrain
-      const realisticDisplayProgram = selectRealisticDisplayProgram(!lightningStateNeeded, lightningRods.length === 0, cursorType === 0);
-      gl.useProgram(realisticDisplayProgram);
-      const prevRealisticSolar = realisticDisplaySolarCache.get(realisticDisplayProgram);
-      if (!prevRealisticSolar || prevRealisticSolar.sunAngle !== currentRealisticSunAngle || prevRealisticSolar.minShadowLight !== minShadowLight) {
-        gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'sunAngle'), currentRealisticSunAngle);
-        gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'minShadowLight'), minShadowLight);
-        realisticDisplaySolarCache.set(realisticDisplayProgram, { sunAngle: currentRealisticSunAngle, minShadowLight });
-      }
-      gl.uniform2f(getUniformLoc(realisticDisplayProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
-      gl.uniform3f(getUniformLoc(realisticDisplayProgram, 'view'), renderViewX, renderViewY, cam.curZoom);
-      setBrushCursor(realisticDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
-      gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'Xmult'), horizontalDisplayMult);
-      gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'iterNum'), iterNum);
-
-      // Don't display vectors when zoomed out because you would just see noise
-      if (cam.curZoom / sim_res_x > 0.003) {
-        gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'displayVectorField'), displayVectorField);
-      } else {
-        gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'displayVectorField'), 0.0);
-      }
-      gl.uniform1i(getUniformLoc(realisticDisplayProgram, 'lightningBloomEnabled'), hasLightningBloom);
-
-
-      // Which bolt artwork this window uses, clamped to the ones that exist. The
-      // artwork is generated a tile at a time (see startLightningTextureWorker),
-      // so early on there may be fewer tiles than windows: a strike then draws the
-      // newest bolt we have instead of a blank placeholder, and the next tile is
-      // requested here, off the critical path of the frame.
+      const vectorsActiveNow = cam.curZoom / sim_res_x > 0.003 && displayVectorField !== 0.0;
+      const singleMrtNow = !hasLightningCoverage && !hasLightningBloom;
+      const canSplitSubsurface = !SETUP_MODE && hasValidBand && simBottomPx > 0 && simBottomPx < bandTopPx && cursorType === 0;
       const wantedLightningTexNum = Math.floor(iterNum / 400) % numLightningTextures;
       if (wantedLightningTexNum >= lightningTexturesReady)
         startLightningTextureWorker();
@@ -12844,21 +13342,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       gl.activeTexture(gl.TEXTURE7);
       gl.bindTexture(gl.TEXTURE_2D, lightningTextures[lightningTexNum]);
-      gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
       gl.activeTexture(gl.TEXTURE8);
       gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
-
       gl.activeTexture(gl.TEXTURE9);
       gl.bindTexture(gl.TEXTURE_2D, ambientLightFBOs[0].texture);
-
-      uploadLightningRodUniforms(realisticDisplayProgram);
       gl.activeTexture(gl.TEXTURE10);
       gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
       gl.activeTexture(gl.TEXTURE11);
       gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
       gl.activeTexture(gl.TEXTURE12);
       gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
-      uploadPowerLineUniforms(realisticDisplayProgram);
       gl.activeTexture(gl.TEXTURE13);
       gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
       if (hasLightningCoverage)
@@ -12866,8 +13359,89 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       else if (hasLightningBloom)
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
 
+      const bindRealisticCommonUniforms = (prog) => {
+        gl.useProgram(prog);
+        const prevRealisticSolar = realisticDisplaySolarCache.get(prog);
+        if (!prevRealisticSolar || prevRealisticSolar.sunAngle !== currentRealisticSunAngle || prevRealisticSolar.minShadowLight !== minShadowLight) {
+          gl.uniform1f(getUniformLoc(prog, 'sunAngle'), currentRealisticSunAngle);
+          gl.uniform1f(getUniformLoc(prog, 'minShadowLight'), minShadowLight);
+          realisticDisplaySolarCache.set(prog, { sunAngle: currentRealisticSunAngle, minShadowLight });
+        }
+        gl.uniform2f(getUniformLoc(prog, 'aspectRatios'), sim_aspect, canvas_aspect);
+        gl.uniform3f(getUniformLoc(prog, 'view'), renderViewX, renderViewY, cam.curZoom);
+        gl.uniform1f(getUniformLoc(prog, 'Xmult'), horizontalDisplayMult);
+        gl.uniform1f(getUniformLoc(prog, 'iterNum'), iterNum);
+      };
+
+      const bandDefs = [];
+      if (singleMrtNow) bandDefs.push('SINGLE_MRT_DISPLAY');
+      if (!lightningStateNeeded) bandDefs.push('DISABLE_LIGHTNING_DISPLAY');
+      if (!rodsActiveNow) bandDefs.push('DISABLE_RODS_DISPLAY');
+      if (cursorType === 0) bandDefs.push('DISABLE_CURSOR_DISPLAY');
+      if (powerLines.length === 0) bandDefs.push('DISABLE_POWER_LINES_DISPLAY');
+      if (!vectorsActiveNow) bandDefs.push('DISABLE_VECTORS_DISPLAY');
+      if (canSplitSubsurface) bandDefs.push('DISABLE_SUBSURFACE_DISPLAY');
+      if (!aboveSkyVisible && !SETUP_MODE && hasValidBand) bandDefs.push('DISABLE_ABOVE_SKY_DISPLAY');
+      if (!hasUrbanIndusWalls) bandDefs.push('DISABLE_URBAN_INDUS_DISPLAY');
+      if (!hasRunwayWalls) bandDefs.push('DISABLE_RUNWAY_DISPLAY');
+
+      const realisticDisplayProgram = bandDefs.length
+        ? getRealisticDisplayVariant(bandDefs)
+        : selectRealisticDisplayProgram(false, false, false);
+
       gpuProfiler.begin('scene');
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to hdr framebuffer
+      if (canSplitSubsurface) {
+        const subProg = singleMrtNow ? subsurfaceDisplayProgram : subsurfaceDisplayCoverageProgram;
+        bindRealisticCommonUniforms(subProg);
+        const subH = Math.min(sceneHdrFBO.height, simBottomPx + 1);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, 0, sceneHdrFBO.width, subH);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        bindRealisticCommonUniforms(realisticDisplayProgram);
+        if (cursorType !== 0) setBrushCursor(realisticDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
+        gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'displayVectorField'), vectorsActiveNow ? displayVectorField : 0.0);
+        if (hasLightningBloom) gl.uniform1i(getUniformLoc(realisticDisplayProgram, 'lightningBloomEnabled'), hasLightningBloom);
+        if (lightningStateNeeded) gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
+        if (rodsActiveNow) {
+          uploadLightningRodUniforms(realisticDisplayProgram);
+          gl.activeTexture(gl.TEXTURE10);
+          gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
+        }
+        if (powerLines.length > 0) {
+          uploadPowerLineUniforms(realisticDisplayProgram);
+          gl.activeTexture(gl.TEXTURE13);
+          gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
+        }
+        const airStart = Math.max(0, simBottomPx - 1);
+        gl.scissor(0, airStart, sceneHdrFBO.width, Math.max(1, bandTopPx - airStart));
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.disable(gl.SCISSOR_TEST);
+      } else {
+        bindRealisticCommonUniforms(realisticDisplayProgram);
+        setBrushCursor(realisticDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
+        gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'displayVectorField'), vectorsActiveNow ? displayVectorField : 0.0);
+        gl.uniform1i(getUniformLoc(realisticDisplayProgram, 'lightningBloomEnabled'), hasLightningBloom);
+        if (lightningStateNeeded) gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
+        if (rodsActiveNow) {
+          uploadLightningRodUniforms(realisticDisplayProgram);
+          gl.activeTexture(gl.TEXTURE10);
+          gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
+        }
+        if (powerLines.length > 0) {
+          uploadPowerLineUniforms(realisticDisplayProgram);
+          gl.activeTexture(gl.TEXTURE13);
+          gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
+        }
+        const fullScissor = !SETUP_MODE && hasValidBand && bandTopPx < sceneHdrFBO.height;
+        if (fullScissor) {
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(0, 0, sceneHdrFBO.width, Math.max(1, bandTopPx));
+        }
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to hdr framebuffer
+        if (fullScissor)
+          gl.disable(gl.SCISSOR_TEST);
+      }
       gpuProfiler.end('scene');
       if (hasLightningBloom || hasLightningCoverage)
         gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
@@ -12878,68 +13452,107 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       gl.bindVertexArray(postProcessingVao);
 
+      let bloomActiveThisFrame = false;
       if (guiControls.bloomEnabled) {
+        if (bloomFBOs.length) {
+        if (bloomQueryPending && gl.getQueryParameter(bloomQueryPending, gl.QUERY_RESULT_AVAILABLE)) {
+          bloomDetectedBright = Boolean(gl.getQueryParameter(bloomQueryPending, gl.QUERY_RESULT));
+          gl.deleteQuery(bloomQueryPending);
+          bloomQueryPending = null;
+        }
+        const bloomForcedActive = !drawGateQuerySupported || SETUP_MODE || lightningStateNeeded ||
+                                  airplaneMode || cursorType !== 0 || powerLines.length > 0 ||
+                                  lightningRods.length > 0 || hasFireOrBuiltWalls;
+        const bloomFullNeeded = bloomForcedActive || bloomDetectedBright;
         gpuProfiler.begin('bloom');
-        gl.useProgram(isolateBrightPartsProgram);
-
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, sceneHdrFBO.texture);
         gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFBOs[0].frameBuffer); // brightPartsFrameBuffer
         gl.viewport(0, 0, bloomFBOs[0].width, bloomFBOs[0].height);
-        // No clear: the bright pass is a fullscreen triangle without discards
-        // — every fragment of the bloom base is overwritten.
+        gl.drawBuffers([ gl.COLOR_ATTACHMENT0 ]);
 
-      gl.drawBuffers([ gl.COLOR_ATTACHMENT0 ]);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // render bright parts to seperate texture
+        if (!bloomForcedActive) {
+          if (!bloomBufferZeroed || bloomFullNeeded) {
+            gl.clearBufferfv(gl.COLOR, 0, clearLightningBloom);
+            bloomBufferZeroed = !bloomFullNeeded;
+          }
+          const bloomScissor = hasValidBand && simBottomPx <= bandTopPx;
+          if (bloomScissor) {
+            const bBottom = Math.max(0, Math.floor((simBottomPx - 1) * bloomFBOs[0].height / sceneHdrFBO.height));
+            const bTop = Math.min(bloomFBOs[0].height, Math.ceil(bandTopPx * bloomFBOs[0].height / sceneHdrFBO.height));
+            if (bTop > bBottom) {
+              gl.enable(gl.SCISSOR_TEST);
+              gl.scissor(0, bBottom, bloomFBOs[0].width, bTop - bBottom);
+            }
+          }
+          gl.useProgram(isolateBrightPartsGateProgram);
+          const q = (drawGateQuerySupported && !bloomQueryPending) ? gl.createQuery() : null;
+          if (q) gl.beginQuery(gl.ANY_SAMPLES_PASSED, q);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          if (q) {
+            gl.endQuery(gl.ANY_SAMPLES_PASSED);
+            bloomQueryPending = q;
+          }
+          if (bloomScissor)
+            gl.disable(gl.SCISSOR_TEST);
+        } else {
+          bloomBufferZeroed = false;
+          gl.useProgram(isolateBrightPartsProgram);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // render bright parts to seperate texture
+        }
 
+        if (!bloomFullNeeded) {
+          bloomActiveThisFrame = false;
+          gpuProfiler.end('bloom');
+        } else {
+          bloomActiveThisFrame = true;
+          // BLOOM
+          let prevFBO = bloomFBOs[0]; // the previous FBO
 
-      // BLOOM
+          gl.useProgram(bloomBlurProgram);
 
-      let prevFBO = bloomFBOs[0]; // the previous FBO
+          // downsample
+          for (let i = 1; i < bloomFBOs.length; i++) {
+            let destFBO = bloomFBOs[i];
+            gl.uniform2f(uBloomBlurTexelSize, prevFBO.texelSizeX, prevFBO.texelSizeY);
 
-      gl.useProgram(bloomBlurProgram);
+            gl.viewport(0, 0, destFBO.width, destFBO.height);
 
+            // bind texture
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, prevFBO.texture);
 
-      // downsample
-      for (let i = 1; i < bloomFBOs.length; i++) {
-        let destFBO = bloomFBOs[i];
-        gl.uniform2f(uBloomBlurTexelSize, prevFBO.texelSizeX, prevFBO.texelSizeY);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, destFBO.frameBuffer);
+            // gl.drawBuffers([ gl.BACK ]);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to destFBO
 
-        gl.viewport(0, 0, destFBO.width, destFBO.height);
+            prevFBO = destFBO;
+          }
 
-        // bind texture
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, prevFBO.texture);
+          // upsample and add
+          gl.blendFunc(gl.ONE, gl.ONE); // add to the existing texture in the framebuffer
+          gl.enable(gl.BLEND);
 
-        gl.bindFramebuffer(gl.FRAMEBUFFER, destFBO.frameBuffer);
-        // gl.drawBuffers([ gl.BACK ]);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to destFBO
+          for (let i = bloomFBOs.length - 2; i >= 0; i--) {
+            let destFBO = bloomFBOs[i];
 
-        prevFBO = destFBO;
-      }
+            gl.uniform2f(uBloomBlurTexelSize, prevFBO.texelSizeX, prevFBO.texelSizeY);
 
-      // upsample and add
-      gl.blendFunc(gl.ONE, gl.ONE); // add to the existing texture in the framebuffer
-      gl.enable(gl.BLEND);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, prevFBO.texture);
 
-      for (let i = bloomFBOs.length - 2; i >= 0; i--) {
-        let destFBO = bloomFBOs[i];
+            gl.viewport(0, 0, destFBO.width, destFBO.height);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, destFBO.frameBuffer);
+            // gl.drawBuffers([ gl.BACK ]);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to destFBO
 
-        gl.uniform2f(uBloomBlurTexelSize, prevFBO.texelSizeX, prevFBO.texelSizeY);
+            prevFBO = destFBO;
+          }
 
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, prevFBO.texture);
-
-        gl.viewport(0, 0, destFBO.width, destFBO.height);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, destFBO.frameBuffer);
-        // gl.drawBuffers([ gl.BACK ]);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to destFBO
-
-        prevFBO = destFBO;
-      }
-
-      gl.disable(gl.BLEND);
-      gpuProfiler.end('bloom');
+          gl.disable(gl.BLEND);
+          gpuProfiler.end('bloom');
+        }
+        }
       }
 
       if ((guiControls.temporalAAEnabled || guiControls.motionBlurEnabled) && !temporalHistoryTexture)
@@ -12951,7 +13564,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         zoomSupersampleActive,
         guiControls.fxaaEnabled,
         guiControls.temporalAAEnabled,
-        guiControls.motionBlurEnabled
+        guiControls.motionBlurEnabled,
+        bloomActiveThisFrame
       );
       const targetPostExposure = SETUP_MODE ? 50.0 : ((cursorType != 0 && cursorType < 4.0 && !sunIsUp) ? 2.0 : guiControls.exposure);
       gl.useProgram(postProcessingProgram);
@@ -12991,7 +13605,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'lightningCoverageEnabled'), hasLightningCoverage);
       gl.uniform1f(getUniformLoc(postProcessingProgram, 'motionBlurIterPerFrame'), motionBlurSimulationSteps);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurWrap'), guiControls.wrapHorizontally);
-      gl.uniform1i(getUniformLoc(postProcessingProgram, 'bloomEnabled'), guiControls.bloomEnabled);
+      gl.uniform1i(getUniformLoc(postProcessingProgram, 'bloomEnabled'), bloomActiveThisFrame);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'toneMappingEnabled'), guiControls.filmicToneMapping);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'zoomSupersampleEnabled'), zoomSupersampleActive);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'spatialUpscalingEnabled'), guiControls.spatialUpscalingEnabled && (sceneHdrFBO.width < canvas.width || sceneHdrFBO.height < canvas.height));
@@ -13776,6 +14390,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     minShadowLight = map_range_C(Math.abs(solarZenithAngleDeg), 100.0, 85.0, 0.005, 0.040); // decrease until the sun goes 10 deg below the horizon
 
+    currentBoundarySunAngle = solarZenithAngle;
     gl.useProgram(boundaryProgram);
     gl.uniform1f(getUniformLoc(boundaryProgram, 'sunAngle'), solarZenithAngle);
     gl.useProgram(lightingProgram);
@@ -13788,6 +14403,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     realisticDisplaySolarCache.set(realisticDisplayProgram, { sunAngle: solarZenithAngle, minShadowLight });
     gl.useProgram(skyBackgroundDisplayProgram);
     gl.uniform1f(getUniformLoc(skyBackgroundDisplayProgram, 'minShadowLight'), minShadowLight);
+    if (skyBackgroundDisplayProgram.__skySynced)
+      skyBackgroundDisplayProgram.__skySynced.minShadowLight = minShadowLight;
 
     updateClockDisplay();
   }
@@ -13951,7 +14568,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.13');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.14');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
@@ -13965,6 +14582,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       realisticDisplayShaderSource = shaderSource;
     } else if (nameIn === 'postProcessingShader.frag') {
       postProcessingShaderSource = shaderSource;
+    } else if (nameIn === 'advectionShader.frag') {
+      advectionShaderSource = shaderSource;
+    } else if (nameIn === 'boundaryShader.frag') {
+      boundaryShaderSource = shaderSource;
+    } else if (nameIn === 'skyBackgroundDisplayShader.frag') {
+      skyBackgroundDisplayShaderSource = shaderSource;
+    } else if (nameIn === 'isolateBrightPartsShader.frag') {
+      isolateBrightPartsShaderSource = shaderSource;
+    } else if (nameIn === 'lightningActiveShader.frag') {
+      lightningActiveShaderSource = shaderSource;
     }
 
     const shader = gl.createShader(shaderType);
