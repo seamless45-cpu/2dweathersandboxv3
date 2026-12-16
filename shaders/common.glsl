@@ -458,8 +458,7 @@ vec4 bilerp(sampler2D tex, vec2 pos)
   vec2 ipos = vec2(floor(st));
   vec2 fpos = fract(st);
 
-  ipos /= resolution;
-  ipos += texelSize * 0.5;
+  ipos = (ipos + 0.5) * texelSize;
 
   vec4 a = texture(tex, ipos);
   vec4 b = texture(tex, ipos + vec2(texelSize.x, 0));
@@ -481,15 +480,20 @@ vec4 bilerpWall(sampler2D tex, isampler2D wallTex,
   vec2 ipos = vec2(floor(st));
   vec2 fpos = fract(st);
 
-  vec4 a = texture(tex, (ipos + vec2(0.5, 0.5)) / resolution);
-  vec4 b = texture(tex, (ipos + vec2(1.5, 0.5)) / resolution);
-  vec4 c = texture(tex, (ipos + vec2(0.5, 1.5)) / resolution);
-  vec4 d = texture(tex, (ipos + vec2(1.5, 1.5)) / resolution);
+  vec2 uv00 = (ipos + vec2(0.5, 0.5)) * texelSize;
+  vec2 uv10 = uv00 + vec2(texelSize.x, 0.0);
+  vec2 uv01 = uv00 + vec2(0.0, texelSize.y);
+  vec2 uv11 = uv00 + texelSize;
 
-  ivec4 wa = texture(wallTex, (ipos + vec2(0.5, 0.5)) / resolution);
-  ivec4 wb = texture(wallTex, (ipos + vec2(1.5, 0.5)) / resolution);
-  ivec4 wc = texture(wallTex, (ipos + vec2(0.5, 1.5)) / resolution);
-  ivec4 wd = texture(wallTex, (ipos + vec2(1.5, 1.5)) / resolution);
+  vec4 a = texture(tex, uv00);
+  vec4 b = texture(tex, uv10);
+  vec4 c = texture(tex, uv01);
+  vec4 d = texture(tex, uv11);
+
+  ivec4 wa = texture(wallTex, uv00);
+  ivec4 wb = texture(wallTex, uv10);
+  ivec4 wc = texture(wallTex, uv01);
+  ivec4 wd = texture(wallTex, uv11);
 
   float mixAB = fpos.x;
   float mixCD = fpos.x;
@@ -522,19 +526,24 @@ void bilerpWallPair(sampler2D firstTex, sampler2D secondTex, isampler2D wallTex,
   vec2 ipos = vec2(floor(st));
   vec2 fpos = fract(st);
 
-  vec4 a = texture(firstTex, (ipos + vec2(0.5, 0.5)) / resolution);
-  vec4 b = texture(firstTex, (ipos + vec2(1.5, 0.5)) / resolution);
-  vec4 c = texture(firstTex, (ipos + vec2(0.5, 1.5)) / resolution);
-  vec4 d = texture(firstTex, (ipos + vec2(1.5, 1.5)) / resolution);
-  vec4 a2 = texture(secondTex, (ipos + vec2(0.5, 0.5)) / resolution);
-  vec4 b2 = texture(secondTex, (ipos + vec2(1.5, 0.5)) / resolution);
-  vec4 c2 = texture(secondTex, (ipos + vec2(0.5, 1.5)) / resolution);
-  vec4 d2 = texture(secondTex, (ipos + vec2(1.5, 1.5)) / resolution);
+  vec2 uv00 = (ipos + vec2(0.5, 0.5)) * texelSize;
+  vec2 uv10 = uv00 + vec2(texelSize.x, 0.0);
+  vec2 uv01 = uv00 + vec2(0.0, texelSize.y);
+  vec2 uv11 = uv00 + texelSize;
 
-  ivec4 wa = texture(wallTex, (ipos + vec2(0.5, 0.5)) / resolution);
-  ivec4 wb = texture(wallTex, (ipos + vec2(1.5, 0.5)) / resolution);
-  ivec4 wc = texture(wallTex, (ipos + vec2(0.5, 1.5)) / resolution);
-  ivec4 wd = texture(wallTex, (ipos + vec2(1.5, 1.5)) / resolution);
+  vec4 a = texture(firstTex, uv00);
+  vec4 b = texture(firstTex, uv10);
+  vec4 c = texture(firstTex, uv01);
+  vec4 d = texture(firstTex, uv11);
+  vec4 a2 = texture(secondTex, uv00);
+  vec4 b2 = texture(secondTex, uv10);
+  vec4 c2 = texture(secondTex, uv01);
+  vec4 d2 = texture(secondTex, uv11);
+
+  ivec4 wa = texture(wallTex, uv00);
+  ivec4 wb = texture(wallTex, uv10);
+  ivec4 wc = texture(wallTex, uv01);
+  ivec4 wd = texture(wallTex, uv11);
 
   float mixAB = fpos.x;
   float mixCD = fpos.x;
@@ -569,10 +578,10 @@ void bilerpWallPairWithShift(sampler2D firstTex, sampler2D secondTex, isampler2D
   vec2 ipos = vec2(floor(st));
   vec2 fpos = fract(st);
 
-  vec2 uv00 = (ipos + vec2(0.5, 0.5)) / resolution;
-  vec2 uv10 = (ipos + vec2(1.5, 0.5)) / resolution;
-  vec2 uv01 = (ipos + vec2(0.5, 1.5)) / resolution;
-  vec2 uv11 = (ipos + vec2(1.5, 1.5)) / resolution;
+  vec2 uv00 = (ipos + vec2(0.5, 0.5)) * texelSize;
+  vec2 uv10 = uv00 + vec2(texelSize.x, 0.0);
+  vec2 uv01 = uv00 + vec2(0.0, texelSize.y);
+  vec2 uv11 = uv00 + texelSize;
 
   vec4 a = texture(firstTex, uv00);
   vec4 b = texture(firstTex, uv10);

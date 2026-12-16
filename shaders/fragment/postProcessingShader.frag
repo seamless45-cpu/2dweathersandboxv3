@@ -91,9 +91,11 @@ vec3 sourceMappedColor(vec2 uv)
 {
   vec3 scene = safeSample(texture(hdrTex, uv).rgb);
   vec3 bloom = vec3(0.0);
+#ifndef DISABLE_BLOOM_POST
   if (bloomEnabled) {
     bloom = safeSample(texture(bloomTex, uv).rgb) * 0.990;
   }
+#endif
 #ifndef DISABLE_LIGHTNING_COVERAGE_POST
   if (lightningCoverageEnabled) {
     float coverage = clamp(texture(lightningCoverageTex, uv).r, 0.0, 1.0);

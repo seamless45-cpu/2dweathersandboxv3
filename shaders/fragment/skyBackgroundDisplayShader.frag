@@ -28,7 +28,9 @@ uniform vec2 planeDirectionAndGearPos;
 uniform vec3 planePos;
 
 layout(location = 0) out vec4 fragmentColor;
+#ifndef DISABLE_LIGHTNING_COVERAGE_SKY
 layout(location = 2) out vec4 lightningBackgroundOutput;
+#endif
 
 float light;
 
@@ -39,6 +41,7 @@ const float dryLapse = 0.; // definition needed for common.glsl
 
 #include "commonDisplay.glsl"
 
+#ifndef DISABLE_AIRPLANE_SKY
 vec4 displayA380(vec2 pos, float angle, out vec3 emittedLight, out vec3 onLight)
 {
   emittedLight = vec3(0.0);
@@ -120,6 +123,7 @@ vec4 displayA380(vec2 pos, float angle, out vec3 emittedLight, out vec3 onLight)
   onLight *= outputCol.a; // only shine on plane itself
   return outputCol;
 }
+#endif
 
 
 void main()
@@ -140,11 +144,13 @@ void main()
   vec3 airplaneLights = vec3(0.0);
   vec3 airplaneOnLight = vec3(0.0);
 
+#ifndef DISABLE_AIRPLANE_SKY
   if (planePos.y > -1.0 && abs(texCoord.y - planePos.y) < 0.15) {
     vec4 A380Col = displayA380(planePos.xy, planePos.z, airplaneLights, airplaneOnLight);
     mixedCol *= 1.0 - A380Col.a;
     mixedCol += A380Col.rgb * A380Col.a;
   }
+#endif
 
   vec3 finalColor = mixedCol * (light + minShadowLight + airplaneOnLight);
 
@@ -157,5 +163,7 @@ void main()
   finalColor += airplaneLights;
 
   fragmentColor = vec4(finalColor, 1.0);
+#ifndef DISABLE_LIGHTNING_COVERAGE_SKY
   lightningBackgroundOutput = fragmentColor;
+#endif
 }
