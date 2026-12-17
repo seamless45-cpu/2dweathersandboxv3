@@ -13570,11 +13570,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.deleteQuery(bloomQueryPending);
           bloomQueryPending = null;
         }
-        const bloomForcedActive = !drawGateQuerySupported || SETUP_MODE || lightningStateNeeded ||
+        // Active lightning no longer forces the full pyramid. The bright-pass gate
+        // detects its bolts (peaks well over 1.05), so a lightning-active frame with
+        // nothing bright, such as a dim leader or a quiet manual-strike window, skips
+        // the whole pyramid. Bright bolts still run it, one frame after onset.
+        const bloomForcedActive = !drawGateQuerySupported || SETUP_MODE ||
                                   airplaneMode || cursorType !== 0 || hasFireOrBuiltWalls || fireOrBuiltThisFrame;
-        // Rods and power lines no longer force the full pyramid every frame: the
-        // bright-pass detection gate catches their strikes and arcs (peaks well over
-        // 1.05), and an idle rod or line leaves the bloom pass skipped.
+        // Rods and power lines do not force the full pyramid either: the same gate
+        // catches their strikes and arcs, and an idle rod or line leaves it skipped.
         const bloomFullNeeded = bloomForcedActive || bloomDetectedBright;
         gpuProfiler.begin('bloom');
         gl.activeTexture(gl.TEXTURE0);
