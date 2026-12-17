@@ -13511,8 +13511,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           bloomQueryPending = null;
         }
         const bloomForcedActive = !drawGateQuerySupported || SETUP_MODE || lightningStateNeeded ||
-                                  airplaneMode || cursorType !== 0 || powerLines.length > 0 ||
-                                  lightningRods.length > 0 || hasFireOrBuiltWalls;
+                                  airplaneMode || cursorType !== 0 || hasFireOrBuiltWalls;
+        // Rods and power lines no longer force the full pyramid every frame: the
+        // bright-pass detection gate catches their strikes and arcs (peaks well over
+        // 1.05), and an idle rod or line leaves the bloom pass skipped.
         const bloomFullNeeded = bloomForcedActive || bloomDetectedBright;
         gpuProfiler.begin('bloom');
         gl.activeTexture(gl.TEXTURE0);
