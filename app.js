@@ -2085,8 +2085,29 @@ let bloomBufferZeroed = false;
 let bloomDetectedBright = false;
 
 // Share of the lightning emission that reaches the bloom pyramid (see isolateBrightPartsShader.frag).
-// 0.1 washed the frame in headless captures and 0.01 read as too dim; 0.05 sits between them.
-const LIGHTNING_BLOOM_SCALE = 0.05;
+// The bolt HDR is shouldered at 24,000 before this scale, so the bloom input peaks near
+// 24,000 * scale. 0.05 read as too dim in user testing; 0.1 washed the frame in headless
+// captures. 0.075 is the midpoint of those two observations, awaiting a visual check.
+const LIGHTNING_BLOOM_SCALE = 0.075;
+
+// Realistic-display #define set for one frame. The render path and the startup
+// precompile both call this, so a cached variant key always matches what a frame
+// requests. The order is part of the cache key and must not change.
+function realisticBandDefs(f)
+{
+  const defs = [];
+  if (f.singleMrt) defs.push('SINGLE_MRT_DISPLAY');
+  if (!f.lightning) defs.push('DISABLE_LIGHTNING_DISPLAY');
+  if (!f.rods) defs.push('DISABLE_RODS_DISPLAY');
+  if (!f.cursor) defs.push('DISABLE_CURSOR_DISPLAY');
+  if (!f.power) defs.push('DISABLE_POWER_LINES_DISPLAY');
+  if (!f.vectors) defs.push('DISABLE_VECTORS_DISPLAY');
+  if (f.canSplit) defs.push('DISABLE_SUBSURFACE_DISPLAY');
+  if (f.disableAboveSky) defs.push('DISABLE_ABOVE_SKY_DISPLAY');
+  if (!f.urban) defs.push('DISABLE_URBAN_INDUS_DISPLAY');
+  if (!f.runway) defs.push('DISABLE_RUNWAY_DISPLAY');
+  return defs;
+}
 
 function createBloomFBOs()
 {
@@ -11589,24 +11610,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const subsurfaceDisplayProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY']);
   const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY']);
   // Precompile every realistic-display band a strike can select. Lightning, rods,
-  // the cursor and power lines each toggle on their own, and the above-sky and
-  // subsurface flags follow from them. The 16 combinations below use the runtime's
-  // flag order so the cache keys match. Otherwise the first strike compiles a new
-  // variant mid-frame and stalls the frame.
-  const strikeBandDefs = (lightning, rods, cursor, power) => {
-    const defs = [];
-    if (!lightning) defs.push('DISABLE_LIGHTNING_DISPLAY');
-    if (!rods) defs.push('DISABLE_RODS_DISPLAY');
-    if (!cursor) defs.push('DISABLE_CURSOR_DISPLAY');
-    if (!power) defs.push('DISABLE_POWER_LINES_DISPLAY');
-    defs.push('DISABLE_VECTORS_DISPLAY');
-    if (!cursor) defs.push('DISABLE_SUBSURFACE_DISPLAY');
-    if (!rods && !power && !cursor) defs.push('DISABLE_ABOVE_SKY_DISPLAY');
-    defs.push('DISABLE_URBAN_INDUS_DISPLAY', 'DISABLE_RUNWAY_DISPLAY');
-    return defs;
-  };
-  for (let mask = 0; mask < 16; mask++)
-    getRealisticDisplayVariant(strikeBandDefs((mask & 1) !== 0, (mask & 2) !== 0, (mask & 4) !== 0, (mask & 8) !== 0));
+  // the cursor and power lines each toggle on their own. SINGLE_MRT_DISPLAY follows from
+  // lightning, because the runtime uses it exactly when no lightning state is
+  // needed. The keys come from realisticBandDefs(), the same builder the frame
+  // uses, so every precompiled key is one a frame requests. The old list built
+  // lightning-off keys without SINGLE_MRT_DISPLAY, which the runtime never asks for,
+  // and left the real idle keys uncompiled.
+  for (let mask = 0; mask < 16; mask++) {
+    const lightning = (mask & 1) !== 0, rods = (mask & 2) !== 0;
+    const cursor = (mask & 4) !== 0, power = (mask & 8) !== 0;
+    getRealisticDisplayVariant(realisticBandDefs({
+      singleMrt: !lightning, lightning, rods, cursor, power, vectors: false,
+      canSplit: !cursor, disableAboveSky: !rods && !power && !cursor,
+      urban: false, runway: false
+    }));
+  }
 
   gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
@@ -13467,17 +13485,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform1f(getUniformLoc(prog, 'iterNum'), iterNum);
       };
 
-      const bandDefs = [];
-      if (singleMrtNow) bandDefs.push('SINGLE_MRT_DISPLAY');
-      if (!lightningStateNeeded) bandDefs.push('DISABLE_LIGHTNING_DISPLAY');
-      if (!rodsActiveNow) bandDefs.push('DISABLE_RODS_DISPLAY');
-      if (cursorType === 0) bandDefs.push('DISABLE_CURSOR_DISPLAY');
-      if (powerLines.length === 0) bandDefs.push('DISABLE_POWER_LINES_DISPLAY');
-      if (!vectorsActiveNow) bandDefs.push('DISABLE_VECTORS_DISPLAY');
-      if (canSplitSubsurface) bandDefs.push('DISABLE_SUBSURFACE_DISPLAY');
-      if (!aboveSkyVisible && !SETUP_MODE && hasValidBand) bandDefs.push('DISABLE_ABOVE_SKY_DISPLAY');
-      if (!hasUrbanIndusWalls) bandDefs.push('DISABLE_URBAN_INDUS_DISPLAY');
-      if (!hasRunwayWalls) bandDefs.push('DISABLE_RUNWAY_DISPLAY');
+      const bandDefs = realisticBandDefs({
+        singleMrt: singleMrtNow, lightning: lightningStateNeeded, rods: rodsActiveNow,
+        cursor: cursorType !== 0, power: powerLines.length > 0, vectors: vectorsActiveNow,
+        canSplit: canSplitSubsurface, disableAboveSky: !aboveSkyVisible && !SETUP_MODE && hasValidBand,
+        urban: hasUrbanIndusWalls, runway: hasRunwayWalls
+      });
 
       const realisticDisplayProgram = bandDefs.length
         ? getRealisticDisplayVariant(bandDefs)
