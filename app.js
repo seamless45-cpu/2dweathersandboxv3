@@ -4155,6 +4155,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     {
       this.audioCtx = new window.AudioContext();
       this.jetEngineSound = new JetEngineSound(this);
+      // Fetch the thunder set in the background once startup has settled, so the
+      // first strike does not wait on a download and decode before it can sound.
+      setTimeout(() => this.preloadThunderSounds(), 3000);
+    }
+
+    preloadThunderSounds()
+    {
+      // One file at a time keeps the download from competing with the simulation.
+      (async () => {
+        for (let n = 1; n <= 13; n++) {
+          await this.loadSound(`cg${n}.mp3`);
+          await this.loadSound(`cc${n}.mp3`);
+        }
+      })();
     }
 
     loadSound(url)
@@ -11569,8 +11583,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   realisticDisplayVariants[0] = realisticDisplayProgram;
   const subsurfaceDisplayProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY']);
   const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY']);
-  // Precompile the default clear-sky scene band + subsurface variants.
-  getRealisticDisplayVariant([
+  // Precompile the default clear-sky scene band, then the variants a strike, a
+  // placed rod, a power line or the lightning cursor switches to. Each entry drops
+  // one flag from the base set, keeping the runtime's flag order so the cache keys
+  // match and the first event does not stall on a shader compile.
+  const clearSkyBandDefs = [
     'SINGLE_MRT_DISPLAY',
     'DISABLE_LIGHTNING_DISPLAY',
     'DISABLE_RODS_DISPLAY',
@@ -11581,7 +11598,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     'DISABLE_ABOVE_SKY_DISPLAY',
     'DISABLE_URBAN_INDUS_DISPLAY',
     'DISABLE_RUNWAY_DISPLAY'
-  ]);
+  ];
+  for (const enabledFlag of [null, 'DISABLE_LIGHTNING_DISPLAY', 'DISABLE_RODS_DISPLAY', 'DISABLE_POWER_LINES_DISPLAY', 'DISABLE_CURSOR_DISPLAY']) {
+    getRealisticDisplayVariant(clearSkyBandDefs.filter(def => def !== enabledFlag));
+  }
 
   gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
@@ -13511,8 +13531,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           bloomQueryPending = null;
         }
         const bloomForcedActive = !drawGateQuerySupported || SETUP_MODE || lightningStateNeeded ||
-                                  airplaneMode || cursorType !== 0 || powerLines.length > 0 ||
-                                  lightningRods.length > 0 || hasFireOrBuiltWalls;
+                                  airplaneMode || cursorType !== 0 || hasFireOrBuiltWalls;
+        // Rods and power lines no longer force the full pyramid every frame: the
+        // bright-pass detection gate catches their strikes and arcs (peaks well over
+        // 1.05), and an idle rod or line leaves the bloom pass skipped.
         const bloomFullNeeded = bloomForcedActive || bloomDetectedBright;
         gpuProfiler.begin('bloom');
         gl.activeTexture(gl.TEXTURE0);

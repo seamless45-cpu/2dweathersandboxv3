@@ -1978,7 +1978,15 @@ void main()
             }
           }
         }
-        if (!matchedEnd2) {
+        // The end-anchor search scans every line, so run it only where this span
+        // can actually be drawn: the anchors sit within 0.95 * baseHalf of the
+        // span's ends, and the drawn span and its tip sparks add a few screen
+        // pixels. Pixels outside this window never reach the span code below.
+        float spanSpanX = cursorWrapHorizontally ? (mod(p0.z - p0.x + 0.5, 1.0) - 0.5) : (p0.z - p0.x);
+        float spanMidX0 = p0.x + 0.5 * spanSpanX;
+        float dxSpanMid0 = cursorWrapHorizontally ? (mod(texCoord.x - spanMidX0 + 0.5, 1.0) - 0.5) : (texCoord.x - spanMidX0);
+        bool spanNear = abs(dxSpanMid0) <= abs(0.5 * spanSpanX) + 2.0 * baseHalf + 8.0 * plScreenPx.x;
+        if (!matchedEnd2 && spanNear) {
           for (int pj = 0; pj < powerLineCount; pj++) {
             vec4 pEnd0 = texelFetch(powerLineDataTex, ivec2(pj, 0), 0);
             if (abs(pEnd0.x - p0.z) < 1e-4) {
