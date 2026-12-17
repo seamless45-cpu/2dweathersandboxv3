@@ -89,8 +89,7 @@ check('stroke uses explicit screen-space gradients and preserves its own bolt ar
   !/flash \? texture/.test(displayShader));
 check('bolt artwork has mipmaps and bounded anisotropic filtering when supported',
   (() => {const section=appSource.slice(appSource.indexOf('function generateLightningTexture'), appSource.indexOf('let lightningTexturesReady'));
-    return /gl\.texStorage2D\(gl\.TEXTURE_2D, artwork\.levels\.length, gl\.RG8/.test(section) &&
-      !/gl\.generateMipmap/.test(section) &&
+    return /gl\.generateMipmap\(gl\.TEXTURE_2D\)/.test(section) &&
       /gl\.TEXTURE_MIN_FILTER, gl\.LINEAR_MIPMAP_LINEAR/.test(section) &&
       /configureLightningAnisotropy\(gl\)/.test(section);
   })());

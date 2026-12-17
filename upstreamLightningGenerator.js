@@ -1,7 +1,7 @@
 // Adapted from niels747/2D-Weather-Sandbox lightningGenerator.js,
 // commit 0fe98cf10bc844a41e3c5cdb91b897dfe2080e5f (GPL-3.0).
-// Original paths and brightness retained; a narrower stroke is used for the displayed channel.
-function generateUpstreamLightningBolt(width, height, logicalScale = 1, channelWidthScale = 0.7)
+// Original paths, stroke width and brightness retained: channelWidthScale 1 is Niels747's own 9 px leader.
+function generateUpstreamLightningBolt(width, height, logicalScale = 1, channelWidthScale = 1)
 {
   const pixelWidth = width, pixelHeight = height;
   width /= logicalScale;
