@@ -2084,8 +2084,9 @@ const clearDisplayBackground = new Float32Array([0, 0, 0, 1]);
 let bloomBufferZeroed = false;
 let bloomDetectedBright = false;
 
-// Weight applied to each coarser bloom mip when it is added back up the pyramid.
-const BLOOM_UPSAMPLE_WEIGHT = 0.5;
+// Share of the lightning emission that reaches the bloom pyramid (see isolateBrightPartsShader.frag).
+// At 0.1 the 18x lightning gain floods the frame; 0.01 keeps strikes readable without washout.
+const LIGHTNING_BLOOM_SCALE = 0.01;
 
 function createBloomFBOs()
 {
@@ -5319,6 +5320,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let cachedPlaneDirGear = [0.0, 0.0];
   let cachedAirplaneValues = [0.0, -10.0, 0.0, 0.0];
   let hasFireOrBuiltWalls = false;
+  // Per-frame fire/built-wall demand (lightning, crashes, fault arcs, smoke brush).
+  // Cleared after the bloom gate reads it each frame, so it cannot latch on.
+  let fireOrBuiltTransient = false;
   let hasUrbanIndusWalls = false;
   let hasRunwayWalls = false;
 
@@ -5717,7 +5721,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         guiControls.IterPerFrame = 1;
         guiControls.auto_IterPerFrame = false;
         this.#framesSinceCrash = 0;
-        hasFireOrBuiltWalls = true;
+        fireOrBuiltTransient = true;
         soundSystem.jetEngineSound.stop();
       }
 
@@ -5829,7 +5833,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             p.state = 2;
             p.arcGlow = 1.0;
             p.arcUntilIter = iterNum + 65;
-            hasFireOrBuiltWalls = true;
+            fireOrBuiltTransient = true;
             powerLinesVersion++;
             updatePowerLineStatus();
             frameHazard = 'WIRE STRIKE';
@@ -6005,7 +6009,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       cachedPlanePos = [normXpos, normYpos, planeYaw];
       cachedAirplaneValues = [normXpos, normYpos, this.throttle, planeAction];
       if (this.#framesSinceCrash > 0)
-        hasFireOrBuiltWalls = true;
+        fireOrBuiltTransient = true;
       gl.useProgram(skyBackgroundDisplayProgram);
       gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'planePos'), normXpos, normYpos, planeYaw);
       gl.useProgram(advectionProgram);
@@ -9297,7 +9301,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               p.arcGlow = 1.0;
               p.arcUntilIter = iterNum + 360;
               p.lastFaultBurstIter = iterNum;
-              hasFireOrBuiltWalls = true;
+              fireOrBuiltTransient = true;
               plChanged = true;
             }
           }
@@ -9496,7 +9500,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         p.arcGlow = 1.0;
         p.arcUntilIter = Math.max(iterNum, strikeIter) + 360;
         p.lastFaultBurstIter = Math.max(iterNum, strikeIter);
-        hasFireOrBuiltWalls = true;
+        fireOrBuiltTransient = true;
         changed = true;
       }
     }
@@ -9513,12 +9517,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     let changed = false;
     for (const p of powerLines) {
       if (p.arcGlow > 0.0) {
-        if (iterNum >= p.arcUntilIter) {
-          p.arcGlow = Math.max(0.0, p.arcGlow - 0.06);
-          changed = true;
-        } else {
-          // Vivid crackling electrical flash during strike/tear arc.
-          p.arcGlow = 0.60 + 0.40 * Math.abs(Math.sin(iterNum * 0.9 + p.x1 * 40.0));
+        // Vivid crackling electrical flash during strike/tear arc; then decays to zero.
+        const nextGlow = iterNum >= p.arcUntilIter
+          ? Math.max(0.0, p.arcGlow - 0.06)
+          : 0.60 + 0.40 * Math.abs(Math.sin(iterNum * 0.9 + p.x1 * 40.0));
+        if (nextGlow !== p.arcGlow) {
+          p.arcGlow = nextGlow;
           changed = true;
         }
       } else if (p.state >= 1 && iterNum - (p.lastFaultBurstIter ?? -1e9) >= 120) {
@@ -10642,6 +10646,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lastLightningSlotIter = -1e9;
     lightningRenderStateCleared = false;
     hasFireOrBuiltWalls = false;
+    fireOrBuiltTransient = false;
     hasUrbanIndusWalls = false;
     hasRunwayWalls = false;
     bloomBufferZeroed = false;
@@ -11861,12 +11866,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   gl.useProgram(isolateBrightPartsProgram);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'hdrTex'), 0);
+  gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'lightningBackgroundTex'), 1);
   const isolateBrightPartsGateProgram = compileFragmentVariant(
     postProcessingVertexShader, isolateBrightPartsShaderSource, ['BLOOM_DISCARD_DARK'],
     'shaders/fragment/isolateBrightPartsShader.frag'
   );
   gl.useProgram(isolateBrightPartsGateProgram);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'hdrTex'), 0);
+  gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'lightningBackgroundTex'), 1);
 
   const lightningActiveGateProgram = compileFragmentVariant(
     simVertexShader, lightningActiveShaderSource, ['DISCARD_QUIET'],
@@ -12006,7 +12013,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // Power lines: RGBA32F table (MAX_POWER_LINES x 2) on unit 13.
   // Row 0: (x1, y1, x2, y2); Row 1: (sag, pylonH, state, arcGlow).
   const powerLineDataTexture = gl.createTexture();
-  const powerLineTextureData = new Float32Array(MAX_POWER_LINES * 2 * 4);
+  const powerLineTextureData = new Float32Array(MAX_POWER_LINES * 3 * 4);
   let powerLineTextureVersion = -1;
   const powerLineUploadedVersion = new WeakMap();
   const powerLineUniformLocations = new WeakMap();
@@ -12016,7 +12023,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, MAX_POWER_LINES, 2, 0, gl.RGBA, gl.FLOAT, powerLineTextureData);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, MAX_POWER_LINES, 3, 0, gl.RGBA, gl.FLOAT, powerLineTextureData);
 
   function uploadPowerLineUniforms(program)
   {
@@ -12035,10 +12042,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         powerLineTextureData[row1 + 1] = p.pylonH;
         powerLineTextureData[row1 + 2] = p.state;
         powerLineTextureData[row1 + 3] = p.arcGlow;
+        // Row 2: the far-end line (the shader's old per-pixel search, precomputed once per
+        // change: the next line first, then the first match in list order) and the
+        // line's horizontal bounds, which the shader uses to cull pixels early.
+        const x2 = p.x2 != null ? p.x2 : p.x1;
+        let endIdx = -1;
+        if (i + 1 < n && Math.abs(powerLines[i + 1].x1 - x2) < 1e-4) {
+          endIdx = i + 1;
+        } else {
+          for (let j = 0; j < n; j++) {
+            if (Math.abs(powerLines[j].x1 - x2) < 1e-4) { endIdx = j; break; }
+          }
+        }
+        const row2 = (2 * MAX_POWER_LINES + i) * 4;
+        powerLineTextureData[row2] = endIdx;
+        powerLineTextureData[row2 + 1] = Math.min(p.x1, x2);
+        powerLineTextureData[row2 + 2] = Math.max(p.x1, x2);
       }
       gl.activeTexture(gl.TEXTURE13);
       gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAX_POWER_LINES, 2, gl.RGBA, gl.FLOAT, powerLineTextureData);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAX_POWER_LINES, 3, gl.RGBA, gl.FLOAT, powerLineTextureData);
       powerLineTextureVersion = powerLinesVersion;
     }
     if (powerLineUploadedVersion.get(program) === powerLinesVersion) return;
@@ -12324,7 +12347,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.deleteQuery(lightActQueryPending);
       lightActQueryPending = null;
       if (lightningActiveDetected)
-        hasFireOrBuiltWalls = true;
+        fireOrBuiltTransient = true;
     }
     if (precipQueryPending && gl.getQueryParameter(precipQueryPending, gl.QUERY_RESULT_AVAILABLE)) {
       precipFeedbackActiveDetected = Boolean(gl.getQueryParameter(precipQueryPending, gl.QUERY_RESULT));
@@ -12333,7 +12356,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     const lightningActiveForFrame = iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending || lightningActiveDetected;
     if (lightningActiveForFrame)
-      hasFireOrBuiltWalls = true;
+      fireOrBuiltTransient = true;
     gpuProfiler.cpuBegin('manual lightning readback poll');
     acknowledgeManualLightning(manualLightningReadback.poll());
     gpuProfiler.cpuEnd('manual lightning readback poll');
@@ -12410,7 +12433,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         else if (guiControls.tool == 'TOOL_SMOKE') {
           inputType = 3;
           if (!ctrlPressed && guiControls.brushIntensity > 4.5)
-            hasFireOrBuiltWalls = true;
+            fireOrBuiltTransient = true;
         } else if (guiControls.tool == 'TOOL_WIND')
           inputType = 4;
         else if (guiControls.tool == 'TOOL_WIND_PUSH')
@@ -12453,7 +12476,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           hasFireOrBuiltWalls = true;
           hasRunwayWalls = true;
         } else if (inputType === 3 && !ctrlPressed && guiControls.brushIntensity > 4.5) {
-          hasFireOrBuiltWalls = true;
+          fireOrBuiltTransient = true;
         }
       }
 
@@ -12562,13 +12585,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                                     !(leftMousePressed && guiControls.tool === 'TOOL_PRECIPITATION'));
           const hasFaultedPowerLines = powerLines.some(p => p.state >= 1 || p.arcGlow > 0.01);
           if (hasFaultedPowerLines)
-            hasFireOrBuiltWalls = true;
+            fireOrBuiltTransient = true;
           boundaryProgram = selectBoundaryProgram(
             canSkipPrecipBnd,
             !hasLightningSlotsBnd,
             !hasVaporGeneratorsBnd,
             !hasTornadoBnd,
-            !hasFireOrBuiltWalls
+            !(hasFireOrBuiltWalls || fireOrBuiltTransient)
           );
           uniformLocation_boundaryProgram_iterNum = boundaryProgram.__iterNumLoc;
           gl.useProgram(boundaryProgram);
@@ -12877,7 +12900,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           lastHyperboltShakeIteration = iterNum;
         }
         const hasPowerLines = typeof powerLines !== 'undefined' && powerLines.length > 0;
-        const strikePollReady = (lightningRods.length > 0 || hasPowerLines) &&
+        // Power lines poll the lightning readback only while lightning is active; idle lines no longer force it.
+        const strikePollReady = (lightningRods.length > 0 || (hasPowerLines && lightningActiveForFrame)) &&
                                 (guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil) &&
                                 iterNum != lastRodCaptureCheckIteration &&
                                 (rodCaptureFrame++ % 4) === 0;
@@ -13522,6 +13546,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       gl.bindVertexArray(postProcessingVao);
 
+      // Capture this frame's transient fire/wall demand, then clear it for the next frame.
+      const fireOrBuiltThisFrame = fireOrBuiltTransient;
+      fireOrBuiltTransient = false;
       let bloomActiveThisFrame = false;
       if (guiControls.bloomEnabled) {
         if (bloomFBOs.length) {
@@ -13531,7 +13558,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           bloomQueryPending = null;
         }
         const bloomForcedActive = !drawGateQuerySupported || SETUP_MODE || lightningStateNeeded ||
-                                  airplaneMode || cursorType !== 0 || hasFireOrBuiltWalls;
+                                  airplaneMode || cursorType !== 0 || hasFireOrBuiltWalls || fireOrBuiltThisFrame;
         // Rods and power lines no longer force the full pyramid every frame: the
         // bright-pass detection gate catches their strikes and arcs (peaks well over
         // 1.05), and an idle rod or line leaves the bloom pass skipped.
@@ -13542,6 +13569,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFBOs[0].frameBuffer); // brightPartsFrameBuffer
         gl.viewport(0, 0, bloomFBOs[0].width, bloomFBOs[0].height);
         gl.drawBuffers([ gl.COLOR_ATTACHMENT0 ]);
+        // Bolt-free background on unit 1 (the scene itself when no coverage target exists).
+        const bloomLightningScale = hasLightningCoverage ? LIGHTNING_BLOOM_SCALE : 1.0;
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningBackgroundTexture : sceneHdrFBO.texture);
+        gl.activeTexture(gl.TEXTURE0);
 
         if (!bloomForcedActive) {
           if (!bloomBufferZeroed || bloomFullNeeded) {
@@ -13558,6 +13590,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             }
           }
           gl.useProgram(isolateBrightPartsGateProgram);
+          gl.uniform1f(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBloomScale'), bloomLightningScale);
           const q = (drawGateQuerySupported && !bloomQueryPending) ? gl.createQuery() : null;
           if (q) gl.beginQuery(gl.ANY_SAMPLES_PASSED, q);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -13570,6 +13603,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         } else {
           bloomBufferZeroed = false;
           gl.useProgram(isolateBrightPartsProgram);
+          gl.uniform1f(getUniformLoc(isolateBrightPartsProgram, 'lightningBloomScale'), bloomLightningScale);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // render bright parts to seperate texture
         }
 
@@ -13605,8 +13639,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           // Each upsample step adds the coarser mip at a reduced weight. With a full
           // ONE/ONE add, the 2x2 mip's wide bright tail re-enters every level at full
           // strength and turns a thin lightning channel into a solid white oval.
-          gl.blendFunc(gl.CONSTANT_COLOR, gl.ONE);
-          gl.blendColor(BLOOM_UPSAMPLE_WEIGHT, BLOOM_UPSAMPLE_WEIGHT, BLOOM_UPSAMPLE_WEIGHT, BLOOM_UPSAMPLE_WEIGHT);
+          gl.blendFunc(gl.ONE, gl.ONE); // add to the existing texture (Niels747's original)
           gl.enable(gl.BLEND);
 
           for (let i = bloomFBOs.length - 2; i >= 0; i--) {

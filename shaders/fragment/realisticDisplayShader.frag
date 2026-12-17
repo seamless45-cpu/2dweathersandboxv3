@@ -954,7 +954,11 @@ vec4 computeAirColor(vec2 bndFragCoord)
                                     : displayLightning(lightningPos, lightningMeta.x, lightningTime, currentLightningIntensity);
     }
     if (!ordinaryCG) {
-      float classGain = isCloudToCloud ? 3.6 : 1.5;
+      // Negative intra-cloud (x1.5) and cloud-to-cloud (x1.5) channels read dim against
+      // ordinary CG in captures. Positive variants keep their polarity-scaled gain, and
+      // external CG and generator strikes keep 1.5.
+      float classGain = isCloudToCloud ? (isPositiveCC ? 3.6 : 5.4)
+                                       : ((isFlash && !isPositiveIC) ? 2.25 : 1.5);
       float leaderGain = lightningTime <= 0.65 ? mix(6.0, 1.0, smoothstep(0.42, 0.62, lightningTime)) : 1.0;
       strikeChannel *= classGain * leaderGain;
     }
@@ -1836,11 +1840,18 @@ void main()
     for (int pi = 0; pi < powerLineCount; pi++) {
       vec4 p0 = texelFetch(powerLineDataTex, ivec2(pi, 0), 0);
       vec4 p1 = texelFetch(powerLineDataTex, ivec2(pi, 1), 0);
+      // Row 2: x = far-end line index (-1 when unanchored), y/z = horizontal bounds of [x1, x2].
+      vec4 p2 = texelFetch(powerLineDataTex, ivec2(pi, 2), 0);
       float sag = p1.x;
       float pH = max(p1.y, 4.0 * texelSize.y);
       float state = p1.z; // 0 = intact, 1 = tripped/arcing, 2 = torn apart / severed
       float arcGlow = p1.w;
       float baseHalf = max(pH * 0.28 * worldScaleX, plScreenPx.x * 2.5);
+      // Pylons reach 2.2 * baseHalf, spans and sparks about 2 * baseHalf and a few pixels.
+      // Pixels outside the line's bounds plus that reach contribute nothing from this line.
+      float lineReach = 2.5 * baseHalf + 10.0 * plScreenPx.x;
+      if (!cursorWrapHorizontally && (texCoord.x < p2.y - lineReach || texCoord.x > p2.z + lineReach))
+        continue;
       float strutX = max(pH * 0.032 * worldScaleX, plScreenPx.x * 0.68);
       float strutY = max(pH * 0.032, plScreenPx.y * 0.68);
       float wireHalfY = max(pH * 0.022, plScreenPx.y * 0.72);
@@ -1965,17 +1976,17 @@ void main()
         float x1Anchor = p0.x + buckleTopX1;
         float x2Anchor = p0.z;
         float endArmDrop = 0.0;
+        // The far-end line was matched on the CPU (next line first, then the first
+        // match in list order), so no per-pixel search over every line is needed.
         bool matchedEnd2 = false;
-        if (pi + 1 < powerLineCount) {
-          vec4 pNext0 = texelFetch(powerLineDataTex, ivec2(pi + 1, 0), 0);
-          vec4 pNext1 = texelFetch(powerLineDataTex, ivec2(pi + 1, 1), 0);
-          if (abs(pNext0.x - p0.z) < 1e-4) {
-            matchedEnd2 = true;
-            if (pNext1.z >= 1.5) {
-              float leanDir2 = fract(pNext0.x * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
-              x2Anchor += leanDir2 * baseHalf * 0.95;
-              endArmDrop = pH * 0.10;
-            }
+        if (p2.x >= 0.0) {
+          vec4 pEnd1 = texelFetch(powerLineDataTex, ivec2(int(p2.x + 0.5), 1), 0);
+          float endX1 = texelFetch(powerLineDataTex, ivec2(int(p2.x + 0.5), 0), 0).x;
+          matchedEnd2 = true;
+          if (pEnd1.z >= 1.5) {
+            float leanDir2 = fract(endX1 * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
+            x2Anchor += leanDir2 * baseHalf * 0.95;
+            endArmDrop = pH * 0.10;
           }
         }
         // The end-anchor search scans every line, so run it only where this span
@@ -1987,20 +1998,7 @@ void main()
         float dxSpanMid0 = cursorWrapHorizontally ? (mod(texCoord.x - spanMidX0 + 0.5, 1.0) - 0.5) : (texCoord.x - spanMidX0);
         bool spanNear = abs(dxSpanMid0) <= abs(0.5 * spanSpanX) + 2.0 * baseHalf + 8.0 * plScreenPx.x;
         if (!matchedEnd2 && spanNear) {
-          for (int pj = 0; pj < powerLineCount; pj++) {
-            vec4 pEnd0 = texelFetch(powerLineDataTex, ivec2(pj, 0), 0);
-            if (abs(pEnd0.x - p0.z) < 1e-4) {
-              matchedEnd2 = true;
-              vec4 pEnd1 = texelFetch(powerLineDataTex, ivec2(pj, 1), 0);
-              if (pEnd1.z >= 1.5) {
-                float leanDir2 = fract(pEnd0.x * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
-                x2Anchor += leanDir2 * baseHalf * 0.95;
-                endArmDrop = pH * 0.10;
-              }
-              break;
-            }
-          }
-          if (!matchedEnd2 && state >= 1.5) {
+          if (state >= 1.5) {
             float leanDir2 = fract(p0.z * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
             x2Anchor += leanDir2 * baseHalf * 0.95;
             endArmDrop = pH * 0.10;
