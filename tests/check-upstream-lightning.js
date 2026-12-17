@@ -30,7 +30,12 @@ for (const scale of [1, .5]) {
   actual.generateLightningBolt = () => { throw Error('legacy bolt must not be generated'); };
   actual.generateLightningNetwork = () => { throw Error('network must not be generated for a bolt'); };
   actual.onmessage({data:{width,height,logicalScale:scale}});
-  const bytes = actual.result.data;
+  const levels = actual.result.levels;
+  assert.equal(levels[0].width, width);
+  assert.equal(levels[0].height, height);
+  assert.equal(levels[levels.length-1].width, 1);
+  assert.equal(levels[levels.length-1].height, 1);
+  const bytes = levels[0].data;
   assert.equal(bytes.length, width*height*2);
   let lit = 0;
   for(let i=0;i<width*height;i++) {

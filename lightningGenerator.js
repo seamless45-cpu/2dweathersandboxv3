@@ -2,7 +2,7 @@
  * leader intensity. Both come from Niels747's artwork; no unused second bolt
  * is generated. The legacy network API remains for offline compatibility. */
 if (typeof importScripts === 'function')
-  importScripts('./upstreamLightningGenerator.js?v=2026-12-14.15');
+  importScripts('./upstreamLightningGenerator.js?v=2026-12-14.16');
 
 onmessage = (event) => {
   const msg = event.data || {};
@@ -22,8 +22,39 @@ onmessage = (event) => {
     packed[i * 2] = Math.round(Math.max(raw - 255 * 0.95, 0) * 20);
     packed[i * 2 + 1] = raw;
   }
-  postMessage({width : width, height : height, data : packed}, [packed.buffer]);
+  // The mip chain is built here, on the worker thread, so the main thread only
+  // uploads it. A full-size generateMipmap on the GPU was one large frame spike.
+  // `data` stays the base level, so the payload still reads as one RG8 bolt.
+  const levels = buildLightningMipChain(width, height, packed);
+  postMessage({width : width, height : height, data : packed, levels : levels},
+              levels.map(level => level.data.buffer));
 };
+
+// 2x2 box filter per level, both channels, sizes halving down to 1x1. This matches
+// the floor-halving chain a driver generates for an RG8 texture of this size.
+function buildLightningMipChain(width, height, base)
+{
+  const levels = [{width : width, height : height, data : base}];
+  let prev = levels[0];
+  while (prev.width > 1 || prev.height > 1) {
+    const w = Math.max(1, prev.width >> 1), h = Math.max(1, prev.height >> 1);
+    const data = new Uint8Array(w * h * 2), src = prev.data, sw = prev.width;
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.min(prev.height - 1, y * 2), y1 = Math.min(prev.height - 1, y * 2 + 1);
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.min(sw - 1, x * 2), x1 = Math.min(sw - 1, x * 2 + 1);
+        const a = (y0 * sw + x0) * 2, b = (y0 * sw + x1) * 2;
+        const c = (y1 * sw + x0) * 2, d = (y1 * sw + x1) * 2;
+        const o = (y * w + x) * 2;
+        data[o] = (src[a] + src[b] + src[c] + src[d] + 2) >> 2;
+        data[o + 1] = (src[a + 1] + src[b + 1] + src[c + 1] + src[d + 1] + 2) >> 2;
+      }
+    }
+    prev = {width : w, height : h, data : data};
+    levels.push(prev);
+  }
+  return levels;
+}
 
 // Red stores established trunks, green stores forks. Two independently
 // mipmapped channels let the renderer extinguish branches without cutting
