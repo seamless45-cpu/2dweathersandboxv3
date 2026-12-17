@@ -2084,6 +2084,9 @@ const clearDisplayBackground = new Float32Array([0, 0, 0, 1]);
 let bloomBufferZeroed = false;
 let bloomDetectedBright = false;
 
+// Weight applied to each coarser bloom mip when it is added back up the pyramid.
+const BLOOM_UPSAMPLE_WEIGHT = 0.5;
+
 function createBloomFBOs()
 {
   bloomBufferZeroed = false;
@@ -13577,7 +13580,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           }
 
           // upsample and add
-          gl.blendFunc(gl.ONE, gl.ONE); // add to the existing texture in the framebuffer
+          // Each upsample step adds the coarser mip at a reduced weight. With a full
+          // ONE/ONE add, the 2x2 mip's wide bright tail re-enters every level at full
+          // strength and turns a thin lightning channel into a solid white oval.
+          gl.blendFunc(gl.CONSTANT_COLOR, gl.ONE);
+          gl.blendColor(BLOOM_UPSAMPLE_WEIGHT, BLOOM_UPSAMPLE_WEIGHT, BLOOM_UPSAMPLE_WEIGHT, BLOOM_UPSAMPLE_WEIGHT);
           gl.enable(gl.BLEND);
 
           for (let i = bloomFBOs.length - 2; i >= 0; i--) {
