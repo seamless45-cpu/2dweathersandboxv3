@@ -3046,6 +3046,10 @@ let lastTornadoGenesisIteration = -1e9;
 // the harvest runs on a later frame once the fence signals (see pollTornado*).
 var tornadoScanReadback = { batch : null, syncCapable : true };
 var tornadoSteerReadback = { batch : null, syncCapable : true };
+// Tornado damage rating: a 4x1 GPU pass shades the strongest wind that reached
+// trees, buildings, lightning rods, or generators for each funnel (see
+// shaders/fragment/tornadoDamageShader.frag). Created in mainScript.
+let tornadoDamageProgram = null;
 let tornadoGate = null;
 let tornadoMaxSurfaceRow = -1;
 let tornadoScanPool = null;
@@ -3672,7 +3676,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         labels.push({
           x : t.x,
           row : Math.min(sim_res_y - 6, Math.round(t.topY * sim_res_y) + 4),
-          title : (t.isWaterspout ? 'WATERSPOUT ' : 'TORNADO ') + tornadoEfLabel(t.strength),
+          title : (t.isWaterspout ? 'WATERSPOUT ' : 'TORNADO ') + tornadoEfLabel(t.damageMph ?? 0),
           meta : '',
           badgeClass : 'storm-label--tornadic',
           isTornado : true,
@@ -8301,13 +8305,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // lofted off the ground. Tracked on the CPU (like lightning) so the intensity
   // can respond to the parent storm: feed it cloud water and it spins up; cut it
   // off and it spins down and rope outs.
-  function tornadoEfLabel(strength)
+  // EF rating from the peak wind a funnel has put on trees, buildings, lightning
+  // rods, or generators (mph), on the Fujita bands. The rating is what the
+  // funnel actually did, not how strong its circulation is.
+  function tornadoEfLabel(mph)
   {
-    if (strength < 0.25) return 'EF0';
-    if (strength < 0.40) return 'EF1';
-    if (strength < 0.55) return 'EF2';
-    if (strength < 0.70) return 'EF3';
-    if (strength < 0.85) return 'EF4';
+    if (!(mph >= 86)) return 'EF0';
+    if (mph < 111) return 'EF1';
+    if (mph < 136) return 'EF2';
+    if (mph < 166) return 'EF3';
+    if (mph < 200) return 'EF4';
     return 'EF5';
   }
 
@@ -8316,7 +8323,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (tornadoes.length === 0)
       tornadoStatus.placed = lastTornadoScanNote || '0';
     else {
-      const strongest = Math.max.apply(Math, tornadoes.map(t => t.strength));
+      const strongest = Math.max.apply(Math, tornadoes.map(t => t.damageMph ?? 0));
       const waterspouts = tornadoes.filter(t => t.isWaterspout).length;
       tornadoStatus.placed = tornadoes.length + ' × ' + tornadoEfLabel(strongest) + (waterspouts ? ' (' + waterspouts + ' waterspout' + (waterspouts === 1 ? '' : 's') + ')' : '');
     }
@@ -8382,6 +8389,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       fed: 0.35,
       wind: 0.0,
       windIter: -1000,
+      damageMph: 0,      // peak surface wind that reached trees/buildings/rods (mph)
     };
     tornadoes.push(tornado);
     updateTornadoStatus();
@@ -8992,6 +9000,162 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     runTornadoScanNow(iterNum);
   }
 
+  // Raw velocity (cells per iteration) to mph at the current cell size.
+  function tornadoMphPerRaw()
+  {
+    return msToMPH(cellHeight / (3600 * timePerIteration));
+  }
+
+  // ---- Tornado damage rating ----------------------------------------------
+  // Every TORNADO_DAMAGE_INTERVAL iterations a 4x1 pass computes, for each
+  // funnel, the strongest surface wind that reached trees, buildings, lightning
+  // rods, or generators. The wind is tornadoSurfaceRaw, the same profile the
+  // boundary pass uses to bend trees and break buildings. The result goes back
+  // through a fenced PBO like the steering wind and never blocks the frame loop.
+  // A funnel keeps the peak it has ever done (like an EF rating); it is not
+  // lowered when the funnel weakens.
+  const TORNADO_DAMAGE_INTERVAL = 6;
+  let tornadoDamageTargets = null;   // { texture, framebuffer, pbo, array }
+  let tornadoDamageBatch = null;     // { sync, tornadoes } while a pass is in flight
+  let tornadoDamageLastIter = -Infinity;
+
+  function ensureTornadoDamageTargets()
+  {
+    if (tornadoDamageTargets) return tornadoDamageTargets;
+    const prevUnit = gl.getParameter(gl.ACTIVE_TEXTURE);
+    const prevTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    const prevFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE15);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, 1, 0, gl.RGBA, gl.FLOAT, null);
+    const framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    const pbo = gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, 64, gl.STREAM_READ);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, prevTexture);
+    gl.activeTexture(prevUnit);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
+    if (!complete) {
+      console.warn('Tornado damage target is not renderable; damage rating disabled.');
+      return null;
+    }
+    tornadoDamageTargets = { texture, framebuffer, pbo, array : new Float32Array(16) };
+    return tornadoDamageTargets;
+  }
+
+  function requestTornadoDamage(iterNum)
+  {
+    if (!tornadoDamageProgram || tornadoDamageBatch || tornadoes.length === 0)
+      return false;
+    if (iterNum - tornadoDamageLastIter < TORNADO_DAMAGE_INTERVAL)
+      return false;
+    const targets = ensureTornadoDamageTargets();
+    if (!targets)
+      return false;
+    tornadoDamageLastIter = iterNum;
+    const program = tornadoDamageProgram;
+    const count = Math.min(tornadoes.length, 4);
+    const prevFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const prevProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+    const prevViewport = gl.getParameter(gl.VIEWPORT);
+    const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    const prevUnit = gl.getParameter(gl.ACTIVE_TEXTURE);
+    gl.activeTexture(gl.TEXTURE15);
+    const prevWallBinding = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    gl.bindTexture(gl.TEXTURE_2D, wallTexture_1); // latest wall state (wallFrameBuff)
+    gl.activeTexture(gl.TEXTURE10);
+    gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
+    gl.activeTexture(gl.TEXTURE11);
+    gl.bindTexture(gl.TEXTURE_2D, tornadoDataTexture);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targets.framebuffer);
+    gl.viewport(0, 0, 4, 1);
+    gl.useProgram(program);
+    uploadLightningRodUniforms(program);  // rodDataTex (unit 10) and rodCount
+    uploadTornadoUniforms(program, 11);   // tornadoDataTex, tornadoCount, funnel sizes
+    const loc = name => gl.getUniformLocation(program, name);
+    gl.uniform1i(loc('wallTex'), 15);
+    gl.uniform2f(loc('resolution'), sim_res_x, sim_res_y);
+    gl.uniform2f(loc('texelSize'), 1.0 / sim_res_x, 1.0 / sim_res_y);
+    gl.uniform1f(loc('dryLapse'), dryLapse);
+    gl.uniform1f(loc('vorticity'), guiControls.vorticity);
+    gl.uniform1f(loc('mphPerRaw'), tornadoMphPerRaw());
+    gl.uniform1i(loc('tornadoWrapHorizontally'), guiControls.wrapHorizontally ? 1 : 0);
+    gl.bindVertexArray(fluidVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, targets.pbo);
+    gl.readPixels(0, 0, 4, 1, gl.RGBA, gl.FLOAT, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.activeTexture(gl.TEXTURE15);
+    gl.bindTexture(gl.TEXTURE_2D, prevWallBinding);
+    gl.activeTexture(prevUnit);
+    gl.bindVertexArray(prevVao);
+    gl.useProgram(prevProgram);
+    gl.viewport(...prevViewport);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
+    if (!sync) {
+      // No fence: read now (rare; WebGL2 always provides fences).
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, targets.pbo);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, targets.array);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      applyTornadoDamage(tornadoes.slice(0, count), targets.array);
+      return true;
+    }
+    tornadoDamageBatch = { sync, tornadoes : tornadoes.slice(0, count) };
+    return true;
+  }
+
+  function applyTornadoDamage(list, values)
+  {
+    let changed = false;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (!tornadoes.includes(t))
+        continue; // roped out while the pass was in flight
+      const mph = Math.max(values[i * 4], values[i * 4 + 1], values[i * 4 + 2]);
+      if (!Number.isFinite(mph))
+        continue;
+      if (mph > (t.damageMph ?? 0)) {
+        t.damageMph = mph;
+        changed = true;
+      }
+    }
+    if (changed)
+      updateTornadoStatus();
+  }
+
+  // Harvest a damage pass once its fence signals. Never blocks.
+  function pollTornadoDamage()
+  {
+    const batch = tornadoDamageBatch;
+    if (!batch || !tornadoDamageTargets)
+      return;
+    const status = gl.clientWaitSync(batch.sync, 0, 0);
+    if (status === gl.WAIT_FAILED) {
+      gl.deleteSync(batch.sync);
+      tornadoDamageBatch = null;
+      return;
+    }
+    if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
+      return; // still in flight
+    const targets = tornadoDamageTargets;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, targets.pbo);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, targets.array);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.deleteSync(batch.sync);
+    tornadoDamageBatch = null;
+    applyTornadoDamage(batch.tornadoes, targets.array);
+  }
+
   function resetTornadoSteerPool()
   {
     if (!tornadoSteerPool) return;
@@ -9248,6 +9412,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // the funnel has changed (it may drift across hills and valleys). Fenced,
     // so the frame loop never waits on the GPU.
     refreshTornadoSteering(iterNum);
+    requestTornadoDamage(iterNum);
     for (const t of tornadoes) {
       const steps = Math.max(0, iterNum - (t.lastUpdateIteration ?? iterNum));
       t.lastUpdateIteration = iterNum;
@@ -10006,8 +10171,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.17'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.17')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.18'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.18')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -10036,6 +10201,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningActiveShader,
     lightningEventShader,
     tornadoGateShader,
+    tornadoDamageShader,
     setupShader,
     temperatureDisplayShader,
     airQualityDisplayShader,
@@ -10071,6 +10237,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     'lightningActiveShader.frag',
     'lightningEventShader.frag',
     'tornadoGateShader.frag',
+    'tornadoDamageShader.frag',
     'setupShader.frag',
     'temperatureDisplayShader.frag',
     'airQualityDisplayShader.frag',
@@ -10107,6 +10274,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightningActiveProgram = createProgram(simVertexShader, lightningActiveShader);
   const lightningEventProgram = createProgram(simVertexShader, lightningEventShader);
   const tornadoGateProgram = createProgram(simVertexShader, tornadoGateShader);
+  tornadoDamageProgram = createProgram(simVertexShader, tornadoDamageShader);
 
   const setupProgram = createProgram(simVertexShader, setupShader);
 
@@ -11100,7 +11268,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.17');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.18');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11667,6 +11835,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     let s = program.__bndSynced;
     if (!s)
       s = program.__bndSynced = {};
+    const mphPerRaw = tornadoMphPerRaw();
+    if (s.mphPerRaw !== mphPerRaw) {
+      gl.uniform1f(getUniformLoc(program, 'mphPerRaw'), mphPerRaw);
+      s.mphPerRaw = mphPerRaw;
+    }
     if (s.vorticity !== guiControls.vorticity) {
       gl.uniform1f(getUniformLoc(program, 'vorticity'), guiControls.vorticity);
       s.vorticity = guiControls.vorticity;
@@ -12318,6 +12491,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     pollTornadoGate();
     pollTornadoScan();
     pollTornadoSteering();
+    pollTornadoDamage();
     pollStormLabelScan();
     pollWeatherStationReadback();
     pollCapeHoverReadback();
@@ -12556,6 +12730,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       pollTornadoGate();
       pollTornadoScan();
       pollTornadoSteering();
+      pollTornadoDamage();
       pollStormLabelScan();
       gpuProfiler.cpuEnd('tornado readbacks');
 
@@ -14693,7 +14868,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.17');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.18');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

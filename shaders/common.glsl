@@ -5,6 +5,39 @@ precision highp isampler2D;
 #define rad2deg 57.2958
 #define deg2rad 0.0174533
 
+// Strongest tornado wind the model allows, in raw velocity units (cells per
+// iteration). 1.0 raw is the sound-speed limit of the solver, so the cap keeps
+// violent funnels (about 185 mph at 40 m cells) well inside the stable range.
+#define TORNADO_MAX_WIND_RAW 0.60
+
+// Surface wind of one funnel at horizontal distance rCells from its axis, in raw
+// velocity units. This is the Rankine tangential profile the boundary forcing
+// uses, evaluated at the ground and with the same funnel-size and vorticity
+// scaling, so the wind that bends trees and breaks buildings and the wind that
+// the damage rating reads are one and the same. Returns 0 outside the funnel.
+float tornadoSurfaceRaw(float strength, float rCells, float funnelSizeParam, float vort)
+{
+  float s = clamp(strength, 0.0, 1.0);
+  float vortFactor = clamp(vort / 0.005, 0.0, 4.0);
+  float vortSizeBoost = vortFactor <= 1.0
+    ? mix(0.82, 1.0, vortFactor)
+    : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
+  float vortStrengthMult = vortFactor <= 1.0
+    ? mix(0.85, 1.0, vortFactor)
+    : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
+  float growth = funnelSizeParam > 0.0
+    ? mix(0.18 * funnelSizeParam, clamp(funnelSizeParam, 0.08, 1.0), smoothstep(0.02, 0.14, s))
+    : smoothstep(0.15, 0.85, s);
+  float baseCore = (funnelSizeParam > 0.0 ? mix(2.2, 7.2, growth) : mix(1.4, 5.0, growth)) * vortSizeBoost;
+  float influence = (funnelSizeParam > 0.0 ? mix(6.5, 15.0, growth) : mix(5.2, 11.3, growth)) * vortSizeBoost;
+  if (rCells > influence)
+    return 0.0;
+  float coreRadius = baseCore * (funnelSizeParam > 0.0 ? 0.78 : 0.86); // surface taper
+  float vmax = strength * vortStrengthMult;
+  float v = vmax * (rCells < coreRadius ? rCells / coreRadius : coreRadius / max(rCells, coreRadius));
+  return min(v * 0.85, TORNADO_MAX_WIND_RAW); // 0.85: the radial inflow speed at the ground
+}
+
 
 #define lightHeatingConst 0.000002   // how much a unit of IR or sunlight (W/m2) changes the temperature per iteration
 

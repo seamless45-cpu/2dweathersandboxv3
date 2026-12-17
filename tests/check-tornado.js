@@ -230,5 +230,57 @@ check('waterspout mist injection rate and cap are increased 2.5x',
   /const float waterspoutMistRate = 0\.1125;/.test(boundaryShader) &&
   /const float waterspoutMistCap = 3\.0;/.test(boundaryShader));
 
+// --- Damage-based EF rating and tornado wind (see tornadoDamageShader.frag) ---
+const commonGlsl = read('shaders/common.glsl');
+const damageShader = read('shaders/fragment/tornadoDamageShader.frag');
+check('the EF rating is the peak wind that reached trees, buildings, rods, or generators',
+  /function tornadoEfLabel\(mph\)/.test(appSource) &&
+  /if \(!\(mph >= 86\)\) return 'EF0';/.test(appSource) &&
+  /if \(mph < 111\) return 'EF1';/.test(appSource) &&
+  /if \(mph < 136\) return 'EF2';/.test(appSource) &&
+  /if \(mph < 166\) return 'EF3';/.test(appSource) &&
+  /if \(mph < 200\) return 'EF4';/.test(appSource) &&
+  !/tornadoEfLabel\(t\.strength\)/.test(appSource) &&
+  /const strongest = Math\.max\.apply\(Math, tornadoes\.map\(t => t\.damageMph \?\? 0\)\);/.test(appSource) &&
+  /tornadoEfLabel\(t\.damageMph \?\? 0\)/.test(appSource));
+check('the damage rating is a fenced readback, never a synchronous stall in the frame loop',
+  /function requestTornadoDamage\(iterNum\)/.test(appSource) &&
+  /requestTornadoDamage\(iterNum\);\n/.test(appSource) &&
+  /const sync = gl\.fenceSync\(gl\.SYNC_GPU_COMMANDS_COMPLETE, 0\);/.test(appSource) &&
+  /gl\.clientWaitSync\(batch\.sync, 0, 0\)/.test(appSource) &&
+  (appSource.match(/pollTornadoDamage\(\);/g) || []).length === 2 &&
+  /tornadoDamageProgram = createProgram\(simVertexShader, tornadoDamageShader\);/.test(appSource) &&
+  /'tornadoDamageShader\.frag',/.test(appSource));
+check('a funnel keeps its peak damage wind; the rating is never lowered when the funnel weakens',
+  /if \(mph > \(t\.damageMph \?\? 0\)\) \{\s*t\.damageMph = mph;/.test(appSource));
+check('the damage pass rates trees, buildings, and rods and is limited to the funnel footprint',
+  /tornadoSurfaceRaw\(t\.z, float\(abs\(dx\)\), fParam, vorticity\)/.test(damageShader) &&
+  /if \(w\[VEGETATION\] > 50\)/.test(damageShader) &&
+  /WALLTYPE_URBAN \|\| w\[TYPE\] == WALLTYPE_INDUSTRIAL/.test(damageShader) &&
+  /float mph = tornadoSurfaceRaw\(t\.z, abs\(dxr\), fParam, vorticity\) \* windScale;/.test(damageShader) &&
+  /damageOut = vec4\(maxTree, maxBuilding, maxRod, 0\.0\);/.test(damageShader));
+check('the funnel wind is one shared function; forcing and damage use the same surface speed',
+  /float tornadoSurfaceRaw\(float strength, float rCells, float funnelSizeParam, float vort\)/.test(commonGlsl) &&
+  /return min\(v \* 0\.85, TORNADO_MAX_WIND_RAW\);/.test(commonGlsl) &&
+  /tornadoSurfaceRaw\(t\.z, rCells, fParam, vorticity\) \* windScale/.test(boundaryShader) &&
+  /float vWind = min\(vTan, TORNADO_MAX_WIND_RAW\);/.test(boundaryShader) &&
+  !/tornadoWindMph = max\(tornadoWindMph, length\(base\.xy\)/.test(boundaryShader));
+check('tornado wind stays below the solver sound-speed limit (1 raw unit = 1 cell per iteration)',
+  (() => { const m = commonGlsl.match(/#define TORNADO_MAX_WIND_RAW ([0-9.]+)/); return !!m && parseFloat(m[1]) > 0.5 && parseFloat(m[1]) < 1.0; })());
+check('surface wind is strong: the inflow layer is pulled toward the funnel speed, one-sided and ambient-safe',
+  /float windRelax = 0\.20 \* \(1\.0 - smoothstep\(0\.30, 0\.90, heightT\)\);/.test(boundaryShader) &&
+  /base\[VX\] \+= \(swirlSign > 0\.0 \? min\(dvInflow, 0\.0\) : max\(dvInflow, 0\.0\)\) \* windRelax;/.test(boundaryShader));
+check('trees bend from ~55 mph and uproot from ~90 mph; buildings are damaged from ~105 and destroyed from ~135 mph',
+  /float treeBend = smoothstep\(55\.0, 80\.0, tornadoWindMph\);/.test(boundaryShader) &&
+  /float treeUproot = smoothstep\(90\.0, 115\.0, tornadoWindMph\);/.test(boundaryShader) &&
+  /float structDamage = smoothstep\(105\.0, 135\.0, tornadoWindMph\);/.test(boundaryShader) &&
+  /structDestroy = smoothstep\(135\.0, 165\.0, tornadoWindMph\);/.test(boundaryShader) &&
+  /wall\[TYPE\] = WALLTYPE_LAND;\s*\/\/ rubble/.test(boundaryShader));
+check('the boundary pass gets the cell-size mph factor (cells per iteration to mph)',
+  /uniform float mphPerRaw;/.test(boundaryShader) &&
+  /const mphPerRaw = tornadoMphPerRaw\(\);/.test(appSource) &&
+  /msToMPH\(cellHeight \/ \(3600 \* timePerIteration\)\)/.test(appSource) &&
+  /gl\.uniform1f\(getUniformLoc\(program, 'mphPerRaw'\), mphPerRaw\);/.test(appSource));
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed === 0 ? 0 : 1);
