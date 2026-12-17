@@ -138,7 +138,7 @@ void main() {
         return t;
       };
 
-      // A) Bloom brightness check: peak = 10000 -> (10000 - 1.05) * 0.02 = ~199.8 (NOT capped at ~5.8 by knee)
+      // A) Bloom brightness check: peak = 10000 -> (10000 - 1.05) * 0.025 = ~249.97 (NOT capped at ~5.8 by knee)
       const isoProg = compileProg(vsPost, isoSrc);
       mkTex(0, gl.RGBA32F, gl.RGBA, gl.FLOAT, 2, 2, new Float32Array([
         10000, 10000, 10000, 1,  0.85, 0.90, 1.0, 1,

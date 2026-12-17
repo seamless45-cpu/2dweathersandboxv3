@@ -9517,12 +9517,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     let changed = false;
     for (const p of powerLines) {
       if (p.arcGlow > 0.0) {
-        if (iterNum >= p.arcUntilIter) {
-          p.arcGlow = Math.max(0.0, p.arcGlow - 0.06);
-          changed = true;
-        } else {
-          // Vivid crackling electrical flash during strike/tear arc.
-          p.arcGlow = 0.60 + 0.40 * Math.abs(Math.sin(iterNum * 0.9 + p.x1 * 40.0));
+        // Vivid crackling electrical flash during strike/tear arc; then decays to zero.
+        const nextGlow = iterNum >= p.arcUntilIter
+          ? Math.max(0.0, p.arcGlow - 0.06)
+          : 0.60 + 0.40 * Math.abs(Math.sin(iterNum * 0.9 + p.x1 * 40.0));
+        if (nextGlow !== p.arcGlow) {
+          p.arcGlow = nextGlow;
           changed = true;
         }
       } else if (p.state >= 1 && iterNum - (p.lastFaultBurstIter ?? -1e9) >= 120) {
@@ -12013,7 +12013,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // Power lines: RGBA32F table (MAX_POWER_LINES x 2) on unit 13.
   // Row 0: (x1, y1, x2, y2); Row 1: (sag, pylonH, state, arcGlow).
   const powerLineDataTexture = gl.createTexture();
-  const powerLineTextureData = new Float32Array(MAX_POWER_LINES * 2 * 4);
+  const powerLineTextureData = new Float32Array(MAX_POWER_LINES * 3 * 4);
   let powerLineTextureVersion = -1;
   const powerLineUploadedVersion = new WeakMap();
   const powerLineUniformLocations = new WeakMap();
@@ -12023,7 +12023,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, MAX_POWER_LINES, 2, 0, gl.RGBA, gl.FLOAT, powerLineTextureData);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, MAX_POWER_LINES, 3, 0, gl.RGBA, gl.FLOAT, powerLineTextureData);
 
   function uploadPowerLineUniforms(program)
   {
@@ -12042,10 +12042,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         powerLineTextureData[row1 + 1] = p.pylonH;
         powerLineTextureData[row1 + 2] = p.state;
         powerLineTextureData[row1 + 3] = p.arcGlow;
+        // Row 2: the far-end line (the shader's old per-pixel search, precomputed once per
+        // change: the next line first, then the first match in list order) and the
+        // line's horizontal bounds, which the shader uses to cull pixels early.
+        const x2 = p.x2 != null ? p.x2 : p.x1;
+        let endIdx = -1;
+        if (i + 1 < n && Math.abs(powerLines[i + 1].x1 - x2) < 1e-4) {
+          endIdx = i + 1;
+        } else {
+          for (let j = 0; j < n; j++) {
+            if (Math.abs(powerLines[j].x1 - x2) < 1e-4) { endIdx = j; break; }
+          }
+        }
+        const row2 = (2 * MAX_POWER_LINES + i) * 4;
+        powerLineTextureData[row2] = endIdx;
+        powerLineTextureData[row2 + 1] = Math.min(p.x1, x2);
+        powerLineTextureData[row2 + 2] = Math.max(p.x1, x2);
       }
       gl.activeTexture(gl.TEXTURE13);
       gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAX_POWER_LINES, 2, gl.RGBA, gl.FLOAT, powerLineTextureData);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAX_POWER_LINES, 3, gl.RGBA, gl.FLOAT, powerLineTextureData);
       powerLineTextureVersion = powerLinesVersion;
     }
     if (powerLineUploadedVersion.get(program) === powerLinesVersion) return;
@@ -12884,7 +12900,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           lastHyperboltShakeIteration = iterNum;
         }
         const hasPowerLines = typeof powerLines !== 'undefined' && powerLines.length > 0;
-        const strikePollReady = (lightningRods.length > 0 || hasPowerLines) &&
+        // Power lines poll the lightning readback only while lightning is active; idle lines no longer force it.
+        const strikePollReady = (lightningRods.length > 0 || (hasPowerLines && lightningActiveForFrame)) &&
                                 (guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil) &&
                                 iterNum != lastRodCaptureCheckIteration &&
                                 (rodCaptureFrame++ % 4) === 0;

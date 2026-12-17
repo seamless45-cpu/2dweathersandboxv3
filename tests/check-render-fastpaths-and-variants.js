@@ -44,7 +44,7 @@ assert.match(app, /if \(inputType === 13\)\s*\n\s*hasFireOrBuiltWalls = true;/);
 assert.match(app, /else if \(inputType === 14 \|\| inputType === 16\) \{[\s\S]*?hasFireOrBuiltWalls = true;[\s\S]*?hasUrbanIndusWalls = true;/);
 assert.match(app, /else if \(inputType === 15\) \{[\s\S]*?hasFireOrBuiltWalls = true;[\s\S]*?hasRunwayWalls = true;/);
 assert.match(app, /inputType === 3 && !ctrlPressed && guiControls\.brushIntensity > 4\.5/);
-assert.match(app, /if \(lightningActiveForFrame\)\s*\n\s*fireOrBuiltTransient = true;/);
+assert.match(app, /if \(lightningActiveForFrame\)\s*\n\s*hasFireOrBuiltWalls = true;/);
 assert.doesNotMatch(app, /lightningActiveForFrame[\s\S]{0,160}lastLightningSlotIter \+ 8/,
   'clear-sky frames must not falsely latch lightningActiveForFrame via lastLightningSlotIter');
 

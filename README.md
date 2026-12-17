@@ -57,7 +57,7 @@ A cloud-to-ground channel is the one the app ships as its negative stroke — a 
 
 Ordinary CG uses the original leader threshold followed by a return-stroke and restrike intensity curve. Special variants retain their own animation and brightness. Rod capture and manual strikes remain available.
 
-Each retained lightning class uses Niels747's channel colour and neutral cloud illumination. Lightning HDR energy feeds bloom independently of the user’s bloom and exposure settings. Fire and built-wall demand is split: scene walls and wall-tool placements latch until reset, while lightning, crashes, fault arcs and smoke brushing apply only to the frame that produced them.
+Each retained lightning class uses Niels747's channel colour and neutral cloud illumination. Negative intra-cloud and cloud-to-cloud channels use a 2.25× and 5.4× class gain (up from 1.5× and 3.6×) so they read at comparable strength to ordinary CG; positive variants and external CG keep their gains. Lightning HDR energy feeds bloom independently of the user’s bloom and exposure settings. Fire and built-wall demand is split: scene walls and wall-tool placements latch until reset, while lightning, crashes, fault arcs and smoke brushing apply only to the frame that produced them.
 
 The growing CG and IC/CC leaders contribute more HDR energy to bloom before the return or reillumination, while remaining much dimmer than the fully lit channel. This is independent of the user’s bloom and exposure settings; the visual balance still needs validation on a real GPU.
 

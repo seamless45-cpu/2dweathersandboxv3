@@ -22,7 +22,7 @@ assert.match(placeBody, /spanDx <= 0\.60/,
 assert.match(app, /cursorType >= 8\.0 \? clamp\(240\.0 \/ cellHeight, 4\.0, 24\.0\)/);
 
 // 2. Shared strike poll cadence, lightning attraction, and persistent fault re-arcs
-assert.match(app, /const strikePollReady = \(lightningRods\.length > 0 \|\| hasPowerLines\)/);
+assert.match(app, /const strikePollReady = \(lightningRods\.length > 0 \|\| \(hasPowerLines && lightningActiveForFrame\)\)/);
 assert.doesNotMatch(app, /\(rodCaptureFrame\+\+ % 12\) === 0[\s\S]{0,400}\(rodCaptureFrame % 12\) === 0/,
   'powerLineStrikeDue must not miss poll ticks due to double-incremented rodCaptureFrame');
 assert.match(app, /function damagePowerLinesFromStrike\(targetX, strikeIter, strikeIntensity = 2\.0\)/);
