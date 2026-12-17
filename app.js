@@ -2085,8 +2085,8 @@ let bloomBufferZeroed = false;
 let bloomDetectedBright = false;
 
 // Share of the lightning emission that reaches the bloom pyramid (see isolateBrightPartsShader.frag).
-// At 0.1 the 18x lightning gain floods the frame; 0.01 keeps strikes readable without washout.
-const LIGHTNING_BLOOM_SCALE = 0.01;
+// 0.1 washed the frame in headless captures and 0.01 read as too dim; 0.05 sits between them.
+const LIGHTNING_BLOOM_SCALE = 0.05;
 
 function createBloomFBOs()
 {
@@ -11588,25 +11588,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   realisticDisplayVariants[0] = realisticDisplayProgram;
   const subsurfaceDisplayProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY']);
   const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY']);
-  // Precompile the default clear-sky scene band, then the variants a strike, a
-  // placed rod, a power line or the lightning cursor switches to. Each entry drops
-  // one flag from the base set, keeping the runtime's flag order so the cache keys
-  // match and the first event does not stall on a shader compile.
-  const clearSkyBandDefs = [
-    'SINGLE_MRT_DISPLAY',
-    'DISABLE_LIGHTNING_DISPLAY',
-    'DISABLE_RODS_DISPLAY',
-    'DISABLE_CURSOR_DISPLAY',
-    'DISABLE_POWER_LINES_DISPLAY',
-    'DISABLE_VECTORS_DISPLAY',
-    'DISABLE_SUBSURFACE_DISPLAY',
-    'DISABLE_ABOVE_SKY_DISPLAY',
-    'DISABLE_URBAN_INDUS_DISPLAY',
-    'DISABLE_RUNWAY_DISPLAY'
-  ];
-  for (const enabledFlag of [null, 'DISABLE_LIGHTNING_DISPLAY', 'DISABLE_RODS_DISPLAY', 'DISABLE_POWER_LINES_DISPLAY', 'DISABLE_CURSOR_DISPLAY']) {
-    getRealisticDisplayVariant(clearSkyBandDefs.filter(def => def !== enabledFlag));
-  }
+  // Precompile every realistic-display band a strike can select. Lightning, rods,
+  // the cursor and power lines each toggle on their own, and the above-sky and
+  // subsurface flags follow from them. The 16 combinations below use the runtime's
+  // flag order so the cache keys match. Otherwise the first strike compiles a new
+  // variant mid-frame and stalls the frame.
+  const strikeBandDefs = (lightning, rods, cursor, power) => {
+    const defs = [];
+    if (!lightning) defs.push('DISABLE_LIGHTNING_DISPLAY');
+    if (!rods) defs.push('DISABLE_RODS_DISPLAY');
+    if (!cursor) defs.push('DISABLE_CURSOR_DISPLAY');
+    if (!power) defs.push('DISABLE_POWER_LINES_DISPLAY');
+    defs.push('DISABLE_VECTORS_DISPLAY');
+    if (!cursor) defs.push('DISABLE_SUBSURFACE_DISPLAY');
+    if (!rods && !power && !cursor) defs.push('DISABLE_ABOVE_SKY_DISPLAY');
+    defs.push('DISABLE_URBAN_INDUS_DISPLAY', 'DISABLE_RUNWAY_DISPLAY');
+    return defs;
+  };
+  for (let mask = 0; mask < 16; mask++)
+    getRealisticDisplayVariant(strikeBandDefs((mask & 1) !== 0, (mask & 2) !== 0, (mask & 4) !== 0, (mask & 8) !== 0));
 
   gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
