@@ -10006,8 +10006,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.16'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.16')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.17'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.17')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11024,71 +11024,23 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return totalWeight > 0 ? clamp(weightedSum / totalWeight, 0.05, 0.95) : 0.5;
   }
 
-  // The worker sends the whole mip chain (see lightningGenerator.js). Nothing is
-  // uploaded in one go: the chain is copied in row bands, a few megabytes per
-  // frame, from the draw loop (pumpLightningTextureUpload). The GPU never runs a
-  // full-size generateMipmap, and the finished texture replaces the placeholder
-  // only once every level is complete, so a half-filled tile is never drawn.
-  const lightningUploadBandBytes = 1 << 20;   // one band: about 1 MB of RG8 rows
-  const lightningUploadFrameBytes = 3 << 20;  // at most about 3 MB copied per frame
-  let lightningUpload = null;                 // {index, texture, jobs, next}
-
   function generateLightningTexture(i, artwork)
   {
-    const base = artwork.levels[0];
-    originalBoltBottomUs[i] = findBoltBottomU({width : base.width, height : base.height, data : base.data}, 1);
+    originalBoltBottomUs[i] = findBoltBottomU(artwork, 1);
     // RG: upstream return coverage and raw leader intensity; no legacy art.
-    const texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    // Immutable storage for the full chain, allocated once for this tile.
-    gl.texStorage2D(gl.TEXTURE_2D, artwork.levels.length, gl.RG8, base.width, base.height);
-    const jobs = [];
-    artwork.levels.forEach((level, lod) => {
-      const rowsPerBand = Math.max(1, Math.floor(lightningUploadBandBytes / (level.width * 2)));
-      for (let y = 0; y < level.height; y += rowsPerBand) {
-        const rows = Math.min(rowsPerBand, level.height - y);
-        jobs.push({lod, y, width : level.width, rows,
-                   data : level.data.subarray(y * level.width * 2, (y + rows) * level.width * 2)});
-      }
-    });
-    lightningUpload = {index : i, texture, jobs, next : 0};
-  }
-
-  function pumpLightningTextureUpload()
-  {
-    if (!lightningUpload)
-      return;
-    if (graphicsContextLost) {  // the texture died with the context
-      lightningUpload = null;
-      return;
-    }
-    const up = lightningUpload;
-    // Use a spare unit so the frame's own bindings and active unit are untouched.
-    const previousUnit = gl.getParameter(gl.ACTIVE_TEXTURE);
-    gl.activeTexture(gl.TEXTURE15);
-    gl.bindTexture(gl.TEXTURE_2D, up.texture);
+    gl.bindTexture(gl.TEXTURE_2D, lightningTextures[i]);
+    // Use tight packing for any artwork width. Restore shared unpack state afterwards.
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    let copied = 0;
-    while (up.next < up.jobs.length && copied < lightningUploadFrameBytes) {
-      const job = up.jobs[up.next++];
-      gl.texSubImage2D(gl.TEXTURE_2D, job.lod, 0, job.y, job.width, job.rows, gl.RG, gl.UNSIGNED_BYTE, job.data);
-      copied += job.data.byteLength;
-    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, artwork.width, artwork.height, 0, gl.RG, gl.UNSIGNED_BYTE, artwork.data);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-    if (up.next >= up.jobs.length) {
-      configureLightningAnisotropy(gl);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      const old = lightningTextures[up.index];
-      lightningTextures[up.index] = up.texture;
-      if (old) gl.deleteTexture(old);
-      lightningUpload = null;
-      lightningTexturesReady = up.index + 1;
-    }
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    gl.activeTexture(previousUnit);
+    // Mips filter thin channels to the actual HDR pixel footprint at each zoom.
+    // The RG8 mip chain costs roughly 33.3 MB per desktop bolt.
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    configureLightningAnisotropy(gl);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   }
 
 
@@ -11130,7 +11082,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   function startLightningTextureWorker()
   {
-    if (lightningTextureWorkerBusy || lightningUpload)  // one tile in flight at a time
+    if (lightningTextureWorkerBusy)
       return;
     if (graphicsContextLost)          // nothing can be uploaded; do not allocate
       return;
@@ -11148,13 +11100,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.16');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.17');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
     };
     lightningGeneratorWorker.onmessage = event => {
       generateLightningTexture(job.index, event.data);
+      lightningTexturesReady = job.index + 1;
       stop();
     };
     // A worker that dies takes every lightning channel with it - there is nothing
@@ -11217,9 +11170,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (graphicsContextLost)
       return;
     console.info(`Lightning: ${lightningTexturesReady} bolt tile(s)` +
-                 (lightningUpload ? ' (one still uploading across frames)' : '') +
                  (lightningTextureFailures ? `, ${lightningTextureFailures} worker failure(s)` : ''));
-    if (lightningTexturesReady === 0 && !lightningUpload)
+    if (lightningTexturesReady === 0)
       console.warn('Lightning: no artwork after twelve seconds, so no channel can be drawn.');
   }, 12000);
 
@@ -13496,7 +13448,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const singleMrtNow = !hasLightningCoverage && !hasLightningBloom;
       const canSplitSubsurface = !SETUP_MODE && hasValidBand && simBottomPx > 0 && simBottomPx < bandTopPx && cursorType === 0;
       const wantedLightningTexNum = Math.floor(iterNum / 400) % numLightningTextures;
-      pumpLightningTextureUpload();
       if (wantedLightningTexNum >= lightningTexturesReady)
         startLightningTextureWorker();
       const lightningTexNum = Math.min(wantedLightningTexNum, Math.max(lightningTexturesReady - 1, 0));
@@ -14742,7 +14693,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.16');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.17');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
