@@ -20,7 +20,8 @@ check('external and CC paths sample adapted original artwork rather than procedu
   (shader.match(/adaptedUpstreamArtwork\(u, t, gradX, gradY\)/g) || []).length === 4);
 check('mipmapped RG8 bolt allocation is initialized safely before upload',
   /gl\.texImage2D\(gl\.TEXTURE_2D, 0, gl\.RG8, 1, 1, 0, gl\.RG, gl\.UNSIGNED_BYTE, emptyLightningTexturePixel\);\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR\)/.test(app) &&
-  /gl\.generateMipmap\(gl\.TEXTURE_2D\);\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR_MIPMAP_LINEAR\)/.test(app));
+  /gl\.texStorage2D\(gl\.TEXTURE_2D, artwork\.levels\.length, gl\.RG8, base\.width, base\.height\);[\s\S]*?gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR_MIPMAP_LINEAR\)/.test(app) &&
+  !/gl\.generateMipmap\(gl\.TEXTURE_2D\)/.test(app.slice(app.indexOf('function generateLightningTexture('), app.indexOf('let lightningTexturesReady')).replace(/\/\/[^\n]*/g, '')));
 // Threshold before mip filtering: faint source values remain excluded, but
 // subpixel coverage contributes instead of being removed after averaging.
 const coverage = x => Math.max(x - .95, 0) * 20;

@@ -306,8 +306,8 @@ check('and the trunk stays inside the sprite',
     /\[artwork\.data\.buffer\]\);/.test(source) &&
     !/close\(\)\s*\{\s*\}/.test(source),
     'the payload is built here, so nothing added to the generator can break the wire');
-  check('the upload asks the driver for exactly the bytes it has',
-    /gl\.texImage2D\(gl\.TEXTURE_2D, 0, gl\.RG8, artwork\.width, artwork\.height, 0, gl\.RG, gl\.UNSIGNED_BYTE, artwork\.data\)/
+  check('the upload copies the worker levels in bands, with no RGBA bitmap',
+    /gl\.texSubImage2D\(gl\.TEXTURE_2D, job\.lod, 0, job\.y, job\.width, job\.rows, gl\.RG, gl\.UNSIGNED_BYTE, job\.data\)/
       .test(app) && !/bitmap\.close\(\)/.test(app),
     'no RGBA bitmap in the upload path, so no RGBA temporary on the GPU');
   check('a lost context leaves a lighter next load behind',
@@ -315,8 +315,9 @@ check('and the trunk stays inside the sprite',
     /if \(graphicsContextLost\)\s*\/\/ nothing can be uploaded/.test(workerBlock),
     'the browser does not say how much memory it wanted; it says no');
   check('special bolt artwork retains mipmaps while ordinary CG samples level zero',
-    /gl\.generateMipmap\(gl\.TEXTURE_2D\);\s*\n\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR_MIPMAP_LINEAR\);/
+    /gl\.texStorage2D\(gl\.TEXTURE_2D, artwork\.levels\.length, gl\.RG8, base\.width, base\.height\)/
       .test(app.split('function generateLightningTexture')[1].split('function generateLightningNetworkTexture')[0]) &&
+    !/gl\.generateMipmap/.test(app.split('function generateLightningTexture')[1].split('function generateLightningNetworkTexture')[0]) &&
     /textureLod\(lightningTex, lightningTexCoord, 0\.0\)/
       .test(fs.readFileSync(path.join(ROOT, 'shaders/fragment/realisticDisplayShader.frag'), 'utf8')),
     'mipmap cost is about one third of the base R8 tile');

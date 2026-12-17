@@ -12,6 +12,6 @@ assert.deepStrictEqual(test(16,true,true),[[4,9,4]]);assert.deepStrictEqual(test
 assert.deepStrictEqual(test(0,false,false),[]);assert.deepStrictEqual(test(1,true,false),[]);
 const upload=app.slice(app.indexOf('function generateLightningTexture('),app.indexOf('let lightningTexturesReady'));
 assert.match(upload,/configureLightningAnisotropy\(gl\)/);
-assert.match(upload,/gl\.RG8, artwork\.width, artwork\.height/);
+assert.match(upload,/gl\.texStorage2D\(gl\.TEXTURE_2D, artwork\.levels\.length, gl\.RG8, base\.width, base\.height\)/);
 assert.doesNotMatch(app,/lightningNetworkReady|lightningNetworkTexture/);
 console.log('Bounded anisotropy, unsupported fallback and no network upload checks passed');
