@@ -254,7 +254,7 @@ const softHdrClamp = (value) => {
 
   check('the bright pass thresholds above sky/clouds without knee-compressing lightning channels',
     /max\(peak - 1\.05, 0\.0\)/.test(brightParts) &&
-    /\(excess \/ peak\) \* 0\.025/.test(brightParts) &&
+    /\(excess \/ peak\) \* 0\.02\b/.test(brightParts) &&
     !/1\.0 \+ excess \/ 240\.0/.test(brightParts) &&
     /texture\(hdrTex, texCoord\)\.rgb/.test(brightParts),
     'clean linear thresholded HDR bright pass');
