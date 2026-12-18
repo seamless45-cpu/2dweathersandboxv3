@@ -6510,6 +6510,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         'Land' : 'TOOL_WALL_LAND',
         'Lake / Sea' : 'TOOL_WALL_SEA',
         'Super Lake' : 'TOOL_SUPER_LAKE',
+        'Super Land' : 'TOOL_SUPER_LAND',
         'Urban' : 'TOOL_WALL_URBAN',
         'Runway' : 'TOOL_WALL_RUNWAY',
         'Industrial' : 'TOOL_WALL_INDUSTRIAL',
@@ -8065,6 +8066,65 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return -1;
   }
 
+  // Non-blocking terrain-column read for placement clicks. A synchronous readPixels waits for
+  // every GPU command queued so far, so a click on the ground stalled the page for the whole
+  // frame's GPU work. The read is fenced instead, and onRead(surfaceCell, column) runs when it
+  // lands (a frame or two later; a timer keeps it moving while the simulation is paused).
+  const pendingTerrainColumnReads = [];
+  let terrainColumnPollScheduled = false;
+  function topSolidCell(column)
+  {
+    for (let simYpos = sim_res_y - 1; simYpos >= 0; simYpos--) {
+      if (column[simYpos * 4 + 1] == 0) // DISTANCE == 0 -> solid wall
+        return simYpos;
+    }
+    return -1;
+  }
+  function requestTerrainColumn(cellX, onRead)
+  {
+    if (!gl.fenceSync || !gl.getBufferSubData || !gl.PIXEL_PACK_BUFFER) {
+      const surfaceCell = findTerrainSurfaceCell(cellX);
+      onRead(surfaceCell, terrainColumnValues);
+      return;
+    }
+    const bytes = 4 * sim_res_y;
+    const prevFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const pbo = gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
+    gl.readBuffer(gl.COLOR_ATTACHMENT2); // wall texture
+    gl.readPixels(cellX, 0, 1, sim_res_y, gl.RGBA_INTEGER, gl.BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
+    pendingTerrainColumnReads.push({ pbo, sync, bytes, onRead });
+    if (!terrainColumnPollScheduled) {
+      terrainColumnPollScheduled = true;
+      setTimeout(pollTerrainColumnReads, 0);
+    }
+  }
+  function pollTerrainColumnReads()
+  {
+    while (pendingTerrainColumnReads.length) {
+      const read = pendingTerrainColumnReads[0];
+      if (gl.getSyncParameter(read.sync, gl.SYNC_STATUS) !== gl.SIGNALED)
+        break;
+      pendingTerrainColumnReads.shift();
+      const column = new Int8Array(read.bytes);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, read.pbo);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, column);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.deleteBuffer(read.pbo);
+      gl.deleteSync(read.sync);
+      read.onRead(topSolidCell(column), column);
+    }
+    if (pendingTerrainColumnReads.length)
+      setTimeout(pollTerrainColumnReads, 8);
+    else
+      terrainColumnPollScheduled = false;
+  }
+
   // Plant a lightning rod where the user clicked. Returns true when a rod was
   // placed; clicking the open sky (or a column without ground) does nothing,
   // because a mast standing in mid-air looks wrong.
@@ -9536,19 +9596,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (!Number.isFinite(x) || !Number.isFinite(y))
       return false;
     const cellX = clamp(Math.floor(clamp(x, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
-    const surfaceCell = findTerrainSurfaceCell(cellX);
-    if (surfaceCell < 0)
-      return false; // no ground to root the funnel
     const cellY = clamp(Math.floor(clamp(y, 0, 0.999999) * sim_res_y), 0, sim_res_y - 1);
-    const maxAirCells = Math.max(3, Math.round(sim_res_y * 0.05)); // refuse clicks in the high sky
-    if (cellY > surfaceCell + maxAirCells)
-      return false;
-    if (tornadoes.length >= MAX_TORNADOES)
-      return false;
-    if (tornadoes.some(t => Math.abs(mod(t.x - mod((cellX + 0.5) / sim_res_x, 1.0) + 0.5, 1.0) - 0.5) * sim_res_x < 4))
-      return false;
-    const tornado = spawnTornado(x, 0.35, surfaceCell, terrainColumnValues[surfaceCell * 4]);
-    return tornado != null;
+    // The ground under the click is read without waiting for the GPU; the funnel is rooted when the read lands.
+    requestTerrainColumn(cellX, (surfaceCell, column) => {
+      if (surfaceCell < 0)
+        return; // no ground to root the funnel
+      const maxAirCells = Math.max(3, Math.round(sim_res_y * 0.05)); // refuse clicks in the high sky
+      if (cellY > surfaceCell + maxAirCells)
+        return;
+      if (tornadoes.length >= MAX_TORNADOES)
+        return;
+      if (tornadoes.some(t => Math.abs(mod(t.x - mod((cellX + 0.5) / sim_res_x, 1.0) + 0.5, 1.0) - 0.5) * sim_res_x < 4))
+        return;
+      spawnTornado(x, 0.35, surfaceCell, column[surfaceCell * 4]);
+    });
+    return true; // accepted; the funnel appears once the ground read lands
   }
 
   function removeTornadoAtClientPoint(clientX, clientY)
@@ -10198,8 +10260,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.20'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.20')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.21'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.21')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11304,7 +11366,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.20');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.21');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11462,7 +11524,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   gl.uniform1i(gl.getUniformLocation(setupProgram, 'soundingTex'), 15);
 
-  function compileFragmentVariant(vertShader, fragSource, defs, label)
+  // Fragment variants. A variant is started (shader and program created, link requested)
+  // without waiting for the driver. It is finished once the driver reports completion,
+  // which KHR_parallel_shader_compile exposes without blocking. Until then, lazy lookups
+  // return null and the caller draws with its full-feature program, which is always a
+  // correct stand-in because DISABLE_* defines only remove work. Without the extension,
+  // the status query blocks as it did before.
+  const parallelShaderCompileExt = gl.getExtension('KHR_parallel_shader_compile');
+  function startFragmentVariant(vertShader, fragSource, defs, label)
   {
     const src = defs.length
       ? fragSource.replace('#version 300 es\n', '#version 300 es\n' + defs.map(d => '#define ' + d).join('\n') + '\n')
@@ -11472,14 +11541,91 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       throw new Error('Unable to allocate shader variant: ' + label);
     gl.shaderSource(fragShader, src);
     gl.compileShader(fragShader);
-    if (!gl.getShaderParameter(fragShader, gl.COMPILE_STATUS)) {
-      const error = new Error(label + ' COMPILATION ' + gl.getShaderInfoLog(fragShader));
+    const program = gl.createProgram();
+    if (!program) {
       gl.deleteShader(fragShader);
-      throw error;
+      throw new Error('Unable to allocate a WebGL program: ' + label);
     }
-    const program = createProgram(vertShader, fragShader);
-    gl.deleteShader(fragShader);
-    return program;
+    gl.attachShader(program, vertShader);
+    gl.attachShader(program, fragShader);
+    gl.linkProgram(program);
+    program.__variantDefs = defs;
+    return { program, fragShader, label, state: 'compiling', error: null };
+  }
+  // Blocking check of a started variant. Only call once the driver reports completion (or without the extension).
+  function finishFragmentVariant(rec)
+  {
+    const shaderOk = gl.getShaderParameter(rec.fragShader, gl.COMPILE_STATUS);
+    const linkOk = shaderOk && gl.getProgramParameter(rec.program, gl.LINK_STATUS);
+    if (!linkOk) {
+      const log = shaderOk ? gl.getProgramInfoLog(rec.program) : gl.getShaderInfoLog(rec.fragShader);
+      rec.error = new Error(rec.label + ' COMPILATION ' + log);
+      console.error(rec.error.message);
+      gl.deleteProgram(rec.program);
+      gl.deleteShader(rec.fragShader);
+      rec.state = 'failed';
+      return false;
+    }
+    gl.deleteShader(rec.fragShader);
+    rec.state = 'ready';
+    return true;
+  }
+  // Non-blocking: true once the variant is linked. Never waits while the driver is still compiling.
+  function pollFragmentVariant(rec)
+  {
+    if (rec.state !== 'compiling')
+      return rec.state === 'ready';
+    if (parallelShaderCompileExt && !gl.getProgramParameter(rec.program, parallelShaderCompileExt.COMPLETION_STATUS_KHR))
+      return false;
+    return finishFragmentVariant(rec);
+  }
+  // Blocking variant compile, for the startup programs that are used right away.
+  function compileFragmentVariant(vertShader, fragSource, defs, label)
+  {
+    const rec = startFragmentVariant(vertShader, fragSource, defs, label);
+    if (!finishFragmentVariant(rec))
+      throw rec.error;
+    return rec.program;
+  }
+  // Lazy variants that are still compiling, keyed by "cache:key". Each entry commits itself
+  // (init + store) once it links. The frame pumps all of them, so a queued variant finishes
+  // even when no frame asks for it again.
+  const lazyFragmentVariants = new Map();
+  function commitLazyVariant(entry)
+  {
+    if (entry.rec.state === 'failed' || !pollFragmentVariant(entry.rec))
+      return null;
+    lazyFragmentVariants.delete(entry.id);
+    // init may bind its own program; the frame that called us keeps whatever it had bound.
+    const bound = gl.getParameter(gl.CURRENT_PROGRAM);
+    entry.init(entry.rec.program);
+    gl.useProgram(bound);
+    entry.store(entry.rec.program);
+    return entry.rec.program;
+  }
+  // Returns the linked, initialised variant, or null while it is still compiling (or failed).
+  function lazyFragmentVariant(id, cached, store, vertShader, fragSource, defs, label, init)
+  {
+    if (cached)
+      return cached;
+    let entry = lazyFragmentVariants.get(id);
+    if (!entry) {
+      entry = { id, rec: startFragmentVariant(vertShader, fragSource, defs, label), init, store };
+      lazyFragmentVariants.set(id, entry);
+    }
+    return commitLazyVariant(entry);
+  }
+  function pumpLazyFragmentVariants()
+  {
+    for (const entry of [...lazyFragmentVariants.values()])
+      commitLazyVariant(entry);
+  }
+  function pendingLazyFragmentVariantCount()
+  {
+    let n = 0;
+    for (const entry of lazyFragmentVariants.values())
+      if (entry.rec.state === 'compiling') n++;
+    return n;
   }
 
   let currentBoundarySunAngle = (guiControls.sunAngle - 90.0) * degToRad;
@@ -11560,20 +11706,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function selectAdvectionProgram(noUserInput, noAirplane, noSounding, noGlobalEffects)
   {
     const key = (noUserInput ? 1 : 0) | (noAirplane ? 2 : 0) | (noSounding ? 4 : 0) | (noGlobalEffects ? 8 : 0);
-    let program = advectionVariants[key];
-    if (!program) {
-      const defs = [];
-      if (noUserInput) defs.push('DISABLE_USER_INPUT_ADV');
-      if (noAirplane) defs.push('DISABLE_AIRPLANE_ADV');
-      if (noSounding) defs.push('DISABLE_SOUNDING_ADV');
-      if (noGlobalEffects) defs.push('DISABLE_GLOBAL_EFFECTS_ADV');
-      program = defs.length
-        ? compileFragmentVariant(simVertexShader, advectionShaderSource, defs, 'shaders/fragment/advectionShader.frag')
-        : baseAdvectionProgram;
-      initAdvectionProgram(program);
-      advectionVariants[key] = program;
-    }
-    return program;
+    if (key === 0)
+      return baseAdvectionProgram;
+    const defs = [];
+    if (noUserInput) defs.push('DISABLE_USER_INPUT_ADV');
+    if (noAirplane) defs.push('DISABLE_AIRPLANE_ADV');
+    if (noSounding) defs.push('DISABLE_SOUNDING_ADV');
+    if (noGlobalEffects) defs.push('DISABLE_GLOBAL_EFFECTS_ADV');
+    // Full-feature base program while the variant compiles (advection output layout is the same).
+    return lazyFragmentVariant('adv:' + key, advectionVariants[key], p => { advectionVariants[key] = p; },
+      simVertexShader, advectionShaderSource, defs, 'shaders/fragment/advectionShader.frag', initAdvectionProgram)
+      || baseAdvectionProgram;
   }
   gl.useProgram(advectionProgram);
   gl.uniform1i(gl.getUniformLocation(advectionProgram, 'baseTex'), 0);
@@ -11588,7 +11731,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   advectionVariants[0] = baseAdvectionProgram;
   baseAdvectionProgram.__lastInputType = -1;
   // Precompile the steady-state clear/no-input advection variant.
-  selectAdvectionProgram(true, true, true, true);
+  for (let key = 0; key < 16; key++) // every advection variant, at load time
+    selectAdvectionProgram(!!(key & 1), !!(key & 2), !!(key & 4), !!(key & 8));
 
   gl.useProgram(pressureProgram);
   gl.uniform1i(gl.getUniformLocation(pressureProgram, 'baseTex'), 0);
@@ -11711,18 +11855,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function selectSkyBackgroundDisplayProgram(noCoverage, noAirplane)
   {
     const key = (noCoverage ? 1 : 0) | (noAirplane ? 2 : 0);
-    let program = skyVariants[key];
-    if (!program) {
-      const defs = [];
-      if (noCoverage) defs.push('DISABLE_LIGHTNING_COVERAGE_SKY');
-      if (noAirplane) defs.push('DISABLE_AIRPLANE_SKY');
-      program = defs.length
-        ? compileFragmentVariant(realDispVertexShader, skyBackgroundDisplayShaderSource, defs, 'shaders/fragment/skyBackgroundDisplayShader.frag')
-        : baseSkyBackgroundDisplayProgram;
-      initSkyBackgroundDisplayProgram(program);
-      skyVariants[key] = program;
-    }
-    return program;
+    if (key === 0)
+      return baseSkyBackgroundDisplayProgram;
+    const defs = [];
+    if (noCoverage) defs.push('DISABLE_LIGHTNING_COVERAGE_SKY');
+    if (noAirplane) defs.push('DISABLE_AIRPLANE_SKY');
+    return lazyFragmentVariant('sky:' + key, skyVariants[key], p => { skyVariants[key] = p; },
+      realDispVertexShader, skyBackgroundDisplayShaderSource, defs, 'shaders/fragment/skyBackgroundDisplayShader.frag', initSkyBackgroundDisplayProgram)
+      || baseSkyBackgroundDisplayProgram;
   }
   gl.useProgram(skyBackgroundDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(skyBackgroundDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
@@ -11736,9 +11876,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(skyBackgroundDisplayProgram, 'planeGearTex'), 10);
   gl.uniform3f(gl.getUniformLocation(skyBackgroundDisplayProgram, 'planePos'), 0.0, -10.0, 0.0);
   skyVariants[0] = baseSkyBackgroundDisplayProgram;
-  // Precompile quiet/airplane-free sky variants.
-  selectSkyBackgroundDisplayProgram(true, true);
-  selectSkyBackgroundDisplayProgram(false, true);
+  // Precompile every sky variant at load time.
+  for (let key = 0; key < 4; key++)
+    selectSkyBackgroundDisplayProgram(!!(key & 1), !!(key & 2));
 
   gl.useProgram(universalDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(universalDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
@@ -11778,41 +11918,81 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(getUniformLoc(program, 'cellHeight'), cellHeight);
     realisticDisplaySolarCache.set(program, { sunAngle: currentRealisticSunAngle, minShadowLight });
   }
-  function getRealisticDisplayVariant(defs)
+  // Realistic display variant for a #define set. blocking = true compiles and waits (startup
+  // programs used right away); otherwise the lazy path returns null until the variant links.
+  function getRealisticDisplayVariant(defs, blocking)
   {
     if (!defs.length)
       return realisticDisplayProgram;
     const key = defs.join('|');
     let program = realisticDisplayVariantsByKey.get(key);
-    if (!program) {
-      program = compileFragmentVariant(realDispVertexShader, realisticDisplayShaderSource, defs, 'shaders/fragment/realisticDisplayShader.frag');
-      initRealisticDisplayProgram(program);
-      realisticDisplayVariantsByKey.set(key, program);
+    if (program)
+      return program;
+    const store = p => realisticDisplayVariantsByKey.set(key, p);
+    const init = initRealisticDisplayProgram;
+    if (blocking) {
+      // A lazy compile of this key may already be in flight: take it over instead of compiling twice.
+      const pending = lazyFragmentVariants.get('real:' + key);
+      if (pending) {
+        lazyFragmentVariants.delete('real:' + key);
+        gl.deleteProgram(pending.rec.program);
+      }
+      const rec = startFragmentVariant(realDispVertexShader, realisticDisplayShaderSource, defs, 'shaders/fragment/realisticDisplayShader.frag');
+      if (!finishFragmentVariant(rec))
+        throw rec.error;
+      const bound = gl.getParameter(gl.CURRENT_PROGRAM);
+      init(rec.program);
+      gl.useProgram(bound);
+      store(rec.program);
+      return rec.program;
     }
-    return program;
+    return lazyFragmentVariant('real:' + key, null, store, realDispVertexShader, realisticDisplayShaderSource,
+      defs, 'shaders/fragment/realisticDisplayShader.frag', init);
+  }
+  // Structural flags must match the frame exactly: they change the attachment count or what is
+  // drawn at all. Visual flags may fall back to a variant that draws more (costs time) or, only
+  // while the exact one compiles, less (drops a layer briefly). Neither changes the output layout.
+  const STRUCTURAL_REALISTIC_DEFS = ['SINGLE_MRT_DISPLAY', 'SUBSURFACE_ONLY_DISPLAY', 'DISABLE_SUBSURFACE_DISPLAY', 'DISABLE_ABOVE_SKY_DISPLAY'];
+  function realisticFallbackProgram(defs)
+  {
+    const visual = x => x.startsWith('DISABLE_') && !STRUCTURAL_REALISTIC_DEFS.includes(x);
+    let best = null, bestScore = Infinity;
+    for (const p of [realisticDisplayProgram, ...realisticDisplayVariantsByKey.values()]) {
+      const d = p.__variantDefs || [];
+      if (STRUCTURAL_REALISTIC_DEFS.some(x => d.includes(x) !== defs.includes(x)))
+        continue;
+      const lost = d.filter(x => visual(x) && !defs.includes(x)).length;   // hides something the frame shows
+      const extra = defs.filter(x => visual(x) && !d.includes(x)).length;  // draws something the frame hides
+      const score = lost * 100 + extra;
+      if (score < bestScore) { bestScore = score; best = p; }
+    }
+    return best;
   }
   function selectRealisticDisplayProgram(noLightning, noRods, noCursor)
   {
     const key = (noLightning ? 1 : 0) | (noRods ? 2 : 0) | (noCursor ? 4 : 0);
     let program = realisticDisplayVariants[key];
-    if (!program) {
-      const defs = [];
-      if (noLightning) defs.push('DISABLE_LIGHTNING_DISPLAY');
-      if (noRods) defs.push('DISABLE_RODS_DISPLAY');
-      if (noCursor) defs.push('DISABLE_CURSOR_DISPLAY');
-      if (!defs.length) {
-        realisticDisplayVariants[key] = realisticDisplayProgram;
-        return realisticDisplayProgram;
-      }
-      program = getRealisticDisplayVariant(defs);
-      realisticDisplayVariants[key] = program;
+    if (program)
+      return program;
+    const defs = [];
+    if (noLightning) defs.push('DISABLE_LIGHTNING_DISPLAY');
+    if (noRods) defs.push('DISABLE_RODS_DISPLAY');
+    if (noCursor) defs.push('DISABLE_CURSOR_DISPLAY');
+    if (!defs.length) {
+      realisticDisplayVariants[key] = realisticDisplayProgram;
+      return realisticDisplayProgram;
     }
+    // No SINGLE_MRT here, so the full-feature base program is a correct stand-in while it compiles.
+    program = getRealisticDisplayVariant(defs, false);
+    if (!program)
+      return realisticDisplayProgram;
+    realisticDisplayVariants[key] = program;
     return program;
   }
   initRealisticDisplayProgram(realisticDisplayProgram);
   realisticDisplayVariants[0] = realisticDisplayProgram;
-  const subsurfaceDisplayProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY']);
-  const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY']);
+  const subsurfaceDisplayProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY'], true);
+  const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY'], true);
   // Precompile every realistic-display band a strike can select. Lightning, rods,
   // the cursor and power lines each toggle on their own. SINGLE_MRT_DISPLAY follows from
   // lightning, because the runtime uses it exactly when no lightning state is
@@ -11828,7 +12008,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       singleMrt: !lightning, lightning, rods, cursor, power, vectors: false,
       canSplit: !cursor, disableAboveSky: !rods && !power && !cursor,
       urban: false, runway: false
-    }));
+    }), false);
   }
 
   gl.useProgram(precipitationProgram);
@@ -11960,28 +12140,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     const key = (noPrecip ? 1 : 0) | (noLightningSlots ? 2 : 0) | (noRods ? 4 : 0) |
                 (noTornado ? 8 : 0) | (noBuiltWalls ? 16 : 0);
-    let program = boundaryVariants[key];
-    if (!program) {
-      const defs = [];
-      if (noPrecip) defs.push('DISABLE_PRECIP_BND');
-      if (noLightningSlots) defs.push('DISABLE_LIGHTNING_SLOTS_BND');
-      if (noRods) defs.push('DISABLE_RODS_BND');
-      if (noTornado) defs.push('DISABLE_TORNADO_BND');
-      if (noBuiltWalls) defs.push('DISABLE_BUILT_WALLS_BND');
-      program = defs.length
-        ? compileFragmentVariant(simVertexShader, boundaryShaderSource, defs, 'shaders/fragment/boundaryShader.frag')
-        : baseBoundaryProgram;
-      initBoundaryProgram(program);
-      boundaryVariants[key] = program;
-    }
-    return program;
+    if (key === 0)
+      return baseBoundaryProgram;
+    const defs = [];
+    if (noPrecip) defs.push('DISABLE_PRECIP_BND');
+    if (noLightningSlots) defs.push('DISABLE_LIGHTNING_SLOTS_BND');
+    if (noRods) defs.push('DISABLE_RODS_BND');
+    if (noTornado) defs.push('DISABLE_TORNADO_BND');
+    if (noBuiltWalls) defs.push('DISABLE_BUILT_WALLS_BND');
+    // Full-feature base program while the variant compiles (boundary output layout is the same).
+    return lazyFragmentVariant('bnd:' + key, boundaryVariants[key], p => { boundaryVariants[key] = p; },
+      simVertexShader, boundaryShaderSource, defs, 'shaders/fragment/boundaryShader.frag', initBoundaryProgram)
+      || baseBoundaryProgram;
   }
   boundaryVariants[0] = baseBoundaryProgram;
   baseBoundaryProgram.__iterNumLoc = gl.getUniformLocation(baseBoundaryProgram, 'iterNum');
-  // Precompile common clear-sky & stormy rod/tornado-free boundary variants.
-  selectBoundaryProgram(true, false, true, true, true);
-  selectBoundaryProgram(true, true, true, true, true);
-  selectBoundaryProgram(false, false, true, true, true);
+  // Precompile every boundary variant at load time, so a tornado, strike, rod, precipitation or
+  // built-wall change during play never compiles one mid-frame (the spike this removes).
+  for (let key = 0; key < 32; key++)
+    selectBoundaryProgram(!!(key & 1), !!(key & 2), !!(key & 4), !!(key & 8), !!(key & 16));
   gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'baseTex'), 0);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'waterTex'), 1);
@@ -12527,6 +12704,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     acknowledgeManualLightning(manualLightningReadback.poll());
     pollTornadoGate();
     pollTornadoScan();
+    if (pendingTerrainColumnReads.length)
+      pollTerrainColumnReads();
     pollTornadoSteering();
     pollTornadoDamage();
     pollStormLabelScan();
@@ -12675,6 +12854,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           inputType = 12;
         else if (guiControls.tool == 'TOOL_SUPER_LAKE')
           inputType = 24;
+        else if (guiControls.tool == 'TOOL_SUPER_LAND')
+          inputType = 25;
         else if (guiControls.tool == 'TOOL_WALL_FIRE')
           inputType = 13;
         else if (guiControls.tool == 'TOOL_WALL_URBAN')
@@ -13704,8 +13885,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         realisticQueuedFlags = realisticFlagsKey;
         queueRealisticBandVariants(hasUrbanIndusWalls, hasRunwayWalls);
       }
-      if (realisticVariantQueue.length)
-        getRealisticDisplayVariant(realisticVariantQueue.shift());
+      pumpLazyFragmentVariants();
+      // Start at most a few queued band variants at once; the rest wait their turn.
+      if (realisticVariantQueue.length && pendingLazyFragmentVariantCount() < 4)
+        getRealisticDisplayVariant(realisticVariantQueue.shift(), false);
 
       const bandDefs = realisticBandDefs({
         singleMrt: singleMrtNow, lightning: lightningStateNeeded, rods: rodsActiveNow,
@@ -13714,8 +13897,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         urban: hasUrbanIndusWalls, runway: hasRunwayWalls
       });
 
+      // A band variant that is still compiling draws with the closest linked variant that has
+      // the same output layout; the frame never waits on a compile.
       const realisticDisplayProgram = bandDefs.length
-        ? getRealisticDisplayVariant(bandDefs)
+        ? (getRealisticDisplayVariant(bandDefs, false) || realisticFallbackProgram(bandDefs) || getRealisticDisplayVariant(bandDefs, true))
         : selectRealisticDisplayProgram(false, false, false);
 
       gpuProfiler.begin('scene');
@@ -14915,7 +15100,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.20');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.21');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

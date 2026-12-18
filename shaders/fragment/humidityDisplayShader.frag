@@ -39,6 +39,7 @@ void main()
     case WALLTYPE_INERT:
       fragmentColor = vec4(0, 0, 0, 1.);
       break;
+    case WALLTYPE_SUPER_LAND:
     case WALLTYPE_LAND:
       fragmentColor = vec4(vec3(0.10), 1.);
       break;

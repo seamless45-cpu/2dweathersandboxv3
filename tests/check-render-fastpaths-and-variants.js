@@ -25,8 +25,8 @@ assert.match(app, /const skyVariants = new Array\(4\)\.fill\(null\);/);
 assert.match(app, /function syncSkyDynamicUniforms\(/);
 assert.match(app, /function selectSkyBackgroundDisplayProgram\(/);
 assert.match(app, /const realisticDisplayVariantsByKey = new Map\(\);/);
-assert.match(app, /const subsurfaceDisplayProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY'\]\);/);
-assert.match(app, /const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY'\]\);/);
+assert.match(app, /const subsurfaceDisplayProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY'\], true\);/); // startup program: compiled before the first frame
+assert.match(app, /const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY'\], true\);/);
 assert.match(app, /const postProcessingVariants = new Array\(128\)\.fill\(null\);/);
 assert.match(app, /if \(!hasBloom\) defs\.push\('#define DISABLE_BLOOM_POST'\);/);
 
