@@ -419,7 +419,9 @@ void main() {
 
     console.log('GPU FEATURE VERIFICATION:', JSON.stringify(gpuReport, null, 2));
     assert.strictEqual(gpuReport.glError, 0, 'WebGL error must be 0');
-    assert(gpuReport.bloomAt10000 > 200, 'Expected linear bright bloom > 200 without 240 knee cap, got ' + gpuReport.bloomAt10000);
+    // Linear bloom at peak 10000 is (10000 - 1.05) * 0.02 = 199.979 (the old > 200 bound
+    // was off by that arithmetic). 199.5 still fails if the knee caps it near 5.8.
+    assert(gpuReport.bloomAt10000 > 199.5, 'Expected linear bright bloom > 199.5 without 240 knee cap, got ' + gpuReport.bloomAt10000);
     assert.strictEqual(gpuReport.skyBloom, 0, 'Sky below 1.05 must have 0 bloom');
     assert(Math.abs(gpuReport.attractedStrikeX - 0.46) < 0.002, 'CG strike must attract to pylon at 0.46, got ' + gpuReport.attractedStrikeX);
     assert(Math.abs(gpuReport.highVortSkirtVx) > Math.abs(gpuReport.lowVortSkirtVx) * 1.15,
@@ -482,10 +484,18 @@ void main() {
     await page.locator('.dg select').first().selectOption('TOOL_POWER_LINE');
     await page.mouse.click(200, 660);
     await page.mouse.click(360, 660);
-    const plStatus = await page.evaluate(() => {
+    // Pylon placement reads the ground column asynchronously, so the status lands a few frames
+    // (seconds on SwiftShader) after the click. Poll for it rather than reading once.
+    const readPowerLineStatus = () => page.evaluate(() => {
       const row = [...document.querySelectorAll('.dg li')].find(li => li.querySelector('.property-name')?.textContent.trim() === 'Power Lines');
       return row ? row.querySelector('input')?.value : null;
     });
+    let plStatus = null;
+    for (let i = 0; i < 80; i++) {
+      plStatus = await readPowerLineStatus();
+      if (plStatus && /^2 \(1 span/.test(plStatus)) break;
+      await page.waitForTimeout(250);
+    }
     console.log('LIVE APP POWER LINE STATUS:', plStatus);
     assert(plStatus && /^2 \(1 span/.test(plStatus), 'Expected 2 pylons and 1 span in live app, got ' + plStatus);
 
@@ -494,10 +504,9 @@ void main() {
     await stampForSimTick(600, 674);
     await page.locator('.dg select').first().selectOption('TOOL_POWER_LINE');
     await page.mouse.click(600, 660);
-    const plAfterWaterClick = await page.evaluate(() => {
-      const row = [...document.querySelectorAll('.dg li')].find(li => li.querySelector('.property-name')?.textContent.trim() === 'Power Lines');
-      return row ? row.querySelector('input')?.value : null;
-    });
+    // A refusal is silent and also lands after the async ground read, so give it time to settle.
+    await page.waitForTimeout(8000);
+    const plAfterWaterClick = await readPowerLineStatus();
     console.log('LIVE APP AFTER WATER CLICK:', plAfterWaterClick);
     assert.strictEqual(plAfterWaterClick, plStatus, 'Power Line must NOT place a pylon on open water');
 

@@ -86,7 +86,14 @@ check('a tornado click reads the ground through the fenced column read, not the 
 
 check('the fenced column read is polled from the frame and from a timer while paused',
   /function pollPendingGpuReadbacks\(\)[\s\S]*?if \(pendingTerrainColumnReads\.length\)\s*\n\s*pollTerrainColumnReads\(\);/.test(app) &&
-  /setTimeout\(pollTerrainColumnReads, 8\)/.test(app));
+  /function scheduleTerrainColumnPoll\(delayMs\)\s*\{\s*if \(terrainColumnPollScheduled\)\s*return;/.test(app) &&
+  /scheduleTerrainColumnPoll\(8\);/.test(app));
+
+check('the fenced column read has one timer chain: the poll never re-arms itself directly',
+  !/setTimeout\(pollTerrainColumnReads/.test(app));
+
+check('a fenced column read flushes its commands so the fence can signal',
+  /const sync = gl\.fenceSync\(gl\.SYNC_GPU_COMMANDS_COMPLETE, 0\);[\s\S]{0,400}?gl\.flush\(\);/.test(app));
 
 check('the fenced column read falls back to the synchronous read only without fences or pack buffers',
   /if \(!gl\.fenceSync \|\| !gl\.getBufferSubData \|\| !gl\.PIXEL_PACK_BUFFER\) \{\s*\n\s*const surfaceCell = findTerrainSurfaceCell\(cellX\);/.test(app));

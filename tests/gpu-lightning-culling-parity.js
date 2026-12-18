@@ -2,7 +2,7 @@
 const fs=require('fs'),assert=require('assert'),{chromium}=require('playwright-core');
 (async()=>{
  const old=fs.readFileSync('tests/fixtures/lightning-artwork-before-culling.glsl','utf8'),s=fs.readFileSync('shaders/fragment/realisticDisplayShader.frag','utf8'),gen=fs.readFileSync('upstreamLightningGenerator.js','utf8');
- const names=['float dischargeLeader(', 'float groundChannelStage(', 'float cloudChannelStage(', 'vec2 evalCcCubic(', 'vec2 evalCcCubicDeriv(', 'float adaptedUpstreamArtwork(', 'vec3 displayAdaptedFlash(', 'vec3 displayFlash(', 'vec3 displayPositiveFlash(', 'vec2 evalExtArc(', 'vec2 evalExtArcDeriv(', 'vec3 displayExternalLightning(', 'vec3 displayCloudToCloudLightning('];
+ const names=['float dischargeLeader(', 'float groundChannelStage(', 'float cloudChannelStage(', 'vec2 evalCcCubic(', 'vec2 evalCcCubicDeriv(', 'float sampleArtworkCoverage(', 'float adaptedUpstreamArtwork(', 'vec3 displayAdaptedFlash(', 'vec3 displayFlash(', 'vec3 displayPositiveFlash(', 'vec2 evalExtArc(', 'vec2 evalExtArcDeriv(', 'vec3 displayExternalLightning(', 'vec3 displayCloudToCloudLightning('];
  const now=names.filter(n=>!n.startsWith('vec2 evalCcCubic')).concat(['bool cloudCurveProjection(']).sort((a,b)=>s.indexOf(a)-s.indexOf(b)).map(n=>{let a=s.indexOf(n);return s.slice(a,s.indexOf('\n}',a)+2)}).join('\n');
  const bin=(await import(require.resolve('@sparticuz/chromium'))).default;const browser=await chromium.launch({executablePath:await bin.executablePath(),args:[...bin.args,'--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
  try {const page=await browser.newPage();const result=await page.evaluate(({old,now,gen})=>{

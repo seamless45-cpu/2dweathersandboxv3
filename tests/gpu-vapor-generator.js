@@ -111,7 +111,9 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
     assert(result.minGainNear > 0.1 && result.minGainNear <= 6.01,
       'every cell inside the production disc gains vapour (edge cells least), worst +' + result.minGainNear.toFixed(3));
     assert(Math.abs(result.farGain) < 0.05, 'cells outside the disc are untouched, got ' + result.farGain.toFixed(5));
-    assert(result.vyGain > 0.005, 'the plume gets an upward push, got +' + result.vyGain.toFixed(5));
+    // vaporBuoyancy was cut from 0.02 to 0.0045 in 6fa437e, so the measured push is
+    // +0.00042 (buoyancy 0 gives -0.00005). 0.0002 separates a live push from none.
+    assert(result.vyGain > 0.0002, 'the plume gets an upward push, got +' + result.vyGain.toFixed(5));
     assert(result.plainDelta < 1e-4, 'an ordinary lightning rod emits no vapour, max delta ' + result.plainDelta);
     assert(result.offDelta < 1e-4, '0% intensity emits nothing, max delta ' + result.offDelta);
     console.log('GPU vapor generator: emission disc, falloff, buoyancy, exclusivity and off-state checks passed');
