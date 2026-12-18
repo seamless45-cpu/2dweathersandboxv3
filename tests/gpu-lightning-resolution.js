@@ -3,7 +3,7 @@
 const fs=require('fs'),assert=require('assert'),{chromium}=require('playwright-core');
 (async()=>{
  const shader=fs.readFileSync('shaders/fragment/realisticDisplayShader.frag','utf8');
- const start=shader.indexOf('float adaptedUpstreamArtwork('), helper=shader.slice(start,shader.indexOf('\n}',start)+2);
+ const sliceFn=(name)=>{const a=shader.indexOf(name);return shader.slice(a,shader.indexOf('\n}',a)+2)};const helper=sliceFn('float sampleArtworkCoverage(')+'\n'+sliceFn('float adaptedUpstreamArtwork(');
  const bin=(await import(require.resolve('@sparticuz/chromium'))).default;
  const browser=await chromium.launch({executablePath:await bin.executablePath(),args:[...bin.args,'--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
  try {const page=await browser.newPage();const result=await page.evaluate((helper)=>{

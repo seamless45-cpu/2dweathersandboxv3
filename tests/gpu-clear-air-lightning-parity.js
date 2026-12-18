@@ -1,3 +1,4 @@
+// Reference re-baselined to shaders/fragment/realisticDisplayShader.frag at 0317c26 (the 6fa437e tree/colour and bc05f04 strike-brightness changes are intended). From here this guards regressions only; it no longer proves parity with the pre-change path.
 // Render the actual before/after scene shaders, including their HDR background
 // and coverage outputs, with the real GPU lightning-state prepass.
 const fs=require('fs'),assert=require('assert'),{chromium}=require('playwright-core');

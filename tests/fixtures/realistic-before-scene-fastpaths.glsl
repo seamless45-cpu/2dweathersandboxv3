@@ -56,9 +56,11 @@ uniform float iterNum;
 uniform bool lightningBloomEnabled;
 
 layout(location = 0) out vec4 fragmentColor;
+#ifndef SINGLE_MRT_DISPLAY
 layout(location = 1) out vec4 lightningBloomOutput;
 layout(location = 2) out vec4 lightningBackgroundOutput;
 layout(location = 3) out vec4 lightningCoverageOutput;
+#endif
 
 #include "common.glsl"
 
@@ -88,11 +90,27 @@ int rodLowerBound(float x)
 }
 uniform float originalBoltBottomU; // original artwork ground contact for rod alignment
 
+// Power lines: transmission pylons and sagging catenary conductors (RGBA32F x 2 rows).
+// Row 0: (x1, baseY1, x2, baseY2) — if baseY2 < 0.0 only the pylon at (x1, baseY1) draws.
+// Row 1: (sagNorm, pylonHeightNorm, stateFlags, arcIntensity)
+uniform sampler2D powerLineDataTex;
+uniform int powerLineCount;
+
 #include "commonDisplay.glsl"
 
 vec4 base, water;
 ivec4 wall;
 float lightIntensity;
+vec2 lightSampleCoord;
+bool lightIntensityLoaded;
+
+void ensureLightIntensity()
+{
+  if (!lightIntensityLoaded) {
+    lightIntensity = texture(lightTex, lightSampleCoord)[0] / standardSunBrightness;
+    lightIntensityLoaded = true;
+  }
+}
 
 vec3 color;
 float opacity = 1.0;
@@ -119,10 +137,11 @@ vec4 lightningArcSeeds01, lightningArcSeeds23;
 vec4 lightningCloudShape, lightningCloudCurve;
 
 
-const vec3 bareDrySoilCol = pow(vec3(0.85, 0.60, 0.40), vec3(GAMMA));
-const vec3 bareWetSoilCol = pow(vec3(0.5, 0.2, 0.1), vec3(GAMMA));
-const vec3 greenGrassCol = pow(vec3(0.0, 0.7, 0.2), vec3(GAMMA));
-const vec3 dryGrassCol = pow(vec3(0.843, 0.588, 0.294), vec3(GAMMA));
+const vec3 bareDrySoilCol = vec3(0.85, 0.60, 0.40) * vec3(0.85, 0.60, 0.40);
+const vec3 bareWetSoilCol = vec3(0.5, 0.2, 0.1) * vec3(0.5, 0.2, 0.1);
+const vec3 greenGrassCol = vec3(0.0, 0.7, 0.2) * vec3(0.0, 0.7, 0.2);
+const vec3 dryGrassCol = vec3(0.843, 0.588, 0.294) * vec3(0.843, 0.588, 0.294);
+const vec3 superLandBrownCol = vec3(0.36, 0.22, 0.11); // super land: browner than grass or soil, dry earth
 
 
 vec4 surfaceTexture(int index, vec2 pos)
@@ -143,6 +162,8 @@ vec3 getWallColor(float depth)
   vec3 bareSoilCol = mix(bareDrySoilCol, bareWetSoilCol, map_rangeC(water[SOIL_MOISTURE], 0.0, 20.0, 0.0, 1.0));
 
   vec3 surfCol = mix(bareSoilCol, vegetationCol, min(float(wall[VEGETATION]) / 50., 1.));
+  if (wall[TYPE] == WALLTYPE_SUPER_LAND)
+    surfCol = mix(surfCol, superLandBrownCol, 0.75); // super land reads as brown earth, even where it has vegetation
 
   const vec3 rockCol = vec3(0.70);                                 // gray rock
 
@@ -524,7 +545,7 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
     pixVal *= currentLightningIntensity;
   } else {
     // Keep the original raw source for the moving leader threshold, and fall
-    // back to the prefiltered mipmap when minified (> 4 texels/pixel) so
+    // back to the prefiltered mipmap when minified (> 1.5 texels/pixel) so
     // stepped leaders remain visible at wide resolutions like 2000x300.
     vec2 leaderGradX = vec2(screenTexDx.x * scaleMult * aspectRatios[0] / lightningTexAspect,
                             -screenTexDx.y * scaleMult);
@@ -812,37 +833,52 @@ vec4 computeAirColor(vec2 bndFragCoord)
   // fragmentColor = vec4(vec3(light),1); return; // View light texture for debugging
 
   float cloudwater = water[CLOUD];
-
-  vec3 cloudCol = vec3(1.0 / (cloudwater * 0.005 + 1.0)); // 0.10 white to black
+  float precip = water[PRECIPITATION];
+  float smoke = water[SMOKE];
 
   float cloudDensity = max(cloudwater * 13.6, 0.0);
+  float opacity = 0.0;
+  vec3 color = vec3(0.0);
 
-  float totalDensity = cloudDensity + water[PRECIPITATION] * 0.8; // visualize precipitation
+  if (cloudDensity > 0.0 || precip > 0.0 || smoke > 0.0) {
+    float totalDensity = cloudDensity + precip * 0.8; // visualize precipitation
+    float cloudOpacity = totalDensity > 0.0 ? clamp(1.0 - (1.0 / (1.0 + totalDensity)), 0.0, 1.0) : 0.0;
 
-  // float cloudOpacity = clamp(cloudwater * 4.0, 0.0, 1.0);
-  float cloudOpacity = clamp(1.0 - (1.0 / (1. + totalDensity)), 0.0, 1.0);
+    if (smoke <= 0.0) {
+      // Pure cloud/precipitation (most non-clear air): skip smoke/fire math and blend division.
+      opacity = cloudOpacity;
+      if (opacity > 1e-4)
+        color = vec3(1.0 / (cloudwater * 0.005 + 1.0));
+    } else {
+      vec3 cloudCol = vec3(1.0 / (cloudwater * 0.005 + 1.0)); // 0.10 white to black
+      const vec3 smokeThinCol = vec3(0.8, 0.51, 0.26);
+      const vec3 smokeThickCol = vec3(0., 0., 0.);
 
-  const vec3 smokeThinCol = vec3(0.8, 0.51, 0.26);
-  const vec3 smokeThickCol = vec3(0., 0., 0.);
+      float smokeOpacity = clamp(1. - (1. / (smoke + 1.)), 0.0, 1.0);
+      float fireIntensity = clamp((smokeOpacity - 0.8) * 25., 0.0, 1.0);
 
+      vec3 smokeOrFireCol = mix(smokeThinCol, smokeThickCol, smokeOpacity);
+      // The fire mix has zero weight below the ignition threshold. Skip HSV
+      // conversion in clear air and non-burning smoke without changing its color.
+      if (fireIntensity > 0.0) {
+        vec3 fireCol = hsv2rgb(vec3(fireIntensity * 0.008, 0.98, 5.0));
+        smokeOrFireCol = mix(smokeOrFireCol, fireCol, fireIntensity);
+      }
 
-  float smokeOpacity = clamp(1. - (1. / (water[SMOKE] + 1.)), 0.0, 1.0);
-  float fireIntensity = clamp((smokeOpacity - 0.8) * 25., 0.0, 1.0);
+      shadowLight += fireIntensity * 2.5; // 1.5
 
-  vec3 fireCol = hsv2rgb(vec3(fireIntensity * 0.008, 0.98, 5.0)) * 1.0; // 1.0, 0.7, 0.0
-
-  vec3 smokeOrFireCol = mix(mix(smokeThinCol, smokeThickCol, smokeOpacity), fireCol, fireIntensity);
-
-  shadowLight += fireIntensity * 2.5;                                                                                 // 1.5
-
-  float opacity = 1. - (1. - smokeOpacity) * (1. - cloudOpacity);                                                     // alpha blending
-  // With no smoke and no cloud, opacity and both terms are exactly 0 — the
-  // plain 0/0 that GLSL turns into NaN. Clear air then carries a NaN color
-  // (some engines smear it over the thresholded bright pass). Use the
-  // distributed form and keep it a real zero instead.
-  vec3 color = opacity > 1e-4
-    ? (smokeOrFireCol * smokeOpacity + cloudCol * cloudOpacity * (1. - smokeOpacity)) / opacity // color blending
-    : vec3(0.0);
+      opacity = 1. - (1. - smokeOpacity) * (1. - cloudOpacity); // alpha blending
+      // With no smoke and no cloud, opacity and both terms are exactly 0 — the
+      // plain 0/0 that GLSL turns into NaN. Clear air then carries a NaN color
+      // (some engines smear it over the thresholded bright pass). Use the
+      // distributed form and keep it a real zero instead.
+      if (opacity > 1e-4) {
+        color = cloudOpacity > 0.0
+          ? (smokeOrFireCol * smokeOpacity + cloudCol * cloudOpacity * (1. - smokeOpacity)) / opacity
+          : smokeOrFireCol;
+      }
+    }
+  }
 
 
 // The light a stroke throws on the clouds around it: one tight lobe and one wide
@@ -850,10 +886,15 @@ vec4 computeAirColor(vec2 bndFragCoord)
 // neighbourhood and no further.
 #define lightningOnLightBrightness 0.0008
 
+  // Absorption medium for lightning channels: clouds, precipitation mist, and dust/smoke
+  // scatter and dim the channel inside dense weather rather than letting it cut straight through.
+  float channelAttenuation = 1.0 + (cloudDensity + max(precip, 0.0) * 0.8 + max(smoke, 0.0)) * 100.0;
+
   // Every strike in the slot array is drawn until its own animation is over.
   // Slots are independent, so a new strike never truncates a running one.
   vec3 lightningBoltLight = vec3(0.0); // special discharge channels
   vec3 upstreamGroundLight = vec3(0.0); // ordinary CG retains upstream radiance
+#ifndef DISABLE_LIGHTNING_DISPLAY
   // Quiet sky: six texelFetches across every scene pixel saved for free.
   for (int slot = 0; lightningStrikeActive && slot < LIGHTNING_SLOTS; slot++) {
     if (!inLightningWorldTile())
@@ -915,11 +956,12 @@ vec4 computeAirColor(vec2 bndFragCoord)
       strikeChannel += isFlash ? displayFlash(lightningPos, lightningTime, currentLightningIntensity)
                                     : displayLightning(lightningPos, lightningMeta.x, lightningTime, currentLightningIntensity);
     }
-
-    // Brighten the channel, with a uniform 2.5x polarity gain for +IC,
-    // +CC and +CG (including superbolts and hyperbolts). Geometry and
     if (!ordinaryCG) {
-      float classGain = isCloudToCloud ? 3.6 : 1.5;
+      // Negative intra-cloud (x1.5) and cloud-to-cloud (x1.5) channels read dim against
+      // ordinary CG in captures. Positive variants keep their polarity-scaled gain, and
+      // external CG and generator strikes keep 1.5.
+      float classGain = isCloudToCloud ? (isPositiveCC ? 3.6 : 5.4)
+                                       : ((isFlash && !isPositiveIC) ? 2.25 : 1.5);
       float leaderGain = lightningTime <= 0.65 ? mix(6.0, 1.0, smoothstep(0.42, 0.62, lightningTime)) : 1.0;
       strikeChannel *= classGain * leaderGain;
     }
@@ -934,7 +976,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
     // Ordinary CG already carries the upstream RGB. Other variants retain
     // their geometry while adopting that same colour.
     float strikePeak = max(strikeChannel.r, max(strikeChannel.g, strikeChannel.b));
-    float postCloudPeak = strikePeak / (1.0 + cloudDensity * 6.0);
+    float postCloudPeak = strikePeak / channelAttenuation;
     float effectiveCoverage = clamp(sampledStrikeCoverage * mix(1.0, 3.6, smoothstep(8.0, 1200.0, postCloudPeak)), 0.0, 1.0);
     if (strikePeak > 0.0)
       lightningPixelCoverage = min(1.0, lightningPixelCoverage + effectiveCoverage);
@@ -947,8 +989,16 @@ vec4 computeAirColor(vec2 bndFragCoord)
 
     // Transparent, unobstructed air has no surface for this illumination to
     // light. Keep the channel and bloom above, and retain lighting anywhere a
-    // later terrain, vegetation or rod overlay can make the pixel opaque.
+    // later terrain, vegetation, powerline or rod overlay can make the pixel opaque.
+#if defined(DISABLE_RODS_DISPLAY) && defined(DISABLE_POWER_LINES_DISPLAY)
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10) {
+#elif defined(DISABLE_RODS_DISPLAY)
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || powerLineCount > 0) {
+#elif defined(DISABLE_POWER_LINES_DISPLAY)
     if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || rodCount > 0) {
+#else
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || rodCount > 0 || powerLineCount > 0) {
+#endif
       // The light a strike throws on the clouds around it. Squared distance
       // is dot(v, v): avoid a square root followed by a square for each lobe
       // of every active strike. Roundoff can differ by a few float32 ulps.
@@ -992,26 +1042,34 @@ vec4 computeAirColor(vec2 bndFragCoord)
     }
   }
 
-  vec3 visibleLightning = displayLightningRadiance(lightningBoltLight / (1. + cloudDensity * 6.0));
-  vec3 visibleGroundLightning = upstreamGroundLight / (1. + cloudDensity * 6.0);
+  vec3 visibleLightning = displayLightningRadiance(lightningBoltLight / channelAttenuation);
+  vec3 visibleGroundLightning = upstreamGroundLight / channelAttenuation;
   lightningEmission = visibleLightning + visibleGroundLightning;
   emittedLight += visibleLightning + visibleGroundLightning;
   if (lightningBloomEnabled) {
-    vec3 glowColor = displayLightningRadiance(lightningBloomLight / (1. + cloudDensity * 6.0));
+    vec3 glowColor = displayLightningRadiance(lightningBloomLight / channelAttenuation);
     float glowPeak = max(glowColor.r, max(glowColor.g, glowColor.b));
     float visiblePeak = max(max(visibleLightning.r, max(visibleLightning.g, visibleLightning.b)),
                             max(visibleGroundLightning.r, max(visibleGroundLightning.g, visibleGroundLightning.b)));
     lightningBloomLight = glowColor * (visiblePeak / max(glowPeak, 1e-6));
   }
+#endif
 
   return vec4(color, opacity);
 }
 
+void prepareAirSample(vec2 fragCoordIn, out vec2 bndFragCoordOut)
+{
+  bndFragCoordOut = vec2(fragCoordIn.x, clamp(fragCoordIn.y, 0., resolution.y)); // bound y within range
+  bilerpWallVisPair(baseTex, waterTex, wallTex, bndFragCoordOut, base, water, wall);
+  lightSampleCoord = bndFragCoordOut * texelSize;
+}
+
 vec4 getAirColor(vec2 fragCoordIn)
 {
-  vec2 bndFragCoord = vec2(fragCoordIn.x, clamp(fragCoordIn.y, 0., resolution.y)); // bound y within range
-  bilerpWallVisPair(baseTex, waterTex, wallTex, bndFragCoord, base, water, wall);
-  lightIntensity = texture(lightTex, bndFragCoord * texelSize)[0] / standardSunBrightness;
+  vec2 bndFragCoord;
+  prepareAirSample(fragCoordIn, bndFragCoord);
+  lightIntensityLoaded = false;
   return computeAirColor(bndFragCoord);
 }
 
@@ -1019,8 +1077,21 @@ float rand(float n) { return fract(sin(n) * 43758.5453123); }
 
 void main()
 {
+#ifdef SINGLE_MRT_DISPLAY
+  vec4 lightningBloomOutput;
+  vec4 lightningBackgroundOutput;
+  vec4 lightningCoverageOutput;
+#endif
+#ifndef DISABLE_LIGHTNING_DISPLAY
   screenTexDx = dFdx(texCoord);
   screenTexDy = dFdy(texCoord);
+#endif
+#ifndef DISABLE_POWER_LINES_DISPLAY
+  vec2 plScreenPx = vec2(
+    max(length(vec2(dFdx(texCoord.x), dFdy(texCoord.x))), texelSize.x * 0.25),
+    max(length(vec2(dFdx(texCoord.y), dFdy(texCoord.y))), texelSize.y * 0.25)
+  );
+#endif
   color = vec3(0.0);
   opacity = 1.0;
   emittedLight = vec3(0.0);
@@ -1032,56 +1103,153 @@ void main()
   lightningEmission = vec3(0.0);
   onLight = vec3(0.0);
   rodGlow = vec3(0.0);
-  lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
+  lightIntensity = 0.0;
+  lightSampleCoord = texCoord;
+  lightIntensityLoaded = false;
+  lightningStrikeActive = false;
   // Precise per-pixel terrain coverage for the flash: how much solid geometry
   // stands in front of this fragment, from the same wall data the silhouette is
   // drawn from - 1 deep inside solid ground, 0 in open air, and the foliage/
   // building texture's alpha across the edges. The flash is multiplied by
   // (1 - coverage) at the composite, so it stops at the silhouette exactly.
   float terrainOcclusion = 0.0;
+  bool skipAboveSky = false;
+  bool clearAirCursorCheck = false;
+  vec3 cursorBaseScene = vec3(0.0);
 
-  if (texCoord.y > 1.0) { // above simulation area
+#ifdef SUBSURFACE_ONLY_DISPLAY
+  if (texCoord.y >= 0.0) {
+    fragmentColor = vec4(0.0);
+    discard;
+  }
+  vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y));
+  wall = texture(wallTex, bndFragCoord * texelSize);
+  shadowLight = minShadowLight;
+  float depth = float(-wall[VERT_DISTANCE]) - fragCoord.y;
+  if (depth >= 3.34) {
+    color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+  } else {
+    water = bilerpWallVis(waterTex, wallTex, bndFragCoord);
+    color = getWallColor(depth);
+  }
+  if (fragCoord.y <= -127.0) {
+    lightIntensity = 0.0;
+  } else {
+    lightIntensity = texture(lightTex, vec2(texCoord.x, texelSize.y))[0] / standardSunBrightness;
+    lightIntensity *= exp2(fragCoord.y);
+  }
+  float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.);
+  vec3 finalLight = sunColor(scatering) * lightIntensity;
+  if (texCoord.y > -1.0 / 15.0) {
+    vec3 ambientLight = texture(ambientLightTex, texCoord).rgb;
+    float t = 1.0 + texCoord.y * 15.0;
+    onLight += ambientLight * (t * t * sqrt(t));
+  }
+  finalLight += vec3(shadowLight) + onLight;
+  fragmentColor = vec4(softHdrClamp(max(color * finalLight, 0.0)), 1.0);
+  lightningBackgroundOutput = fragmentColor;
+  lightningCoverageOutput = vec4(0.0);
+  lightningBloomOutput = vec4(0.0);
+  return;
+#endif
+  if (false) {
+  }
+#ifdef DISABLE_ABOVE_SKY_DISPLAY
+  else if (texCoord.y > 1.0) {
+    fragmentColor = vec4(0.0);
+    discard;
+  }
+#else
+  // above simulation area
+  else if (texCoord.y > 1.0) {
+    bool hasAboveSkyObject = false;
+#ifndef DISABLE_RODS_DISPLAY
     if (rodCount == 0) {
+      hasAboveSkyObject = false;
+    } else {
+      hasAboveSkyObject = true;
+    }
+#endif
+#ifndef DISABLE_POWER_LINES_DISPLAY
+    if (powerLineCount > 0) hasAboveSkyObject = true;
+#endif
+    if (!hasAboveSkyObject) {
       // Pure additive transient over the sky background: alpha 0 so a premultiplied
       // blend leaves the destination untouched and adds the emitted light on top.
+      opacity = 0.0;
       fragmentColor = vec4(0.0);
-      drawCursor(cursor, view);
-      return;
+      skipAboveSky = true;
+    } else {
+#ifndef DISABLE_LIGHTNING_DISPLAY
+      lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
+#endif
+      opacity = 0.0;
+      lightIntensity = 0.0;
+      lightIntensityLoaded = true;
+      shadowLight = minShadowLight;
     }
-    opacity = 0.0;
-    lightIntensity = 0.0;
-    shadowLight = minShadowLight;
-  } else if (texCoord.y < 0.) { // < texelSize.y below simulation area
+  }
+#endif
+#ifdef DISABLE_SUBSURFACE_DISPLAY
+  else if (texCoord.y < 0.0) {
+    fragmentColor = vec4(0.0);
+    discard;
+  }
+#else
+  else if (texCoord.y < 0.) { // < texelSize.y below simulation area
     terrainOcclusion = 1.0;
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
     wall = texture(wallTex, bndFragCoord * texelSize);                           // texCoord
-    water = bilerpWallVis(waterTex, wallTex, bndFragCoord);
     shadowLight = minShadowLight;
 
     float depth = float(-wall[VERT_DISTANCE]) - fragCoord.y; // -1.0?
+    if (depth >= 3.34) {
+      color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+    } else {
+      water = bilerpWallVis(waterTex, wallTex, bndFragCoord);
+      color = getWallColor(depth);
+    }
 
-    color = getWallColor(depth);
+    if (fragCoord.y <= -127.0) {
+      lightIntensity = 0.0;
+    } else {
+      lightIntensity = texture(lightTex, vec2(texCoord.x, texelSize.y))[0] / standardSunBrightness; // sample lowest part of sim area
+      lightIntensity *= exp2(fragCoord.y);                                                          // 0.5 should be same as in lightingshader deeper is darker
+    }
+    lightIntensityLoaded = true;
 
-    lightIntensity = texture(lightTex, vec2(texCoord.x, texelSize.y))[0] / standardSunBrightness; // sample lowest part of sim area
-    lightIntensity *= pow(0.5, -fragCoord.y);                                                     // 0.5 should be same as in lightingshader deeper is darker
-
-  } else {
+  }
+#endif
+  else {
+#ifndef DISABLE_LIGHTNING_DISPLAY
+    lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
+#endif
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
-    bilerpWallVisPair(baseTex, waterTex, wallTex, bndFragCoord, base, water, wall);
-    lightIntensity = texture(lightTex, bndFragCoord * texelSize)[0] / standardSunBrightness;
+    vec2 nearestCellUV;
+#ifdef DISABLE_VECTORS_DISPLAY
+    bilerpWallVisScene(baseTex, waterTex, wallTex, bndFragCoord, false, base, water, wall, nearestCellUV);
+#else
+    bilerpWallVisScene(baseTex, waterTex, wallTex, bndFragCoord, displayVectorField != 0.0, base, water, wall, nearestCellUV);
+#endif
+    lightSampleCoord = bndFragCoord * texelSize;
 
     shadowLight = minShadowLight;
 
+    bool runAir = false;
+    bool isOpenAir = false;
+    bool waterSlopeLeft = false;
+    bool waterSlopeRight = false;
+    vec3 slopeColor = vec3(0.0);
+
     if (wall[DISTANCE] == 0) { // is wall
       terrainOcclusion = 1.0;
-      ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
-      ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
 
       switch (wall[TYPE]) {
       // case WALLTYPE_INERT:
       //   color = vec3(0, 0, 0);
       //   break;
 
+#ifndef DISABLE_RUNWAY_DISPLAY
     case WALLTYPE_RUNWAY:
 
       if (wall[VERT_DISTANCE] == 0) {
@@ -1111,93 +1279,137 @@ void main()
 
         break;
       }
+#endif
 
     case WALLTYPE_URBAN:
     case WALLTYPE_INDUSTRIAL:
     case WALLTYPE_FIRE:
+    case WALLTYPE_SUPER_LAND:
     case WALLTYPE_LAND:
+    {
+      ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
+      ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
 
       // horizontally interpolate depth value
       float interpDepth = mix(mix(float(-wallXmY0[VERT_DISTANCE]), float(-wall[VERT_DISTANCE]), clamp(fract(fragCoord.x) + 0.5, 0.5, 1.)), float(-wallXpY0[VERT_DISTANCE]), clamp(fract(fragCoord.x) - 0.5, 0., 0.5));
       float depth = interpDepth - fract(fragCoord.y); // - 1.0 ?
 
-      color = getWallColor(depth);
-
+      if (depth >= 3.34) {
+        color = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+      } else {
+        water = texture(waterTex, nearestCellUV);
+        color = getWallColor(depth);
+      }
       break;
+    }
     case WALLTYPE_SUPER_LAKE: // super lake: same sea, noticeably deeper water color
     case WALLTYPE_WATER:
 
-      // Precomputed values (tweak to taste)
-      // Frequencies
-      const int numWaveComp = 5;
-      const float freqs[numWaveComp] = float[numWaveComp](2.3, 3.7, 5.1, 7.6, 21.7);
-      // Amplitudes
-      const float amps[numWaveComp] = float[numWaveComp](0.05, 0.03, 0.02, 0.015, 0.004);
-      // Speeds
-      const float speeds[numWaveComp] = float[numWaveComp](0.006, 0.011, 0.018, 0.025, 0.05);
-      // Phases (in radians)
-      const float phases[numWaveComp] = float[numWaveComp](1.2, 3.9, 0.7, 5.1, 3.1);
+      // Waves only decide whether a surface cell is air. Deep water never
+      // uses them, so avoid sine evaluations and the wind fetch there.
+      bool aboveWaterSurface = false;
+      if (wall[VERT_DISTANCE] == 0) {
+        vec4 baseX0Yp = texture(baseTex, texCoordX0Yp);
+        float windSpeed = baseX0Yp[VX] * 10.;
 
-      // Sum up the components
-      float waveSignalL = 0.0;
-      float waveSignalR = 0.0;
+        // Precomputed values (tweak to taste)
+        const int numWaveComp = 5;
+        const float freqs[numWaveComp] = float[numWaveComp](2.3, 3.7, 5.1, 7.6, 21.7);
+        const float amps[numWaveComp] = float[numWaveComp](0.05, 0.03, 0.02, 0.015, 0.004);
+        const float speeds[numWaveComp] = float[numWaveComp](0.006, 0.011, 0.018, 0.025, 0.05);
+        const float phases[numWaveComp] = float[numWaveComp](1.2, 3.9, 0.7, 5.1, 3.1);
 
-      for (int i = 0; i < numWaveComp; i++) {
-        waveSignalL += sin(fragCoord.x * freqs[i] + iterNum * speeds[i] + phases[i]) * amps[i];
-        waveSignalR += sin(fragCoord.x * freqs[i] - iterNum * speeds[i] + phases[i]) * amps[i];
-      }
+        // Only evaluate the active wind direction (5 sin() calls instead of 10, or 0 in calm air).
+        float waveOffset = 0.0;
+        if (windSpeed < 0.0) {
+          float waveSignalL = 0.0;
+          for (int i = 0; i < numWaveComp; i++) {
+            waveSignalL += sin(fragCoord.x * freqs[i] + iterNum * speeds[i] + phases[i]) * amps[i];
+          }
+          waveOffset = waveSignalL * (-windSpeed);
+        } else if (windSpeed > 0.0) {
+          float waveSignalR = 0.0;
+          for (int i = 0; i < numWaveComp; i++) {
+            waveSignalR += sin(fragCoord.x * freqs[i] - iterNum * speeds[i] + phases[i]) * amps[i];
+          }
+          waveOffset = waveSignalR * windSpeed;
+        }
 
-      vec4 baseX0Yp = texture(baseTex, texCoordX0Yp);
-      float windSpeed = baseX0Yp[VX] * 10.;
-
-      // combine based on wind direction
-      float waterLevel = 0.8 + waveSignalL * max(-windSpeed, 0.) + waveSignalR * max(windSpeed, 0.);
-
-      if (wall[VERT_DISTANCE] == 0 && fract(fragCoord.y) > waterLevel) { // air
-        terrainOcclusion = 0.0;
-        vec4 airColor = getAirColor(fragCoord + vec2(0., 0.5));
-
-        opacity = airColor.a;
-        color = airColor.rgb;
-      } else {
-        color = wall[TYPE] == WALLTYPE_SUPER_LAKE ? vec3(0.0, 0.13, 0.34) : vec3(0, 0.5, 1.0); // water; super lake runs a much deeper blue
+        aboveWaterSurface = fract(fragCoord.y) > (0.8 + waveOffset);
       }
 
       // draw 45° slopes under water
+      ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
+      ivec4 wallXpY0 = texture(wallTex, texCoordXpY0);
+      bool leftSlopeWall = wallXmY0[DISTANCE] == 0 && wallXmY0[TYPE] != WALLTYPE_WATER && wallXmY0[TYPE] != WALLTYPE_SUPER_LAKE;
+      bool rightSlopeWall = wallXpY0[DISTANCE] == 0 && wallXpY0[TYPE] != WALLTYPE_WATER && wallXpY0[TYPE] != WALLTYPE_SUPER_LAKE;
+      if (leftSlopeWall || rightSlopeWall) {
+        float localX = fract(fragCoord.x);
+        float localY = fract(fragCoord.y);
+        ivec4 wallX0Ym = texture(wallTex, texCoordX0Ym);
+        bool nonWaterBelow = fragCoord.y < 1. || (wallX0Ym[TYPE] != WALLTYPE_WATER && wallX0Ym[TYPE] != WALLTYPE_SUPER_LAKE);
 
-      float localX = fract(fragCoord.x);
-      float localY = fract(fragCoord.y);
-      ivec4 wallX0Ym = texture(wallTex, texCoordX0Ym);
-
-      if (wallXmY0[DISTANCE] == 0 && wallXmY0[TYPE] != WALLTYPE_WATER && wallXmY0[TYPE] != WALLTYPE_SUPER_LAKE && (fragCoord.y < 1. || (wallX0Ym[TYPE] != WALLTYPE_WATER && wallX0Ym[TYPE] != WALLTYPE_SUPER_LAKE))) { // wall to the left and below
-        if (localX + localY < 1.0) {
-          opacity = 1.0;
-          water = texture(waterTex, texCoord);
-          color = getWallColor(float(-wall[VERT_DISTANCE]) - localY);
-          shadowLight = minShadowLight;
-          emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
-          terrainOcclusion = 1.0;
+        waterSlopeLeft = leftSlopeWall && nonWaterBelow && localX + localY < 1.0;
+        waterSlopeRight = rightSlopeWall && nonWaterBelow && localY - localX < 0.0;
+        if (waterSlopeLeft || waterSlopeRight) {
+          float slopeDepth = float(-wall[VERT_DISTANCE]) - localY;
+          if (slopeDepth >= 3.34) {
+            slopeColor = vec3(0.70) * texture(noiseTex, vec2(texCoord.x * resolution.x, texCoord.y * resolution.y) * 0.2).rgb;
+          } else {
+            water = texture(waterTex, nearestCellUV);
+            slopeColor = getWallColor(slopeDepth);
+          }
         }
       }
-      if (wallXpY0[DISTANCE] == 0 && wallXpY0[TYPE] != WALLTYPE_WATER && wallXpY0[TYPE] != WALLTYPE_SUPER_LAKE && (fragCoord.y < 1. || (wallX0Ym[TYPE] != WALLTYPE_WATER && wallX0Ym[TYPE] != WALLTYPE_SUPER_LAKE))) { // wall to the right and below
-        if (localY - localX < 0.0) {
-          opacity = 1.0;
-          water = texture(waterTex, texCoord);
-          color = getWallColor(float(-wall[VERT_DISTANCE]) - localY);
-          shadowLight = minShadowLight;
-          emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
-          terrainOcclusion = 1.0;
-        }
+
+      if (aboveWaterSurface) { // air
+        terrainOcclusion = 0.0;
+#ifdef MERGE_WATER_AIR
+        prepareAirSample(fragCoord + vec2(0., 0.5), bndFragCoord);
+        lightIntensityLoaded = false;
+        runAir = true;
+#else
+        vec4 airColor = getAirColor(fragCoord + vec2(0., 0.5));
+        opacity = airColor.a;
+        color = airColor.rgb;
+#endif
+      } else if (!waterSlopeLeft && !waterSlopeRight) {
+        color = wall[TYPE] == WALLTYPE_SUPER_LAKE ? vec3(0.0, 0.13, 0.34) : vec3(0, 0.5, 1.0); // water; super lake runs a much deeper blue
       }
 
       break;
     }
   } else { // air
+    runAir = true;
+    isOpenAir = true;
+  }
 
+  if (runAir) {
     vec4 airColor = computeAirColor(bndFragCoord);
 
     opacity = airColor.a;
     color = airColor.rgb;
+  }
+
+  if (waterSlopeLeft) {
+    opacity = 1.0;
+    color = slopeColor;
+    shadowLight = minShadowLight;
+    emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
+    terrainOcclusion = 1.0;
+  }
+  if (waterSlopeRight) {
+    opacity = 1.0;
+    color = slopeColor;
+    shadowLight = minShadowLight;
+    emittedLight = vec3(0.0); // opaque terrain foreground: the flash may not shine through it
+    terrainOcclusion = 1.0;
+  }
+
+  if (isOpenAir) {
+    if (water[PRECIPITATION] != 0.0) {
+      ensureLightIntensity();
+    }
 
 
     // The rainbow contribution is exactly zero without precipitation. Avoid
@@ -1226,12 +1438,13 @@ void main()
       float localX = fract(fragCoord.x);
       float localY = fract(fragCoord.y);
       ivec4 wallX0Ym = texture(wallTex, texCoordX0Ym);
-      bool nightTime = abs(sunAngle) > 85.0 * deg2rad; // false = day time
 
 #define texAspect 2560. / 4096. // height / width of tree texture
 #define maxTreeHeight 40.       // height in meters when vegetation max = 127
 #define maxBuildingHeight 400.  // height in meters upto wich the urban texture reaches
 
+#ifndef DISABLE_URBAN_INDUS_DISPLAY
+      bool nightTime = abs(sunAngle) > 85.0 * deg2rad; // false = day time
 
       if (wallX0Ym[TYPE] == WALLTYPE_URBAN) {
 
@@ -1312,7 +1525,7 @@ void main()
           terrainOcclusion = max(terrainOcclusion, texCol.a);
         }
       }
-
+#endif
 
       if (wall[VERT_DISTANCE] == 1) {
 
@@ -1333,7 +1546,11 @@ void main()
         treeTexCoordY = 1. - treeTexCoordY;                 // texture is upside down
 
         vec4 texCol = vec4(0.0);
-        if (wallX0Ym[TYPE] == WALLTYPE_LAND || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
+#ifndef DISABLE_URBAN_INDUS_DISPLAY
+        if (isGroundWall(wallX0Ym[TYPE]) || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
+#else
+        if (isGroundWall(wallX0Ym[TYPE])) { // land below
+#endif
           vec4 surfaceWater = texture(waterTex, texCoordX0Ym);                     // snow on land below
           float snow = surfaceWater[SNOW];
           float hail = surfaceWater[GROUND_HAIL];
@@ -1390,12 +1607,14 @@ void main()
         }
       }
     }
-    float arrow = vectorField(base.xy, displayVectorField);
+#ifndef DISABLE_VECTORS_DISPLAY
+    float arrow = displayVectorField != 0.0 ? vectorField(base.xy, displayVectorField) : 0.0;
 
     if (arrow > 0.5) {
       fragmentColor = vec4(vec3(1., 1., 0.), 1.);
       return; // exit shader
     }
+#endif
 
     // color.rg += vec2(arrow);
     // color.b -= arrow;
@@ -1416,6 +1635,8 @@ void main()
   //
   // Drawn last so the mast stands in front of the terrain it is planted on, and
   // lit by the same sunlight / lightning light as everything else.
+#ifndef DISABLE_RODS_DISPLAY
+  if (rodCount > 0) {
   const float rodBaseCells = 1.9;   // height of the stepped grounding pedestal, in cells
   const float rodCoronaReach = 3.8; // how far the tip's ionized corona reaches, in cells
   // Cull by sorted x before any per-rod shading. The second interval handles
@@ -1452,6 +1673,7 @@ void main()
 
     // A captured strike energizes only the canonical mast, never a repeated copy.
     float strikeGlow = 0.0;
+#ifndef DISABLE_LIGHTNING_DISPLAY
     for (int slot = 0; lightningStrikeActive && slot < LIGHTNING_SLOTS; slot++) {
       if (!inLightningWorldTile() || abs(texCoord.x - rod.x) > 0.5)
         break;
@@ -1494,6 +1716,7 @@ void main()
       }
       strikeGlow = max(strikeGlow, slotGlow);
     }
+#endif
 
     float alongRod = clamp(dyCells / max(thisRodHeight, 1.0), 0.0, 1.0);
     float tipTaper = isVaporRod ? 0.30 : 0.08; // vapor stacks flare, not needle
@@ -1591,6 +1814,7 @@ void main()
         // and attenuated outside daylight so the vent is not self-lit in the dark.
         float steam = 0.42 + 0.26 * sin(iterNum * 2.1 + rod.x * 35.0 + sin(iterNum * 0.7 + rod.x * 90.0));
         float steamFade = 1.0 - smoothstep(rodCoronaReach * 0.35, rodCoronaReach * 0.95, tipDistance);
+        ensureLightIntensity();
         float steamLight = clamp(lightIntensity * 2.0 + shadowLight, 0.15, 1.0);
         rodGlow += vec3(0.66, 0.72, 0.78) * corona * clamp(steam, 0.06, 1.0) * 0.55 * steamFade * steamLight;
       } else {
@@ -1609,25 +1833,344 @@ void main()
     }
   }
   }
+  }
+#endif
+
+  if (!skipAboveSky) {
+#ifndef DISABLE_POWER_LINES_DISPLAY
+  if (powerLineCount > 0) {
+    float worldScaleX = 1.0 / max(aspectRatios[0], 1e-4);
+    float nightFactor = clamp(smoothstep(75.0 * deg2rad, 95.0 * deg2rad, abs(sunAngle)), 0.0, 1.0);
+    for (int pi = 0; pi < powerLineCount; pi++) {
+      vec4 p0 = texelFetch(powerLineDataTex, ivec2(pi, 0), 0);
+      vec4 p1 = texelFetch(powerLineDataTex, ivec2(pi, 1), 0);
+      // Row 2: x = far-end line index (-1 when unanchored), y/z = horizontal bounds of [x1, x2].
+      vec4 p2 = texelFetch(powerLineDataTex, ivec2(pi, 2), 0);
+      float sag = p1.x;
+      float pH = max(p1.y, 4.0 * texelSize.y);
+      float state = p1.z; // 0 = intact, 1 = tripped/arcing, 2 = torn apart / severed
+      float arcGlow = p1.w;
+      float baseHalf = max(pH * 0.28 * worldScaleX, plScreenPx.x * 2.5);
+      // Pylons reach 2.2 * baseHalf, spans and sparks about 2 * baseHalf and a few pixels.
+      // Pixels outside the line's bounds plus that reach contribute nothing from this line.
+      float lineReach = 2.5 * baseHalf + 10.0 * plScreenPx.x;
+      if (!cursorWrapHorizontally && (texCoord.x < p2.y - lineReach || texCoord.x > p2.z + lineReach))
+        continue;
+      float strutX = max(pH * 0.032 * worldScaleX, plScreenPx.x * 0.68);
+      float strutY = max(pH * 0.032, plScreenPx.y * 0.68);
+      float wireHalfY = max(pH * 0.022, plScreenPx.y * 0.72);
+      float leanDir1 = fract(p0.x * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
+      float buckleTopX1 = (state >= 1.5) ? leanDir1 * baseHalf * 0.95 : 0.0;
+      float armDrop1 = (state >= 1.5) ? pH * 0.10 : 0.0;
+      // Draw steel lattice pylon + concrete foundation plinth at (p0.x, p0.y)
+      {
+        float dx = cursorWrapHorizontally ? (mod(texCoord.x - p0.x + 0.5, 1.0) - 0.5) : (texCoord.x - p0.x);
+        float dy = texCoord.y - p0.y;
+        if (dy >= -plScreenPx.y * 1.5 && dy <= pH * 1.45 && abs(dx) <= baseHalf * 2.2) {
+          float t = clamp(dy / pH, 0.0, 1.0);
+          float bendT = max(t - 0.38, 0.0) / 0.62;
+          float buckleX = (state >= 1.5) ? leanDir1 * bendT * bendT * baseHalf * 0.95 : 0.0;
+          float armDrop = (state >= 1.5) ? bendT * pH * 0.10 : 0.0;
+          float dxTower = dx - buckleX;
+          float legSpan = mix(baseHalf * 0.82, baseHalf * 0.20, t);
+          float maxTowerH = pH * (state >= 1.5 ? 0.96 : 1.0);
+          float inH = (dy >= -plScreenPx.y * 0.6 && dy <= maxTowerH) ? 1.0 : 0.0;
+          float plinthHalf = mix(baseHalf * 1.05, baseHalf * 0.86, clamp(t / 0.09, 0.0, 1.0));
+          float plinthMask = (dy >= -plScreenPx.y * 0.9 && dy <= pH * 0.09)
+                             ? (1.0 - smoothstep(plinthHalf - strutX * 0.6, plinthHalf + strutX * 0.6, abs(dxTower))) : 0.0;
+          float legMask = inH * (1.0 - smoothstep(strutX * 0.45, strutX * 1.45, abs(abs(dxTower) - legSpan)));
+          float bracePhase = abs(fract(t * 4.5) * 2.0 - 1.0);
+          float braceMask = (dy >= pH * 0.08 && dy <= pH * 0.86 && abs(dxTower) <= legSpan + strutX)
+                            ? (1.0 - smoothstep(strutX * 0.35, strutX * 1.25, abs(abs(dxTower) - legSpan * bracePhase))) * 0.92 : 0.0;
+          float armSlope = (state >= 1.5) ? leanDir1 * aspectRatios[0] * 0.18 : 0.0;
+          float lowerArmY = pH * 0.68 - armDrop * 0.75 + dxTower * armSlope;
+          float upperArmY = pH * 0.86 - armDrop + dxTower * armSlope * 1.3;
+          float lowerArmMask = (abs(dxTower) <= baseHalf * 1.15)
+                               ? (1.0 - smoothstep(strutY * 0.45, strutY * 1.45, abs(dy - lowerArmY))) : 0.0;
+          float upperArmMask = (abs(dxTower) <= baseHalf * 0.88)
+                               ? (1.0 - smoothstep(strutY * 0.45, strutY * 1.45, abs(dy - upperArmY))) : 0.0;
+          float peakHalf = mix(baseHalf * 0.20, strutX * 0.4, clamp((t - 0.86) / 0.14, 0.0, 1.0));
+          float peakMask = (dy > upperArmY && dy <= maxTowerH)
+                           ? (1.0 - smoothstep(peakHalf * 0.5, peakHalf + strutX, abs(dxTower))) * 0.92 : 0.0;
+          // Hanging ceramic insulator strings at lower (0.68) and upper (0.86) cross-arm ends
+          float insMask = 0.0;
+          for (int side = -1; side <= 1; side += 2) {
+            float sx = float(side);
+            float insLX = sx * baseHalf * 1.02;
+            float insUX = sx * baseHalf * 0.78;
+            float dInsL = length(vec2((dxTower - insLX) / max(strutX * 1.3, 1e-6),
+                                      (dy - (lowerArmY - pH * 0.032)) / max(strutY * 1.8, 1e-6)));
+            float dInsU = length(vec2((dxTower - insUX) / max(strutX * 1.3, 1e-6),
+                                      (dy - (upperArmY - pH * 0.032)) / max(strutY * 1.8, 1e-6)));
+            insMask = max(insMask, max(1.0 - smoothstep(0.65, 1.35, dInsL), 1.0 - smoothstep(0.65, 1.35, dInsU)));
+          }
+          float steelMask = max(max(legMask, braceMask), max(max(lowerArmMask, upperArmMask), peakMask));
+          float structMask = max(max(steelMask, plinthMask), insMask);
+          if (structMask > 0.02) {
+            float shade = clamp(0.5 - dxTower / max(baseHalf * 1.6, 1e-6), 0.0, 1.0);
+            vec3 steelCol = mix(vec3(0.28, 0.32, 0.39), vec3(0.66, 0.72, 0.80), shade);
+            vec3 plinthCol = mix(vec3(0.32, 0.33, 0.35), vec3(0.50, 0.51, 0.52), shade);
+            if (state >= 1.0)
+              steelCol = mix(steelCol, vec3(0.08, 0.07, 0.08), clamp(t * (state >= 1.5 ? 0.92 : 0.65), 0.0, 0.88));
+            vec3 insCol = (state >= 1.0) ? vec3(0.22, 0.19, 0.18) : vec3(0.74, 0.88, 0.96);
+            vec3 pylonCol = mix(steelCol, plinthCol, plinthMask * (1.0 - steelMask * 0.7));
+            pylonCol = mix(pylonCol, insCol, insMask * (1.0 - steelMask * 0.5));
+            color = mix(color, pylonCol, structMask);
+            shadowLight = max(shadowLight, minShadowLight);
+            opacity = max(opacity, structMask);
+          }
+          // Pinpoint red aviation obstacle beacon at intact pylon apex at dusk/night
+          if (state < 1.5 && nightFactor > 0.05) {
+            float dBeaconPx = length(vec2(dxTower / plScreenPx.x, (dy - pH) / plScreenPx.y));
+            if (dBeaconPx < 2.2) {
+              float beaconPulse = 0.25 + 0.75 * pow(0.5 + 0.5 * sin(iterNum * 0.08 + p0.x * 19.0), 3.0);
+              rodGlow += vec3(1.0, 0.12, 0.05) * nightFactor * beaconPulse * exp(-dBeaconPx * 1.55) * 1.6;
+            }
+          }
+          // Electrical arc flashes, cross-arm arcs & hot sparks on struck/torn pylons
+          if (arcGlow > 0.0 || state >= 1.0) {
+            float flashStep = floor(iterNum * 0.6);
+            vec2 arcCenter = vec2(buckleX, pH * 0.78 - armDrop);
+            float dArcPx = length(vec2((dxTower - buckleX) / plScreenPx.x, (dy - arcCenter.y) / plScreenPx.y));
+            if (arcGlow > 0.0) {
+              float flashPulse = 0.60 + 0.40 * fract(sin(flashStep * 29.7 + p0.x * 91.3) * 43758.5453);
+              float coreGlow = exp(-dArcPx * 0.72) * 32.0 + exp(-dArcPx * 0.30) * 3.5;
+              rodGlow += mix(vec3(0.45, 0.85, 1.0), vec3(0.95, 0.97, 1.0), exp(-dArcPx * 0.9)) * arcGlow * flashPulse * coreGlow;
+              // Crisp jagged plasma arc leaping across the cross-arms
+              if (abs(dxTower) <= baseHalf * 1.35) {
+                float uArm = dxTower / max(baseHalf, 1e-6);
+                float jA = abs(fract(uArm * 1.7 + flashStep * 0.37 + p0.x * 11.0) * 2.0 - 1.0) - 0.5;
+                float jB = abs(fract(uArm * 4.3 - flashStep * 0.61 + 0.25) * 2.0 - 1.0) - 0.5;
+                float jag = (jA * 1.4 + jB * 0.65) * strutY * 3.8;
+                float dJagPx = abs(dy - (lowerArmY + jag)) / plScreenPx.y;
+                if (dJagPx < 2.0) {
+                  float jagMask = exp(-dJagPx * 1.8);
+                  rodGlow += vec3(0.65, 0.94, 1.0) * arcGlow * flashPulse * jagMask * 160.0;
+                }
+                float jU = abs(fract(uArm * 2.1 - flashStep * 0.53) * 2.0 - 1.0) - 0.5;
+                float dJagUpPx = abs(dy - (upperArmY + jU * strutY * 3.2)) / plScreenPx.y;
+                if (dJagUpPx < 1.8 && abs(uArm) <= 0.95) {
+                  rodGlow += vec3(0.75, 0.96, 1.0) * arcGlow * flashPulse * exp(-dJagUpPx * 1.8) * 120.0;
+                }
+              }
+              // Shower of distinct pinpoint hot sparks around damaged cross-arm
+              for (int sk = 0; sk < 4; sk++) {
+                float fk = float(sk);
+                float spAge = fract(iterNum * 0.11 + fk * 0.27 + p0.x * 13.7);
+                float spSide = fract(sin((flashStep + fk * 3.1) * 43.1 + p0.x * 19.0) * 43758.5) * 2.0 - 1.0;
+                vec2 spPos = vec2(buckleX + spSide * baseHalf * (0.25 + spAge * 1.65),
+                                  upperArmY - spAge * spAge * pH * 0.72 + (0.4 - fk * 0.22) * pH * 0.16);
+                float dSpark = length(vec2((dx - spPos.x) / plScreenPx.x, (dy - spPos.y) / plScreenPx.y));
+                if (dSpark < 1.8)
+                  rodGlow += vec3(1.0, 0.56, 0.14) * arcGlow * (1.0 - spAge) * exp(-dSpark * 1.9) * 75.0;
+              }
+            } else {
+              // Persistent live-fault sizzling sparks between arc surges
+              float faultSeed = fract(sin(floor(iterNum * 0.4) * 19.3 + p0.x * 83.1) * 43758.5453);
+              if (faultSeed > 0.62 && dArcPx < 3.2) {
+                float faultEnv = (faultSeed - 0.62) / 0.38;
+                rodGlow += vec3(1.0, 0.58, 0.18) * exp(-dArcPx * 1.35) * faultEnv * 28.0;
+              }
+            }
+          }
+        }
+      }
+      // Draw 3-phase + shield catenary spans or torn dangling wires attached to cross-arm insulators & buckled tips
+      if (p0.w >= 0.0) {
+        float x1Anchor = p0.x + buckleTopX1;
+        float x2Anchor = p0.z;
+        float endArmDrop = 0.0;
+        // The far-end line was matched on the CPU (next line first, then the first
+        // match in list order), so no per-pixel search over every line is needed.
+        bool matchedEnd2 = false;
+        if (p2.x >= 0.0) {
+          vec4 pEnd1 = texelFetch(powerLineDataTex, ivec2(int(p2.x + 0.5), 1), 0);
+          float endX1 = texelFetch(powerLineDataTex, ivec2(int(p2.x + 0.5), 0), 0).x;
+          matchedEnd2 = true;
+          if (pEnd1.z >= 1.5) {
+            float leanDir2 = fract(endX1 * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
+            x2Anchor += leanDir2 * baseHalf * 0.95;
+            endArmDrop = pH * 0.10;
+          }
+        }
+        // The end-anchor search scans every line, so run it only where this span
+        // can actually be drawn: the anchors sit within 0.95 * baseHalf of the
+        // span's ends, and the drawn span and its tip sparks add a few screen
+        // pixels. Pixels outside this window never reach the span code below.
+        float spanSpanX = cursorWrapHorizontally ? (mod(p0.z - p0.x + 0.5, 1.0) - 0.5) : (p0.z - p0.x);
+        float spanMidX0 = p0.x + 0.5 * spanSpanX;
+        float dxSpanMid0 = cursorWrapHorizontally ? (mod(texCoord.x - spanMidX0 + 0.5, 1.0) - 0.5) : (texCoord.x - spanMidX0);
+        bool spanNear = abs(dxSpanMid0) <= abs(0.5 * spanSpanX) + 2.0 * baseHalf + 8.0 * plScreenPx.x;
+        if (!matchedEnd2 && spanNear) {
+          if (state >= 1.5) {
+            float leanDir2 = fract(p0.z * 37.3 + 0.13) < 0.5 ? -1.0 : 1.0;
+            x2Anchor += leanDir2 * baseHalf * 0.95;
+            endArmDrop = pH * 0.10;
+          }
+        }
+        float spanDx = cursorWrapHorizontally ? (mod(x2Anchor - x1Anchor + 0.5, 1.0) - 0.5) : (x2Anchor - x1Anchor);
+        if (abs(spanDx) > 1e-5) {
+          float midX = cursorWrapHorizontally ? mod(x1Anchor + 0.5 * spanDx, 1.0) : (x1Anchor + 0.5 * spanDx);
+          float dxFromMid = cursorWrapHorizontally ? (mod(texCoord.x - midX + 0.5, 1.0) - 0.5) : (texCoord.x - midX);
+          if (abs(dxFromMid) <= abs(0.5 * spanDx) + plScreenPx.x * 2.0) {
+            float uSpan = clamp(0.5 + dxFromMid / spanDx, 0.0, 1.0);
+            if (state < 1.5) {
+              float uNorm = 4.0 * uSpan * (1.0 - uSpan);
+              float sway = sin(iterNum * 0.10 + p0.x * 55.0 + uSpan * PI) * max(pH * 0.016, plScreenPx.y * 0.25) * uNorm;
+              // Conductor 0: apex earth/shield wire (0.99 * pH); 1 & 2: upper (0.828) & lower (0.648) phase conductors on insulators
+              for (int c = 0; c < 3; c++) {
+                float tierFrac = c == 0 ? 0.99 : (c == 1 ? 0.828 : 0.648);
+                float sagScale = c == 0 ? 0.65 : (c == 1 ? 1.0 : 1.06);
+                float y1Anchor = p0.y + pH * tierFrac - (c == 0 ? armDrop1 : armDrop1 * (c == 1 ? 1.0 : 0.75));
+                float y2Anchor = p0.w + pH * tierFrac - (c == 0 ? endArmDrop : endArmDrop * (c == 1 ? 1.0 : 0.75));
+                float tierY = mix(y1Anchor, y2Anchor, uSpan) - (sag * sagScale * uNorm + sway);
+                float cHalf = c == 0 ? wireHalfY * 0.95 : wireHalfY * 1.35;
+                float dWire = abs(texCoord.y - tierY);
+                if (dWire <= cHalf) {
+                  float wireMask = 1.0 - smoothstep(cHalf * 0.28, cHalf, dWire);
+                  vec3 wireCol = texCoord.y > tierY ? vec3(0.62, 0.69, 0.79) : vec3(0.14, 0.17, 0.22);
+                  color = mix(color, wireCol, wireMask * 0.95);
+                  opacity = max(opacity, wireMask * 0.95);
+                  shadowLight = max(shadowLight, minShadowLight);
+                }
+              }
+              // High-visibility orange aviation marker spheres on wider spans (shield / upper conductor)
+              if (abs(spanDx) > 0.035) {
+                float markerR = max(pH * 0.065, plScreenPx.y * 1.25);
+                float y1Upper = p0.y + pH * 0.815 - armDrop1;
+                float y2Upper = p0.w + pH * 0.815 - endArmDrop;
+                for (int mk = 0; mk < 2; mk++) {
+                  float mkU = mk == 0 ? 0.33 : 0.67;
+                  float mkY = mix(y1Upper, y2Upper, mkU) - sag * 4.0 * mkU * (1.0 - mkU);
+                  float dMk = length(vec2((uSpan - mkU) * abs(spanDx) / max(markerR * worldScaleX, 1e-6),
+                                          (texCoord.y - mkY) / max(markerR, 1e-6)));
+                  if (dMk <= 1.25) {
+                    float mkMask = 1.0 - smoothstep(0.75, 1.25, dMk);
+                    color = mix(color, state >= 1.0 ? vec3(0.45, 0.22, 0.12) : vec3(0.95, 0.36, 0.10), mkMask);
+                    opacity = max(opacity, mkMask);
+                    shadowLight = max(shadowLight, minShadowLight);
+                  }
+                }
+              }
+            } else {
+              // Torn apart (state >= 2): two frayed broken halves whipping dynamically downward from buckled cross-arm insulators
+              float whipLeft = sin(iterNum * 0.24 + p0.x * 31.0) * pH * 0.12;
+              float whipRight = cos(iterNum * 0.21 + p0.z * 29.0) * pH * 0.12;
+              float y1Top = p0.y + pH * 0.828 - armDrop1;
+              float y2Top = p0.w + pH * 0.828 - endArmDrop;
+              for (int c = 0; c < 3; c++) {
+                float tierFrac = c == 0 ? 0.99 : (c == 1 ? 0.828 : 0.648);
+                float y1Tier = p0.y + pH * tierFrac - armDrop1 * (c == 2 ? 0.75 : 1.0);
+                float y2Tier = p0.w + pH * tierFrac - endArmDrop * (c == 2 ? 0.75 : 1.0);
+                if (uSpan < 0.32) {
+                  float localU = uSpan / 0.32;
+                  float hangY = y1Tier - pow(localU, 1.35) * pH * 0.72 + whipLeft * localU;
+                  float dHang = abs(texCoord.y - hangY);
+                  if (dHang <= wireHalfY * 1.4) {
+                    float hangMask = 1.0 - smoothstep(wireHalfY * 0.35, wireHalfY * 1.4, dHang);
+                    color = mix(color, vec3(0.14, 0.16, 0.20), hangMask * 0.92);
+                    opacity = max(opacity, hangMask * 0.92);
+                    shadowLight = max(shadowLight, minShadowLight);
+                  }
+                } else if (uSpan > 0.68) {
+                  float localU = (1.0 - uSpan) / 0.32;
+                  float hangY = y2Tier - pow(localU, 1.35) * pH * 0.72 + whipRight * localU;
+                  float dHang = abs(texCoord.y - hangY);
+                  if (dHang <= wireHalfY * 1.4) {
+                    float hangMask = 1.0 - smoothstep(wireHalfY * 0.35, wireHalfY * 1.4, dHang);
+                    color = mix(color, vec3(0.14, 0.16, 0.20), hangMask * 0.92);
+                    opacity = max(opacity, hangMask * 0.92);
+                    shadowLight = max(shadowLight, minShadowLight);
+                  }
+                }
+              }
+              // Continuous live sparks & ground-fault flash from both torn wire tips
+              for (int endIdx = 0; endIdx < 2; endIdx++) {
+                float tipU = endIdx == 0 ? 0.32 : 0.68;
+                float whipEnd = endIdx == 0 ? whipLeft : whipRight;
+                float tipY = (endIdx == 0 ? y1Top : y2Top) - pH * 0.72 + whipEnd;
+                float dxTipPx = (uSpan - tipU) * abs(spanDx) / plScreenPx.x;
+                float dyTipPx = (texCoord.y - tipY) / plScreenPx.y;
+                float dTipPx = length(vec2(dxTipPx, dyTipPx));
+                float sparkPulse = max(arcGlow, 0.45 * max(0.0, sin(iterNum * 0.75 + float(endIdx) * 2.4 + p0.x * 41.0)));
+                if (sparkPulse > 0.02 && dTipPx < 4.5) {
+                  float tipFlash = exp(-dTipPx * 1.45) * 28.0;
+                  float tipFork = abs(dyTipPx + sin(dxTipPx * 0.9 + floor(iterNum * 0.5) * 3.7) * 1.8);
+                  float forkMask = (abs(dxTipPx) < 4.0 && tipFork < 1.3) ? exp(-tipFork * 1.6) * 48.0 : 0.0;
+                  rodGlow += mix(vec3(0.55, 0.90, 1.0), vec3(1.0, 0.58, 0.14), float(endIdx) * 0.25 + 0.15) * sparkPulse * (tipFlash + forkMask);
+                }
+              }
+            }
+            if (arcGlow > 0.0) {
+              float flashStep = floor(iterNum * 0.6);
+              float flashPos = (state >= 1.5)
+                ? (fract(sin(flashStep * 17.3 + p0.x * 31.1) * 43758.5453) < 0.5 ? 0.32 : 0.68)
+                : (0.12 + 0.76 * fract(sin(flashStep * 12.9898 + p0.x * 78.233) * 43758.5453));
+              float y1Arc = p0.y + pH * 0.815 - armDrop1;
+              float y2Arc = p0.w + pH * 0.815 - endArmDrop;
+              float flashY = (state >= 1.5)
+                ? ((flashPos < 0.5 ? y1Arc : y2Arc) - pH * 0.72)
+                : (mix(y1Arc, y2Arc, flashPos) - sag * 4.0 * flashPos * (1.0 - flashPos));
+              float spanLenPx = abs(spanDx) / plScreenPx.x;
+              float arcBandPx = (uSpan - flashPos) * spanLenPx;
+              if (abs(arcBandPx) < 16.0) {
+                float segA = abs(fract(arcBandPx * 0.055 + flashStep * 0.31 + p0.x * 7.0) * 2.0 - 1.0) - 0.5;
+                float segB = abs(fract(arcBandPx * 0.19 - flashStep * 0.57) * 2.0 - 1.0) - 0.5;
+                float wireJag = (segA * 1.9 + segB * 0.65) * plScreenPx.y * 3.2;
+                float dWireArcPx = abs(texCoord.y - (flashY + wireJag)) / plScreenPx.y;
+                if (dWireArcPx < 1.8) {
+                  float env = exp(-abs(arcBandPx) * 0.14) * exp(-dWireArcPx * 1.9);
+                  rodGlow += mix(vec3(0.55, 0.90, 1.0), vec3(1.0, 0.75, 0.35), clamp(abs(arcBandPx) / 14.0, 0.0, 0.5)) * arcGlow * env * 125.0;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+#endif
+  opacity = clamp(opacity, 0.0, 1.0);
+  if (opacity == 0.0 && all(equal(emittedLight, vec3(0.0))) && all(equal(rodGlow, vec3(0.0))) && all(equal(lightningBloomLight, vec3(0.0)))) {
+    // Transparent clear air: skip lightTex, ambientLightTex, softHdrClamp, and all three MRT framebuffer blends.
+    fragmentColor = vec4(0.0);
+#ifdef DISABLE_CURSOR_DISPLAY
+    discard;
+#else
+    if (cursor.w < 1.0)
+      discard;
+    clearAirCursorCheck = true;
+    lightningBackgroundOutput = vec4(0.0);
+    lightningCoverageOutput = vec4(0.0);
+#endif
+  } else {
 
   float scatering = clamp(map_range(abs(sunAngle), 75. * deg2rad, 90. * deg2rad, 0., 1.), 0., 1.); // how red the sunlight is
+  vec3 finalLight = vec3(0.0);
+  if (opacity > 0.0) {
+    ensureLightIntensity();
+    finalLight = sunColor(scatering) * lightIntensity;
 
-  vec3 finalLight = sunColor(scatering) * lightIntensity;
+#ifndef DISABLE_CURSOR_DISPLAY
+    if (fract(cursor.w) > 0.5) {                                               // enable flashlight
+      vec2 vecFromMouse = cursor.xy - texCoord;
+      vecFromMouse.x *= texelSize.y / texelSize.x;                             // aspect ratio correction to make it a circle
+      shadowLight += max(cos(min(length(vecFromMouse) * 5.0, 2.)) * 1.0, 0.0); // smooth flashlight
+    }
+#endif
 
+    if (texCoord.y > -1.0 / 15.0) {
+      vec3 ambientLight = texture(ambientLightTex, texCoord).rgb;
+      if (texCoord.y >= 0.0) {
+        onLight += ambientLight;
+      } else {
+        float t = 1.0 + texCoord.y * 15.0;
+        onLight += ambientLight * (t * t * sqrt(t));
+      }
+    }
 
-  if (fract(cursor.w) > 0.5) {                                               // enable flashlight
-    vec2 vecFromMouse = cursor.xy - texCoord;
-    vecFromMouse.x *= texelSize.y / texelSize.x;                             // aspect ratio correction to make it a circle
-                                                                             // shadowLight += max(1. / (1.+length(vecFromMouse)*5.0),0.0); // point light
-    shadowLight += max(cos(min(length(vecFromMouse) * 5.0, 2.)) * 1.0, 0.0); // smooth flashlight
+    finalLight += vec3(shadowLight) + onLight;
   }
-
-  vec3 ambientLight = texture(ambientLightTex, texCoord).rgb;
-
-  onLight += ambientLight * pow(1. - clamp(-texCoord.y * 15., 0., 1.), 2.5);
-
-
-  finalLight += vec3(shadowLight) + onLight;
 
   /*
    * The light has to stay inside what the buffer can hold.
@@ -1649,7 +2192,6 @@ void main()
    * (1 - a) without adding back light, so each bolt was ringed by a dark fringe -
    * the emitted light now simply adds to whatever is behind it.
    */
-  opacity = clamp(opacity, 0.0, 1.0);
 
   // Precise terrain collision: the accumulated flash is scaled by how much
   // solid ground stands in front of this fragment. The rod's own light is not
@@ -1674,9 +2216,17 @@ void main()
   vec3 bloomSource = lightningBloomLight * (1.0 - terrainOcclusion);
   float bloomPeak = max(bloomSource.r, max(bloomSource.g, bloomSource.b));
   lightningBloomOutput = vec4(bloomSource, bloomPeak);
+  cursorBaseScene = sceneWithLightning;
+  }
+  }
+#ifndef DISABLE_CURSOR_DISPLAY
   drawCursor(cursor, view); // over everything else
-  if (any(notEqual(fragmentColor, vec4(sceneWithLightning, opacity)))) {
-    lightningBackgroundOutput = fragmentColor;
+  if (clearAirCursorCheck && fragmentColor.a == 0.0)
+    discard;
+  if (any(notEqual(fragmentColor, vec4(cursorBaseScene, opacity)))) {
+    if (!skipAboveSky)
+      lightningBackgroundOutput = fragmentColor;
     lightningCoverageOutput = vec4(0.0);
   }
+#endif
 }

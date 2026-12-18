@@ -8074,12 +8074,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.readPixels(cellX, 0, 1, sim_res_y, gl.RGBA_INTEGER, gl.BYTE, 0);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    // A fence only completes once its commands have been submitted to the GPU; flush so the
+    // read is submitted even when no frame is drawing (the simulation is paused).
+    gl.flush();
     gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
     pendingTerrainColumnReads.push({ pbo, sync, bytes, onRead });
-    if (!terrainColumnPollScheduled) {
-      terrainColumnPollScheduled = true;
-      setTimeout(pollTerrainColumnReads, 0);
-    }
+    scheduleTerrainColumnPoll(0);
+  }
+  // One timer at a time. The frame loop also polls while reads are pending, and the poll used to
+  // re-arm its own timer each time it ran, so every frame added another chain (about 21,000 polls
+  // a second in the live app). The flood starved the reads, so placements never reached their callbacks.
+  function scheduleTerrainColumnPoll(delayMs)
+  {
+    if (terrainColumnPollScheduled)
+      return;
+    terrainColumnPollScheduled = true;
+    setTimeout(() => {
+      terrainColumnPollScheduled = false;
+      pollTerrainColumnReads();
+    }, delayMs);
   }
   function pollTerrainColumnReads()
   {
@@ -8097,9 +8110,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       read.onRead(topSolidCell(column), column);
     }
     if (pendingTerrainColumnReads.length)
-      setTimeout(pollTerrainColumnReads, 8);
-    else
-      terrainColumnPollScheduled = false;
+      scheduleTerrainColumnPoll(8);
   }
 
   // Plant a lightning rod where the user clicked. Returns true when a rod was
@@ -10248,8 +10259,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.22'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.22')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.23'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.23')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11354,7 +11365,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.22');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.23');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -15129,7 +15140,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.22');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.23');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
