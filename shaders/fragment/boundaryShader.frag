@@ -640,12 +640,26 @@ void main()
         // 0.010 with a 30%-capacity ramp). Capped by the uncondensed water
         // actually present, exactly as before.
         float uncondensed = max(water[TOTAL] - water[CLOUD], 0.0);
-        float condense = min(strength * core * dryness * condenseRate, uncondensed);
+        // The funnel's own condensation has a ceiling: it fades out as the
+        // cell's cloud water passes 0.30 and is gone by 0.60. Without it the
+        // funnel keeps converting humidity into cloud for as long as it lives
+        // (cloud mass rose without limit over 240 s). Ordinary cloud physics
+        // is untouched.
+        float condenseRoom = 1.0 - smoothstep(0.30, 0.60, water[CLOUD]);
+        float condense = min(strength * core * dryness * condenseRate * condenseRoom, uncondensed);
         water[CLOUD] += condense;
         if (vortStrengthMult > 1.0) {
           float extraVortCondense = condense * (vortStrengthMult - 1.0) * 0.65;
-          water[CLOUD] += min(extraVortCondense, max(uncondensed - condense, 0.0));
+          water[CLOUD] += min(extraVortCondense * condenseRoom, max(uncondensed - condense, 0.0));
         }
+        // Rain-out sink: 5% of the funnel's cloud water falls out each
+        // iteration, plus a quarter of any excess above 0.40. Condensation
+        // balances this sink, so the cloud reaches a steady value. This is what keeps the
+        // total funnel cloud bounded over a long run; the condensation fade
+        // above only limits how much each cell gains.
+        float rainOut = water[CLOUD] * 0.05 + max(water[CLOUD] - 0.40, 0.0) * 0.25;
+        water[CLOUD] -= rainOut;
+        water[TOTAL] -= rainOut;
         // (d) debris: dust lofted off the surface within the circulation,
         // carried by the existing smoke field (advection, rain-out, lighting).
         // Spread over the lowest ~22% of the column so the dust whirls visibly.

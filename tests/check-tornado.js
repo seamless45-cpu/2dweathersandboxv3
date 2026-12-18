@@ -147,7 +147,8 @@ check('the funnel is pressure-deficit condensation of the local water vapor',
   /float uncondensed = max\(water\[TOTAL\] - water\[CLOUD\], 0\.0\);/.test(boundaryShader) &&
   /float satCapacity = maxWater\(realTemp\);/.test(boundaryShader) &&
   /float dryness = clamp\(\(water\[TOTAL\] - 0\.90 \* satCapacity\) \/ max\(0\.60 \* satCapacity, 1e-3\), 0\.0, 1\.0\);/.test(boundaryShader) &&
-  /float condense = min\(strength \* core \* dryness \* condenseRate, uncondensed\);/.test(boundaryShader) &&
+  /float condense = min\(strength \* core \* dryness \* condenseRate \* condenseRoom, uncondensed\);/.test(boundaryShader) &&
+  /float rainOut = water\[CLOUD\] \* 0\.05/.test(boundaryShader) &&
   /water\[CLOUD\] \+= condense;/.test(boundaryShader));
 check('the vortex condensation is a small fraction of the background over-saturation path (no cloud pump-up)',
   /const float condenseRate = 0\.004;/.test(boundaryShader) &&

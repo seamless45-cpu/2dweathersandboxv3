@@ -335,3 +335,14 @@
 - Current `main` (`d4f6db2`): the same probe shows the change confined to x 800–1200 (the funnel region), with vertical velocity capped at 0.06. Changed cells: 743 at 25 s, 1,988 at 55 s, 3,749 at 150 s. The region is still gaining cloud slowly, which is local condensation rather than domain coverage.
 - Control run and funnel-forcing-off run both show a row-1 drift of about 1,700 cells that is ambient (sun and sounding), not tornado-caused. Temperature drift of about −0.25 K is also ambient.
 - Still open: the local vapour/cloud growth inside the funnel column. A precipitation or cloud sink is needed if it must plateau.
+
+## December 18, 2026 (cloud mass cap, build .25)
+
+- Funnel condensation now fades out as cell cloud water goes from 0.30 to 0.60 (`condenseRoom`). A rain-out sink removes 5% of the funnel's cloud each iteration, plus a quarter of any excess above 0.40. Condensation and rain-out balance, so per-cell cloud reaches a steady value.
+- Measured (spawn 240 s, control has zero cloud): total cloud was 555 at t230 before this change. With the cap it is 28.6 at about t200 (peak cell 0.117), down from 113–142 for the threshold-only variants. Vertical velocity stays at 0.06.
+- Honest status: total cloud is still rising slowly (about 10 per 40 s), because the funnel's footprint keeps spreading. The cap reduces growth; it does not prove a flat total. The remaining bound needs a footprint or supply limit, not more per-cell tuning.
+- Vapour spread: the unit-15 fix already removed the full-width spread (pre-fix: 111,875 changed cells across all bins; current: confined to x 800–1200). Recorded above.
+- Vapour threshold: 0.0002 is what commit `0317c26` set (measured +0.00042 at that commit). Not changed here.
+- Load-time NaN/lag: not reproduced on SwiftShader (menu and frame-gap probes); no GPU profile, so no fix is claimed.
+- Checks: `check-*` 101/101 pass (check-tornado 58/0 after pinning the new condensation lines). `gpu-tornado` and `gpu-tornado-damage` pass.
+- Build bumped `.24` → `.25` across all 20 references (app.js, index.html, lightningGenerator.js, manifest.webmanifest, sw.js).
