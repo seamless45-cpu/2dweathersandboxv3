@@ -16,8 +16,8 @@ const HOOK = `
     paused: () => guiControls.paused,
     fences: () => gpuFrameFences.length,
     frame: () => frameNum,
-    urbanFlags: () => realisticQueuedFlags,
-    queueLen: () => realisticVariantQueue.length,
+    urbanFlags: () => (hasUrbanIndusWalls ? 'U' : '-') + (hasRunwayWalls ? 'R' : '-'),
+    queueLen: () => pendingLazyFragmentVariantCount(),
     urban: () => hasUrbanIndusWalls,
     runway: () => hasRunwayWalls
   };

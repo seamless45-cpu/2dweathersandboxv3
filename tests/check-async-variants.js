@@ -47,8 +47,16 @@ check('advection, sky and boundary lookups fall back to their full-feature base 
   /return lazyFragmentVariant\('bnd:' \+ key[\s\S]*?\|\| baseBoundaryProgram;/.test(app));
 
 check('the lazy queue is pumped every frame, so a queued variant finishes even if no frame asks for it again',
-  /pumpLazyFragmentVariants\(\);/.test(app) &&
-  /if \(realisticVariantQueue\.length && pendingLazyFragmentVariantCount\(\) < 4\)/.test(app));
+  /pumpLazyFragmentVariants\(\);/.test(app) && !/realisticVariantQueue/.test(app));
+
+check('unbuilt realistic band keys are queued, never compiled inside a frame; builds start two per frame',
+  /if \(!starting && !lazyFragmentVariants\.has\('real:' \+ key\)\) \{\s*queueRealisticBuild\(defs, true\);\s*return null;\s*\}/.test(app) &&
+  /const REALISTIC_BUILDS_PER_FRAME = 2;/.test(app) &&
+  /while \(realisticBuildQueue\.length && started < REALISTIC_BUILDS_PER_FRAME\)/.test(app) &&
+  /pumpLazyFragmentVariants\(\);\s*pumpRealisticBuildQueue\(\);/.test(app));
+
+check('the eight structural realistic layouts are built at load, so a fallback always exists for any frame',
+  /for \(const singleMrt of \[false, true\]\)\s*for \(const canSplit of \[false, true\]\)\s*for \(const disableAboveSky of \[false, true\]\)\s*getRealisticDisplayVariant\(realisticBandDefs\(\{\s*singleMrt, lightning: !singleMrt, rods: true, cursor: true, power: true, canSplit, disableAboveSky\s*\}\), true\);/.test(app));
 
 check('the realistic fallback keeps the attachment layout: SINGLE_MRT and the structural flags must match the frame',
   /const STRUCTURAL_REALISTIC_DEFS = \['SINGLE_MRT_DISPLAY', 'SUBSURFACE_ONLY_DISPLAY', 'DISABLE_SUBSURFACE_DISPLAY', 'DISABLE_ABOVE_SKY_DISPLAY'\];/.test(app) &&
