@@ -13,7 +13,7 @@ const placeStart = app.indexOf('function tryPlacePowerLinePylon(');
 const placeBody = app.slice(placeStart, app.indexOf('\n  }', placeStart) + 4);
 assert.match(placeBody, /Math\.max\(30, Math\.round\(sim_res_y \* 0\.45\)\)/,
   'power lines should snap down cleanly from generous clicks above terrain');
-assert.match(placeBody, /if \(surfaceType === 2 \|\| surfaceType === 7\)\s*\n\s*return false;/,
+assert.match(placeBody, /if \(surfaceType === 2 \|\| surfaceType === 7\)\s*\n\s*return;/,
   'pylons sit on solid terrain, never floating on open water');
 assert.match(placeBody, /clamp\(240\.0 \/ cellHeight, 4\.0, 24\.0\) \/ sim_res_y/,
   'pylon height scales realistically relative to trees/buildings and matches cursor preview');

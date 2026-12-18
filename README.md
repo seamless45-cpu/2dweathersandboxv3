@@ -294,7 +294,8 @@ node tests/check-hyperbolt.js  # hyperbolt positive CG: 720,000 K, half-rarity n
 node tests/check-super-lake.js # super lake tool, wall type, 10x evaporation/heat, deeper water colours
 node tests/check-super-land.js # super land tool, wall type, 10x sun, IR/moisture/evaporation multipliers, fire rules
 node tests/gpu-super-land.js # GPU: super land absorbs 10x land's sun on the real boundary shader
-node tests/check-async-variants.js # lag fixes: non-blocking variant compiles, layout-safe fallback, load-time variants, fenced tornado click read
+node tests/check-async-variants.js # lag fixes: non-blocking variant compiles, layout-safe fallback, load-time variants, fenced tornado and placement reads
+node tests/check-realistic-variant-keys.js # realistic display keys: urban/runway/vector flags are not keys; 48 queued keys, 8 structural layouts built at load
 node tests/check-realtime-cycle-motion-blur.js # Real Time Cycle sun pacing and the post-pass motion blur shutter integral
 node tests/check-lightning-scale.js   # lightning variant sizes: resolution / sim-height invariance
 node tests/check-cc-jaggedness.js     # CC-family fractal jag on all lightning channels, amplitude bounds

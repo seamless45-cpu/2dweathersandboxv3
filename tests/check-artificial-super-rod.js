@@ -34,6 +34,8 @@ const fixture = {
   canvas: { getBoundingClientRect: () => ({left: 0, top: 0}) },
   screenToSimX: x => x, screenToSimY: y => y,
   findTerrainSurfaceCell: x => x === 0 ? -1 : 10,
+  // The browser answers this from the GPU fence later; here the read lands at once.
+  requestTerrainColumn: (x, onRead) => onRead(x === 0 ? -1 : 10, null),
   clamp: (v, a, b) => Math.min(b, Math.max(a, v)), mod: (x, y) => ((x % y) + y) % y,
   updateLightningRodStatus: () => {}, Math, Number, Infinity
 };
@@ -42,9 +44,12 @@ vm.runInContext(['tryPlaceLightningRod', 'tryRemoveNearestLightningRod', 'queueA
 check('normal and super tools place distinct rods on terrain',
   fixture.tryPlaceLightningRod(0.25, 0.11) && fixture.tryPlaceLightningRod(0.6, 0.11, true) &&
   !fixture.lightningRods[0].isSuper && fixture.lightningRods[1].isSuper && fixture.lightningRodsVersion === 2);
+// Refusals happen inside the column-read callback, so the state is what proves them.
+const rodsBeforeRefusals = fixture.lightningRods.length;
+fixture.tryPlaceLightningRod(0.4, 0.9, true); fixture.tryPlaceLightningRod(0.001, 0.11, true);
+fixture.tryPlaceLightningRod(0.25, 0.11, true);
 check('placement rejects sky, missing ground, and overlapping rods',
-  !fixture.tryPlaceLightningRod(0.4, 0.9, true) && !fixture.tryPlaceLightningRod(0.001, 0.11, true) &&
-  !fixture.tryPlaceLightningRod(0.25, 0.11, true));
+  fixture.lightningRods.length === rodsBeforeRefusals);
 // Placement/removal must respect the selected world topology at the seam.
 const savedRods = fixture.lightningRods.slice();
 fixture.lightningRods = [];
@@ -67,7 +72,7 @@ check('paused manual ground and sky clicks enqueue strikes with valid source hei
   fixture.pendingArtificialLightning[0].y === 0.6 && fixture.pendingArtificialLightning[1].y === 0.8);
 check('manual click rejects off-world or missing terrain without mutating the queue',
   !fixture.queueArtificialLightningAtClientPoint(-0.01, 0.4) && !fixture.queueArtificialLightningAtClientPoint(0.5, 1.1) &&
-  !fixture.queueArtificialLightningAtClientPoint(0, 0.4) && fixture.pendingArtificialLightning.length === 2);
+  fixture.queueArtificialLightningAtClientPoint(0, 0.4) && fixture.pendingArtificialLightning.length === 2);
 fixture.guiControls.wrapHorizontally = true;
 check('manual strike wraps horizontally when wrap is enabled',
   fixture.queueArtificialLightningAtClientPoint(1.25, 0.4) && Math.abs(fixture.pendingArtificialLightning[2].x - 0.25) < 1e-9);

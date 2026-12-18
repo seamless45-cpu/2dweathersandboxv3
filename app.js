@@ -2097,6 +2097,9 @@ const LIGHTNING_BLOOM_SCALE = 0.075;
 // Realistic-display #define set for one frame. The render path and the startup
 // precompile both call this, so a cached variant key always matches what a frame
 // requests. The order is part of the cache key and must not change.
+// Vector field, built walls and runways are not keys: their shader code is guarded by
+// wall types or by uniforms that are already zero when they are off, so one compiled
+// program draws every map. That leaves the key set small enough to build at load.
 function realisticBandDefs(f)
 {
   const defs = [];
@@ -2105,35 +2108,9 @@ function realisticBandDefs(f)
   if (!f.rods) defs.push('DISABLE_RODS_DISPLAY');
   if (!f.cursor) defs.push('DISABLE_CURSOR_DISPLAY');
   if (!f.power) defs.push('DISABLE_POWER_LINES_DISPLAY');
-  if (!f.vectors) defs.push('DISABLE_VECTORS_DISPLAY');
   if (f.canSplit) defs.push('DISABLE_SUBSURFACE_DISPLAY');
   if (f.disableAboveSky) defs.push('DISABLE_ABOVE_SKY_DISPLAY');
-  if (!f.urban) defs.push('DISABLE_URBAN_INDUS_DISPLAY');
-  if (!f.runway) defs.push('DISABLE_RUNWAY_DISPLAY');
   return defs;
-}
-
-// Realistic-display variants compile synchronously on first use, so a key the frame
-// asks for that was never built stalls that frame (a strike on a map with cities or
-// runways asked for keys the startup precompile never built). The queue holds every
-// band of the lightning/rod/cursor/power/vector masks for the map's urban and runway
-// flags. The frame loop queues them when those flags change and compiles one per
-// frame, so no single frame pays for the whole set.
-let realisticVariantQueue = [];
-let realisticQueuedFlags = null;
-function queueRealisticBandVariants(urban, runway)
-{
-  for (let mask = 0; mask < 16; mask++) {
-    const lightning = (mask & 1) !== 0, rods = (mask & 2) !== 0;
-    const cursor = (mask & 4) !== 0, power = (mask & 8) !== 0;
-    for (const vectors of [false, true]) {
-      realisticVariantQueue.push(realisticBandDefs({
-        singleMrt: !lightning, lightning, rods, cursor, power, vectors,
-        canSplit: !cursor, disableAboveSky: !rods && !power && !cursor,
-        urban, runway
-      }));
-    }
-  }
 }
 
 function createBloomFBOs()
@@ -8314,21 +8291,23 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return false;
     const cellX = clamp(Math.floor(clamp(simXpos, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
     const cellY = clamp(Math.floor(clamp(simYpos, 0, 0.999999) * sim_res_y), 0, sim_res_y - 1);
-    const surfaceCell = findTerrainSurfaceCell(cellX);
-    if (surfaceCell < 0)
-      return false; // nothing solid in this column
+    // The ground is read without waiting for the GPU; the mast is planted when the read lands.
+    requestTerrainColumn(cellX, (surfaceCell) => {
+      if (surfaceCell < 0)
+        return; // nothing solid in this column
 
-    const maxAirCells = Math.max(3, Math.round(sim_res_y * 0.03)); // ~360 m above the ground
-    if (cellY > surfaceCell + maxAirCells)
-      return false; // clicked the sky instead of the terrain
+      const maxAirCells = Math.max(3, Math.round(sim_res_y * 0.03)); // ~360 m above the ground
+      if (cellY > surfaceCell + maxAirCells)
+        return; // clicked the sky instead of the terrain
 
-    const rodX = mod((cellX + 0.5) / sim_res_x, 1.0);
-    if (lightningRods.some(rod => (guiControls.wrapHorizontally ? Math.abs(mod(rod.x - rodX + 0.5, 1.0) - 0.5) : Math.abs(rod.x - rodX)) * sim_res_x < 2))
-      return false; // a mast already stands here
-    lightningRods.push({ x : rodX, y : (surfaceCell + 1) / sim_res_y, isSuper : isSuper, isGenerator : isGenerator, isVapor : isVapor });
-    lightningRodsVersion++;
-    updateLightningRodStatus();
-    return true;
+      const rodX = mod((cellX + 0.5) / sim_res_x, 1.0);
+      if (lightningRods.some(rod => (guiControls.wrapHorizontally ? Math.abs(mod(rod.x - rodX + 0.5, 1.0) - 0.5) : Math.abs(rod.x - rodX)) * sim_res_x < 2))
+        return; // a mast already stands here
+      lightningRods.push({ x : rodX, y : (surfaceCell + 1) / sim_res_y, isSuper : isSuper, isGenerator : isGenerator, isVapor : isVapor });
+      lightningRodsVersion++;
+      updateLightningRodStatus();
+    });
+    return true; // accepted; the mast appears once the ground read lands
   }
 
   // Remove the mast nearest the cursor. The rod tools pick ordinary/super/generator
@@ -9650,48 +9629,50 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return false;
     const cellX = clamp(Math.floor(clamp(simXpos, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
     const cellY = clamp(Math.floor(clamp(simYpos, 0, 0.999999) * sim_res_y), 0, sim_res_y - 1);
-    const surfaceCell = findTerrainSurfaceCell(cellX);
-    if (surfaceCell < 0)
-      return false;
-    const surfaceType = terrainColumnValues[surfaceCell * 4];
-    if (surfaceType === 2 || surfaceType === 7)
-      return false; // transmission pylons sit on solid terrain, not water
-    const maxAirCells = Math.max(30, Math.round(sim_res_y * 0.45));
-    if (cellY > surfaceCell + maxAirCells)
-      return false;
-    const xPos = mod((cellX + 0.5) / sim_res_x, 1.0);
-    const yPos = (surfaceCell + 1) / sim_res_y;
-    if (powerLines.some(p => (guiControls.wrapHorizontally ? Math.abs(mod(p.x1 - xPos + 0.5, 1.0) - 0.5) : Math.abs(p.x1 - xPos)) * sim_res_x < 2))
-      return false;
-    const pylonH = clamp(240.0 / cellHeight, 4.0, 24.0) / sim_res_y;
-    if (lastPowerLineTip && powerLines.includes(lastPowerLineTip) && lastPowerLineTip.y2 < 0) {
-      const spanDx = guiControls.wrapHorizontally
-        ? Math.abs(mod(xPos - lastPowerLineTip.x1 + 0.5, 1.0) - 0.5)
-        : Math.abs(xPos - lastPowerLineTip.x1);
-      if (spanDx > 0.001 && spanDx <= 0.60) {
-        lastPowerLineTip.x2 = xPos;
-        lastPowerLineTip.y2 = yPos;
-        lastPowerLineTip.sag = computePowerLineSag(lastPowerLineTip.x1, lastPowerLineTip.y1, xPos, yPos);
+    // The ground is read without waiting for the GPU; the pylon is placed when the read lands.
+    requestTerrainColumn(cellX, (surfaceCell, column) => {
+      if (surfaceCell < 0)
+        return;
+      const surfaceType = column[surfaceCell * 4];
+      if (surfaceType === 2 || surfaceType === 7)
+        return; // transmission pylons sit on solid terrain, not water
+      const maxAirCells = Math.max(30, Math.round(sim_res_y * 0.45));
+      if (cellY > surfaceCell + maxAirCells)
+        return;
+      const xPos = mod((cellX + 0.5) / sim_res_x, 1.0);
+      const yPos = (surfaceCell + 1) / sim_res_y;
+      if (powerLines.some(p => (guiControls.wrapHorizontally ? Math.abs(mod(p.x1 - xPos + 0.5, 1.0) - 0.5) : Math.abs(p.x1 - xPos)) * sim_res_x < 2))
+        return;
+      const pylonH = clamp(240.0 / cellHeight, 4.0, 24.0) / sim_res_y;
+      if (lastPowerLineTip && powerLines.includes(lastPowerLineTip) && lastPowerLineTip.y2 < 0) {
+        const spanDx = guiControls.wrapHorizontally
+          ? Math.abs(mod(xPos - lastPowerLineTip.x1 + 0.5, 1.0) - 0.5)
+          : Math.abs(xPos - lastPowerLineTip.x1);
+        if (spanDx > 0.001 && spanDx <= 0.60) {
+          lastPowerLineTip.x2 = xPos;
+          lastPowerLineTip.y2 = yPos;
+          lastPowerLineTip.sag = computePowerLineSag(lastPowerLineTip.x1, lastPowerLineTip.y1, xPos, yPos);
+        }
       }
-    }
-    const newEntry = {
-      x1 : xPos,
-      y1 : yPos,
-      x2 : null,
-      y2 : -1.0,
-      sag : 0.008,
-      pylonH,
-      state : 0,
-      arcGlow : 0.0,
-      arcUntilIter : -1,
-      lastStrikeIter : -1,
-      lastFaultBurstIter : -1,
-    };
-    powerLines.push(newEntry);
-    lastPowerLineTip = newEntry;
-    powerLinesVersion++;
-    updatePowerLineStatus();
-    return true;
+      const newEntry = {
+        x1 : xPos,
+        y1 : yPos,
+        x2 : null,
+        y2 : -1.0,
+        sag : 0.008,
+        pylonH,
+        state : 0,
+        arcGlow : 0.0,
+        arcUntilIter : -1,
+        lastStrikeIter : -1,
+        lastFaultBurstIter : -1,
+      };
+      powerLines.push(newEntry);
+      lastPowerLineTip = newEntry;
+      powerLinesVersion++;
+      updatePowerLineStatus();
+    });
+    return true; // accepted; the pylon appears once the ground read lands
   }
 
   function tryRemoveNearestPowerLine(simXpos, simYpos)
@@ -9834,16 +9815,23 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         (!guiControls.wrapHorizontally && (x < 0 || x > 1)))
       return false;
     x = guiControls.wrapHorizontally ? mod(x, 1.0) : clamp(x, 0.0, 0.999999);
-    const surfaceCell = findTerrainSurfaceCell(Math.min(Math.floor(x * sim_res_x), sim_res_x - 1));
-    if (surfaceCell < 0)
-      return false;
-    const minOrigin = (surfaceCell + 1) / sim_res_y + 0.08;
-    if (minOrigin >= 0.98)
-      return false;
-    // A ground click uses a high source; a sky click chooses its altitude.
-    const originY = clamp(y > minOrigin ? y : Math.max(0.6, minOrigin), minOrigin, 0.98);
-    pendingArtificialLightning.push({ x, y : originY, tipY : (surfaceCell + 1) / sim_res_y, variant : guiControls.artificialLightningVariant });
-    artificialLightningStatus.status = 'Queued: ' + pendingArtificialLightning.length;
+    const variant = guiControls.artificialLightningVariant;
+    // The ground under the click is read without waiting for the GPU; the stroke is queued when the read lands.
+    requestTerrainColumn(Math.min(Math.floor(x * sim_res_x), sim_res_x - 1), (surfaceCell) => {
+      if (surfaceCell < 0)
+        return;
+      const minOrigin = (surfaceCell + 1) / sim_res_y + 0.08;
+      if (minOrigin >= 0.98)
+        return;
+      if (pendingArtificialLightning.length >= 16) {
+        artificialLightningStatus.status = 'Queue full (16)';
+        return;
+      }
+      // A ground click uses a high source; a sky click chooses its altitude.
+      const originY = clamp(y > minOrigin ? y : Math.max(0.6, minOrigin), minOrigin, 0.98);
+      pendingArtificialLightning.push({ x, y : originY, tipY : (surfaceCell + 1) / sim_res_y, variant });
+      artificialLightningStatus.status = 'Queued: ' + pendingArtificialLightning.length;
+    });
     return true;
   }
 
@@ -10260,8 +10248,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.21'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.21')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.22'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.22')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11366,7 +11354,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.21');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.22');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11920,7 +11908,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   }
   // Realistic display variant for a #define set. blocking = true compiles and waits (startup
   // programs used right away); otherwise the lazy path returns null until the variant links.
-  function getRealisticDisplayVariant(defs, blocking)
+  function getRealisticDisplayVariant(defs, blocking, starting = false)
   {
     if (!defs.length)
       return realisticDisplayProgram;
@@ -11946,8 +11934,47 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       store(rec.program);
       return rec.program;
     }
+    // A frame never starts a compile: an unbuilt key is queued (first in line) and the caller
+    // draws with the layout-matched fallback. Only the build pump passes starting = true.
+    if (!starting && !lazyFragmentVariants.has('real:' + key)) {
+      queueRealisticBuild(defs, true);
+      return null;
+    }
     return lazyFragmentVariant('real:' + key, null, store, realDispVertexShader, realisticDisplayShaderSource,
       defs, 'shaders/fragment/realisticDisplayShader.frag', init);
+  }
+  // Realistic band builds start a couple per frame. On a driver without parallel compile each
+  // start is a synchronous compile, so this bounds the frame cost instead of stacking them up.
+  const REALISTIC_BUILDS_PER_FRAME = 2;
+  const realisticBuildQueue = [];
+  const realisticBuildQueued = new Set();
+  function queueRealisticBuild(defs, first)
+  {
+    const key = defs.join('|');
+    if (realisticDisplayVariantsByKey.has(key))
+      return;
+    if (realisticBuildQueued.has(key)) {
+      if (first) {
+        const i = realisticBuildQueue.findIndex(d => d.join('|') === key);
+        if (i > 0) { realisticBuildQueue.splice(i, 1); realisticBuildQueue.unshift(defs); }
+      }
+      return;
+    }
+    realisticBuildQueued.add(key);
+    if (first) realisticBuildQueue.unshift(defs); else realisticBuildQueue.push(defs);
+  }
+  function pumpRealisticBuildQueue()
+  {
+    let started = 0;
+    while (realisticBuildQueue.length && started < REALISTIC_BUILDS_PER_FRAME) {
+      const defs = realisticBuildQueue.shift();
+      const key = defs.join('|');
+      realisticBuildQueued.delete(key);
+      if (realisticDisplayVariantsByKey.has(key) || lazyFragmentVariants.has('real:' + key))
+        continue;
+      getRealisticDisplayVariant(defs, false, true);
+      started++;
+    }
   }
   // Structural flags must match the frame exactly: they change the attachment count or what is
   // drawn at all. Visual flags may fall back to a variant that draws more (costs time) or, only
@@ -11999,16 +12026,28 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // needed. The keys come from realisticBandDefs(), the same builder the frame
   // uses, so every precompiled key is one a frame requests. The old list built
   // lightning-off keys without SINGLE_MRT_DISPLAY, which the runtime never asks for,
-  // and left the real idle keys uncompiled. Maps with urban or runway walls use the
-  // same masks with those flags set; the frame loop queues them (queueRealisticBandVariants).
+  // and left the real idle keys uncompiled. Urban, runway and vector display are not keys
+  // any more (see realisticBandDefs), so these masks cover every map.
+  // The eight structural layouts (SINGLE_MRT, subsurface split, above-sky split) are built now,
+  // with every visual feature on. Each one is a valid fallback for any frame with that layout,
+  // so the frame always has something to draw while its exact key is queued.
+  for (const singleMrt of [false, true])
+    for (const canSplit of [false, true])
+      for (const disableAboveSky of [false, true])
+        getRealisticDisplayVariant(realisticBandDefs({
+          singleMrt, lightning: !singleMrt, rods: true, cursor: true, power: true, canSplit, disableAboveSky
+        }), true);
+  // The 48 keys a frame can request are queued and started two per frame, not all at load.
   for (let mask = 0; mask < 16; mask++) {
     const lightning = (mask & 1) !== 0, rods = (mask & 2) !== 0;
     const cursor = (mask & 4) !== 0, power = (mask & 8) !== 0;
-    getRealisticDisplayVariant(realisticBandDefs({
-      singleMrt: !lightning, lightning, rods, cursor, power, vectors: false,
-      canSplit: !cursor, disableAboveSky: !rods && !power && !cursor,
-      urban: false, runway: false
-    }), false);
+    // The frame sets canSplit only with the cursor off (its key drops the subsurface split when
+    // the cursor is drawn), and disableAboveSky follows the camera.
+    for (const canSplit of (cursor ? [false] : [true, false]))
+      for (const disableAboveSky of [true, false])
+        queueRealisticBuild(realisticBandDefs({
+          singleMrt: !lightning, lightning, rods, cursor, power, canSplit, disableAboveSky
+        }), false);
   }
 
   gl.useProgram(precipitationProgram);
@@ -13878,23 +13917,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform1f(getUniformLoc(prog, 'iterNum'), iterNum);
       };
 
-      // Queue the band variants for the map's current urban and runway flags, then
-      // compile one queued variant this frame (see queueRealisticBandVariants).
-      const realisticFlagsKey = (hasUrbanIndusWalls ? 'U' : '-') + (hasRunwayWalls ? 'R' : '-');
-      if (realisticFlagsKey !== realisticQueuedFlags) {
-        realisticQueuedFlags = realisticFlagsKey;
-        queueRealisticBandVariants(hasUrbanIndusWalls, hasRunwayWalls);
-      }
       pumpLazyFragmentVariants();
-      // Start at most a few queued band variants at once; the rest wait their turn.
-      if (realisticVariantQueue.length && pendingLazyFragmentVariantCount() < 4)
-        getRealisticDisplayVariant(realisticVariantQueue.shift(), false);
+      pumpRealisticBuildQueue();
 
       const bandDefs = realisticBandDefs({
         singleMrt: singleMrtNow, lightning: lightningStateNeeded, rods: rodsActiveNow,
-        cursor: cursorType !== 0, power: powerLines.length > 0, vectors: vectorsActiveNow,
-        canSplit: canSplitSubsurface, disableAboveSky: !aboveSkyVisible && !SETUP_MODE && hasValidBand,
-        urban: hasUrbanIndusWalls, runway: hasRunwayWalls
+        cursor: cursorType !== 0, power: powerLines.length > 0,
+        canSplit: canSplitSubsurface, disableAboveSky: !aboveSkyVisible && !SETUP_MODE && hasValidBand
       });
 
       // A band variant that is still compiling draws with the closest linked variant that has
@@ -15100,7 +15129,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.21');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.22');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
