@@ -31,12 +31,25 @@ const HOOK = `
     args: [...bin.args, '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']});
   const errors = [];
   try {
-    const page = await browser.newPage({viewport: {width: 1280, height: 720}});
+    // Block the service worker so every request goes through the test's routes.
+    const context = await browser.newContext({viewport: {width: 1280, height: 720}, serviceWorkers: process.env.SMOKE_SW ? 'allow' : 'block'});
+    const page = await context.newPage();
     page.on('pageerror', e => errors.push('pageerror: ' + e.message + ' @ ' + (e.stack || '').split('\n').slice(0, 3).join(' | ')));
     page.on('console', m => {
       if (m.type() === 'error' && !/Failed to fetch|ERR_CONNECTION_CLOSED|Error fetching the data|^\s+at /.test(m.text()))
         errors.push('console: ' + m.text().slice(0, 300));
     });
+    // SMOKE_BREAK_DAMAGE=1: serve a damage shader that cannot compile. The start must
+    // still succeed with the tornado rating disabled, and no startup alert may appear.
+    const dialogs = [];
+    page.on('dialog', d => { dialogs.push(d.message()); d.dismiss(); });
+    const breakDamage = !!process.env.SMOKE_BREAK_DAMAGE;
+    const disabledLogs = [];
+    page.on('console', m => { if (/Optional shader disabled|Tornado rating disabled/.test(m.text())) disabledLogs.push(m.text().slice(0, 160)); });
+    if (breakDamage) {
+      await page.route('**/shaders/fragment/tornadoDamageShader.frag*', route => { console.log('broken damage shader served'); return route.fulfill({
+        status: 200, contentType: 'text/plain', body: '#version 300 es\nprecision highp float;\nthis is not glsl;\n'}); });
+    }
     await page.route('**/app.js*', async route => {
       const resp = await route.fetch();
       const src = await resp.text();
@@ -54,6 +67,7 @@ const HOOK = `
     });
     await page.locator('input[value="Create New Simulation"]').first().click({timeout: 60000});
     await page.waitForFunction(() => window.__smoke, null, {timeout: 420000});
+    if (dialogs.length) throw new Error('startup alert: ' + dialogs[0]);
     // Setup mode ends on a left mousedown on the canvas (startSimulation); send a real click.
     const box = await page.locator('#mainCanvas').boundingBox();
     await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
@@ -87,6 +101,8 @@ const HOOK = `
         ' | frameNum=' + window.__smoke.frame() + ' | fences=' + window.__smoke.fences() + ' | flags=' + window.__smoke.urbanFlags() + ' urban=' + window.__smoke.urban() + ' runway=' + window.__smoke.runway() + ' queue=' + window.__smoke.queueLen());
     }
     console.log('final status:', last);
+    console.log('startup alerts:', dialogs.length, dialogs.slice(0, 2).map(x => x.slice(0, 120)));
+    console.log('disabled-feature logs:', disabledLogs.length, disabledLogs.slice(0, 2));
     console.log('page errors:', errors.length);
     for (const e of errors.slice(0, 20)) console.log('  ' + e);
   } finally { await browser.close(); }

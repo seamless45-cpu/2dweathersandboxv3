@@ -33,11 +33,11 @@
  *      a simulation is running, in which case the fresh shell is picked up on
  *      the next launch — app.js's build check still guards the start path).
  *   4. Navigations are network-first (no-cache, so GitHub Pages' ETag makes it
- *      a cheap 304), and every ?v=-versioned asset is revalidated in the
- *      background (stale-while-revalidate). A stale copy can therefore never
- *      be shown to an online visitor twice: once the new worker or a fresh
- *      document loads, the next one is fresh. The cache is only ever a
- *      fallback — for offline launches and half-finished deploys.
+ *      a cheap 304). Shader sources (.glsl/.frag/.vert) are network-first too:
+ *      they are small, and app.js compiles them as one set, so a stale common.glsl
+ *      next to a new shader fails the whole start. Other ?v=-versioned assets are
+ *      revalidated in the background (stale-while-revalidate). The cache is only
+ *      ever a fallback — for offline launches and half-finished deploys.
  *
  * NOTE for existing installs: this worker cannot change what an OLD worker
  * serves retroactively. A tab already under the old worker converges to the
@@ -48,7 +48,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-14.19';
+const VERSION = '2026-12-14.20';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -311,9 +311,13 @@ async function handleNavigation(event, request) {
 }
 
 /**
- * Shell assets: cache-first, except when the URL carries a ?v= buster — those
- * are revalidated in the background (stale-while-revalidate), so a versioned
- * file that slipped into the cache stale self-heals on the next load.
+ * Shader sources: network-first. app.js builds every shader from one set of
+ * files (common.glsl plus each .frag/.vert), so they must all come from the same
+ * deploy. A cached copy is used only when the network fails.
+ *
+ * Other shell assets: cache-first, except when the URL carries a ?v= buster —
+ * those are revalidated in the background (stale-while-revalidate), so a
+ * versioned file that slipped into the cache stale self-heals on the next load.
  * Unversioned media files: cache-first, then network.
  */
 async function handleAsset(event, request, url) {
@@ -321,6 +325,9 @@ async function handleAsset(event, request, url) {
   const isShellAsset = SHELL_PATHS.has(url.pathname);
   const shellCache = await caches.open(SHELL_CACHE);
   const versioned = url.searchParams.has('v');
+
+  if (isShellAsset && SHADER_SOURCE.test(url.pathname))
+    return networkFirstShader(event, request, shellCache, key);
 
   if (isShellAsset) {
     const shellHit = await shellCache.match(key);
@@ -333,6 +340,21 @@ async function handleAsset(event, request, url) {
   const mediaHit = await mediaCache.match(key);
   if (mediaHit) return mediaHit;
   return fetchInto(event, request, key, mediaCache, true);
+}
+
+const SHADER_SOURCE = /\.(glsl|frag|vert)$/;
+
+async function networkFirstShader(event, request, cache, key) {
+  try {
+    const response = await fetch(request, { cache: 'no-cache' });
+    if (response.ok && response.status === 200 && response.type === 'basic')
+      event.waitUntil(cache.put(key, response.clone()));
+    if (response.ok) return response;
+  } catch (error) {
+    // offline: fall through to the cached copy
+  }
+  const cached = await cache.match(key);
+  return cached || new Response('', { status: 504, statusText: 'Offline' });
 }
 
 /** Serve the cached copy instantly; fetch fresh bytes in the background. */

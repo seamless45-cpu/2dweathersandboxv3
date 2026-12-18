@@ -350,6 +350,17 @@ check('sw.js navigations are network-first',
   })());
 check('sw.js revalidates versioned assets (stale-while-revalidate)',
   /staleWhileRevalidate/.test(sw) && /searchParams\.has\('v'\)/.test(sw) && /cache: 'no-cache'/.test(sw));
+// Shader sources are one set (common.glsl + each .frag/.vert, compiled together).
+// A stale common.glsl beside a fresh shader fails the start, so they must be
+// network-first and only fall back to the cache when the network fails.
+check('sw.js fetches shader sources network-first', (() => {
+  const body = sw.slice(sw.indexOf('async function networkFirstShader'), sw.indexOf('/** Serve the cached copy instantly'));
+  return /SHADER_SOURCE\s*=\s*\/\\\.\(glsl\|frag\|vert\)\$\//.test(sw)
+    && /networkFirstShader\(event, request, shellCache, key\)/.test(sw)
+    && /handleAsset[\s\S]*?SHADER_SOURCE\.test\(url\.pathname\)[\s\S]*?networkFirstShader/.test(sw)
+    && /fetch\(request, \{ cache: 'no-cache' \}\)/.test(body)
+    && /cache\.match\(key\)/.test(body);
+})());
 check('sw.js ignores non-GET and range requests', /method !== 'GET'/.test(sw) && /has\('range'\)/.test(sw));
 check('sw.js bounds the media cache', /MEDIA_CACHE_LIMIT/.test(sw) && /pruneMedia/.test(sw));
 check('sw.js leaves the LAN API to the network', /API\.test\(url\.pathname\)/.test(sw));
