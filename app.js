@@ -3441,6 +3441,12 @@ async function setLoadingBar(task)
 
 var soundingData;
 var soundingRequestId = 0;
+// True only when the load-time sounding rows hold real observations. With no
+// sounding (offline, proxy down, station without data) the rows are zeros, and
+// the advection pass would relax temperature toward 0 K and humidity and wind
+// toward zero every iteration. effectiveSoundingForcing() keeps that off.
+var soundingRowsValid = false;
+function effectiveSoundingForcing() { return soundingRowsValid ? guiControls.soundingForcing : 0.0; }
 
 async function prepareSounding()
 {
@@ -6266,7 +6272,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(gl.getUniformLocation(advectionProgram, 'condensationRate'), guiControls.condensationRate);
     gl.uniform1f(gl.getUniformLocation(advectionProgram, 'globalDrying'), guiControls.globalDrying);
     gl.uniform1f(gl.getUniformLocation(advectionProgram, 'globalHeating'), guiControls.globalHeating);
-    gl.uniform1f(gl.getUniformLocation(advectionProgram, 'soundingForcing'), guiControls.soundingForcing);
+    gl.uniform1f(gl.getUniformLocation(advectionProgram, 'soundingForcing'), effectiveSoundingForcing());
     gl.uniform1f(gl.getUniformLocation(advectionProgram, 'globalEffectsStartAlt'), guiControls.globalEffectsStartAlt / guiControls.simHeight);
     gl.uniform1f(gl.getUniformLocation(advectionProgram, 'globalEffectsEndAlt'), guiControls.globalEffectsEndAlt / guiControls.simHeight);
     gl.uniform1f(gl.getUniformLocation(advectionProgram, 'waterTemperature'), CtoK(guiControls.waterTemperature));
@@ -6447,7 +6453,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     fluidParams_folder.add(guiControls, 'soundingForcing', 0, 1.0, 0.01)
       .onChange(function() {
         gl.useProgram(advectionProgram);
-        gl.uniform1f(gl.getUniformLocation(advectionProgram, 'soundingForcing'), guiControls.soundingForcing);
+        gl.uniform1f(gl.getUniformLocation(advectionProgram, 'soundingForcing'), effectiveSoundingForcing());
       })
       .name('Sounding Forcing');
 
@@ -10261,8 +10267,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.25'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.25')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.26'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.26')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11367,7 +11373,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.25');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.26');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11463,7 +11469,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   var realWorldSounding_T = new Float32Array(504);   // sim_res_y + 1
   var realWorldSounding_W = new Float32Array(504);   // sim_res_y + 1
   var realWorldSounding_Vel = new Float32Array(504); // sim_res_y + 1
-  if (soundingData && soundingData.length > 10) {
+  soundingRowsValid = !!(soundingData && soundingData.length > 10);
+  if (soundingRowsValid) {
     var soundingForSim = rawSoundingToSimSounding(soundingData, guiControls.simHeight, sim_res_y + 1);
 
     for (var y = 0; y < sim_res_y + 1; y++) {
@@ -11662,9 +11669,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.uniform1f(getUniformLoc(program, 'globalHeating'), guiControls.globalHeating);
       s.globalHeating = guiControls.globalHeating;
     }
-    if (s.soundingForcing !== guiControls.soundingForcing) {
-      gl.uniform1f(getUniformLoc(program, 'soundingForcing'), guiControls.soundingForcing);
-      s.soundingForcing = guiControls.soundingForcing;
+    if (s.soundingForcing !== effectiveSoundingForcing()) {
+      gl.uniform1f(getUniformLoc(program, 'soundingForcing'), effectiveSoundingForcing());
+      s.soundingForcing = effectiveSoundingForcing();
     }
     if (s.startAlt !== startAlt) {
       gl.uniform1f(getUniformLoc(program, 'globalEffectsStartAlt'), startAlt);
@@ -12944,8 +12951,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       const noUserInputAdv = !leftMousePressed || inputType < 0;
       const noAirplaneAdv = !airplaneMode || (!airplane.hasCrashed() && !zPressed);
-      const noSoundingAdv = guiControls.soundingForcing === 0;
-      const noGlobalAdv = guiControls.globalDrying === 0 && guiControls.globalHeating === 0 && guiControls.soundingForcing === 0;
+      const noSoundingAdv = effectiveSoundingForcing() === 0;
+      const noGlobalAdv = guiControls.globalDrying === 0 && guiControls.globalHeating === 0 && effectiveSoundingForcing() === 0;
       advectionProgram = selectAdvectionProgram(noUserInputAdv, noAirplaneAdv, noSoundingAdv, noGlobalAdv);
       gl.useProgram(advectionProgram);
       syncAdvectionDynamicUniforms(advectionProgram);
@@ -15142,7 +15149,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.25');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.26');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
