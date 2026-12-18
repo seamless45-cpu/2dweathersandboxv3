@@ -30,6 +30,10 @@ with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 const LOAD_RETRY_DELAYS_MS = [300, 900, 2000];
 
+// Shaders whose failure disables one feature instead of stopping the start.
+// loadShader returns null for them, and the caller leaves that program unbuilt.
+const OPTIONAL_SHADER_FILES = new Set(['tornadoDamageShader.frag']);
+
 /*
  * The build this page was booted with, read once at parse time.
  */
@@ -10194,8 +10198,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.19'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.19')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.20'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.20')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -10297,7 +10301,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightningActiveProgram = createProgram(simVertexShader, lightningActiveShader);
   const lightningEventProgram = createProgram(simVertexShader, lightningEventShader);
   const tornadoGateProgram = createProgram(simVertexShader, tornadoGateShader);
-  tornadoDamageProgram = createProgram(simVertexShader, tornadoDamageShader);
+  // The tornado rating is optional: if its shader did not build, the rating stays off
+  // and the simulation still starts (requestTornadoDamage returns early on a null program).
+  tornadoDamageProgram = null;
+  if (tornadoDamageShader) {
+    try {
+      tornadoDamageProgram = createProgram(simVertexShader, tornadoDamageShader);
+    } catch (error) {
+      console.error('Tornado rating disabled:', error);
+    }
+  }
 
   const setupProgram = createProgram(simVertexShader, setupShader);
 
@@ -11291,7 +11304,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.19');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.20');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -14902,7 +14915,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.19');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.20');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
@@ -14939,6 +14952,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
       const error = new Error(filename + ' COMPILATION ' + gl.getShaderInfoLog(shader));
       gl.deleteShader(shader);
+      // An optional pass only costs its own feature if it fails: log it and go on.
+      if (OPTIONAL_SHADER_FILES.has(nameIn)) {
+        console.error('Optional shader disabled:', error.message);
+        return null;
+      }
       throw error;
     }
     loadedShaderCount++;
