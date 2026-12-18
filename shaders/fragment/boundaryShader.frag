@@ -58,6 +58,10 @@ uniform float evapHeat;
 uniform vec2 resolution;
 uniform vec2 texelSize;
 uniform float vorticity;
+// Miles per hour per raw velocity unit (cells per iteration). The app sets it from the
+// cell size and iteration time; the standalone harnesses leave it 0 and get 311 mph
+// (40 m cells, 0.288 s iterations).
+uniform float mphPerRaw;
 uniform float waterEvaporation;
 uniform float landEvaporation;
 uniform float waterWeight;
@@ -607,6 +611,18 @@ void main()
           base[VX] += tangent.x * vTan * swirlGain * effectiveStrength * swirlWeight;
           base[VY] += tangent.y * vTan * swirlGain * effectiveStrength * swirlWeight;
         }
+        // (g) surface wind: the inflow layer is pulled toward the funnel's real
+        // surface speed, 0.85 of the Rankine speed (tornadoSurfaceRaw). The
+        // per-iteration gains above never got the flow near that speed, so the
+        // core stayed far below the EF scale. The pull is one-sided: it only
+        // accelerates air toward the axis and never removes ambient wind that
+        // already points that way, so the storm's own flow and the suction above
+        // the surface keep their sign. The rotation near the ground is (e).
+        float windRelax = 0.20 * (1.0 - smoothstep(0.30, 0.90, heightT));
+        windRelax *= clamp(effectiveStrength * 1.5, 0.0, 1.0);
+        float vWind = min(vTan, TORNADO_MAX_WIND_RAW);
+        float dvInflow = -swirlSign * vWind * 0.85 * inflowH - base[VX];
+        base[VX] += (swirlSign > 0.0 ? min(dvInflow, 0.0) : max(dvInflow, 0.0)) * windRelax;
         // (f) vortex condensation: the pressure deficit in the core condenses
         // the local humidity — THIS is why the funnel is visible. The vapor the
         // Vapor Generator (and ordinary clouds) put into the air becomes the
@@ -963,36 +979,47 @@ void main()
         }
       }
 
-      // Direct tornado core damage to trees and built structures on the surface.
+      // Direct tornado damage on the surface. The wind is the funnel's own surface
+      // wind (tornadoSurfaceRaw, the same profile the forcing uses), so ambient
+      // storm wind never bends trees or drops buildings; only a funnel does.
+      //   bent trees and stripped foliage   from about 55 mph
+      //   uprooted trees                    from about 90 mph
+      //   buildings damaged                 from about 105 mph
+      //   buildings destroyed (rubble)      from about 135 mph, a few per cent a step
       float tornadoSurfaceDamage = 0.0;
+      float structDestroy = 0.0;
 #ifndef DISABLE_TORNADO_BND
-      if (tornadoCount > 0) {
-        for (int i = 0; i < tornadoCount; i++) {
-          vec4 t = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
-          float strength = t.z;
-          if (strength < 0.35)
-            continue;
-          if (abs(texCoord.y - t.y) * resolution.y > 2.5)
-            continue;
-          float fParam = i == 0 ? tornadoFunnelSizes.x
-                       : (i == 1 ? tornadoFunnelSizes.y
-                       : (i == 2 ? tornadoFunnelSizes.z : tornadoFunnelSizes.w));
-          float growth = fParam > 0.0
-            ? mix(0.18 * fParam, clamp(fParam, 0.08, 1.0), smoothstep(0.02, 0.14, clamp(strength, 0.0, 1.0)))
-            : smoothstep(0.15, 0.85, clamp(strength, 0.0, 1.0));
-          float damageReach = (fParam > 0.0 ? mix(2.2, 7.2, growth) : mix(1.4, 5.0, growth)) * 1.4;
-          float tDx = texCoord.x - t.x;
-          float rCells = abs((tornadoWrapHorizontally ? mod(tDx + 0.5, 1.0) - 0.5 : tDx) * resolution.x);
-          if (rCells <= damageReach) {
-            float dmg = clamp((strength - 0.30) / 0.70, 0.0, 1.0) * (1.0 - smoothstep(0.0, damageReach, rCells));
-            tornadoSurfaceDamage = max(tornadoSurfaceDamage, dmg);
-          }
-        }
+      float windScale = mphPerRaw > 0.0 ? mphPerRaw : 311.0;
+      float tornadoWindMph = 0.0;
+      for (int i = 0; i < tornadoCount; i++) {
+        vec4 t = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
+        if (t.z < 0.12)
+          continue;
+        if (abs(texCoord.y - t.y) * resolution.y > 2.5)
+          continue;
+        float fParam = i == 0 ? tornadoFunnelSizes.x
+                     : (i == 1 ? tornadoFunnelSizes.y
+                     : (i == 2 ? tornadoFunnelSizes.z : tornadoFunnelSizes.w));
+        float tDx = texCoord.x - t.x;
+        float rCells = abs((tornadoWrapHorizontally ? mod(tDx + 0.5, 1.0) - 0.5 : tDx) * resolution.x);
+        tornadoWindMph = max(tornadoWindMph, tornadoSurfaceRaw(t.z, rCells, fParam, vorticity) * windScale);
       }
-
-      if (tornadoSurfaceDamage > 0.25 && wall[VEGETATION] > 50 &&
-          random2d(vec2(fragCoord.x * 13.7 + 0.3, iterNum * 1.91)) < tornadoSurfaceDamage * 0.08) {
-        wall[VEGETATION] = max(wall[VEGETATION] - 5, 15);
+      float treeBend = smoothstep(55.0, 80.0, tornadoWindMph);
+      float treeUproot = smoothstep(90.0, 115.0, tornadoWindMph);
+      float structDamage = smoothstep(105.0, 135.0, tornadoWindMph);
+      structDestroy = smoothstep(135.0, 165.0, tornadoWindMph);
+      tornadoSurfaceDamage = structDamage;
+      if (wall[VEGETATION] > 50) {
+        float roll = random2d(vec2(fragCoord.x * 13.7 + 0.3, iterNum * 1.91));
+        if (treeUproot > 0.0 && roll < treeUproot * 0.06)
+          wall[VEGETATION] = 15;
+        else if (treeBend > 0.0 && roll < treeBend * 0.12)
+          wall[VEGETATION] = max(wall[VEGETATION] - 6, 51);
+      }
+      if ((wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL) && structDestroy > 0.0 &&
+          random2d(vec2(fragCoord.x * 7.1 + 1.7, iterNum * 3.13)) < structDestroy * 0.015) {
+        wall[TYPE] = WALLTYPE_LAND;  // rubble: the building is gone and the cell is ground
+        wall[VEGETATION] = min(wall[VEGETATION], 15);
       }
 #endif
 
