@@ -266,7 +266,7 @@ void main()
 
     water = texture(waterTex, texCoord);
 
-    if (wall[TYPE] == WALLTYPE_LAND) { // land
+    if (isGroundWall(wall[TYPE])) { // land
       base[TEMPERATURE] = 1000.0;      // Set snow melting feedback to 0
     } else if (wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL || wall[TYPE] == WALLTYPE_RUNWAY) {
       if (base[TEMPERATURE] < 100.0 || base[TEMPERATURE] > 1000.0)
@@ -304,7 +304,7 @@ void main()
       if (water[SNOW] > 0.0 && tempC > 0.0) {                      // snow melting on ground
         float melting = min(tempC * snowMeltRate, water[SNOW]);
         water[SNOW] -= melting;
-        if (wall[TYPE] == WALLTYPE_LAND)
+        if (isGroundWall(wall[TYPE]))
           base[TEMPERATURE] += melting / snowMassToHeight * meltingHeat; // signal snow melting mass, cooling will be applied in pressure shader
         water[SOIL_MOISTURE] += melting;                               // melting snow adds water to soil
       }
@@ -312,7 +312,7 @@ void main()
       if (water[GROUND_HAIL] > 0.0 && tempC > 0.0) {               // hail melting on ground (denser than snow -> slower melt)
         float hailMelting = min(tempC * snowMeltRate * 0.45, water[GROUND_HAIL]);
         water[GROUND_HAIL] -= hailMelting;
-        if (wall[TYPE] == WALLTYPE_LAND)
+        if (isGroundWall(wall[TYPE]))
           base[TEMPERATURE] += hailMelting / snowMassToHeight * meltingHeat;
         water[SOIL_MOISTURE] += hailMelting;
       }
@@ -438,6 +438,10 @@ void main()
           wall[TYPE] = WALLTYPE_SUPER_LAKE; // super lake: lake physics, 10x evaporation and 10x heat exchange
           setWall = true;
           break;
+        case 25:
+          wall[TYPE] = WALLTYPE_SUPER_LAND; // super land: land physics with the super land multipliers
+          setWall = true;
+          break;
         case 13:                                                                                                     // set fire
         {
           ivec4 wallAboveFire = texture(wallTex, texCoordX0Yp);                                                          // no fire over a water wall either
@@ -449,21 +453,21 @@ void main()
           break;
         }
         case 14:                                               // set urban
-          if (wall[DISTANCE] == 0 && (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_RUNWAY || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
+          if (wall[DISTANCE] == 0 && (isGroundWall(wall[TYPE]) || wall[TYPE] == WALLTYPE_RUNWAY || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
               texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
             wall[TYPE] = WALLTYPE_URBAN;
             base[TEMPERATURE] = 1000.0;                        // intact building
           }
           break;
         case 15:                                               // set runway
-          if (wall[DISTANCE] == 0 && (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
+          if (wall[DISTANCE] == 0 && (isGroundWall(wall[TYPE]) || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
               texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
             wall[TYPE] = WALLTYPE_RUNWAY;
             base[TEMPERATURE] = 1000.0;                        // intact runway
           }
           break;
         case 16:                                               // set industrial
-          if (wall[DISTANCE] == 0 && (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_RUNWAY) &&
+          if (wall[DISTANCE] == 0 && (isGroundWall(wall[TYPE]) || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_RUNWAY) &&
               texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
             wall[TYPE] = WALLTYPE_INDUSTRIAL;
             base[TEMPERATURE] = 1000.0;                        // intact industrial facility
@@ -476,13 +480,13 @@ void main()
           }
           break;
         case 21:                                               // add snow
-          if (wall[DISTANCE] == 0 && (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
+          if (wall[DISTANCE] == 0 && (isGroundWall(wall[TYPE]) || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
               texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
             water[SNOW] += userInputValues[BRUSH_INTENSITY] * 0.5;
           }
           break;
         case 22:                                               // add vegetation
-          if (wall[DISTANCE] == 0 && (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_FIRE || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
+          if (wall[DISTANCE] == 0 && (isGroundWall(wall[TYPE]) || wall[TYPE] == WALLTYPE_FIRE || wall[TYPE] == WALLTYPE_URBAN || wall[TYPE] == WALLTYPE_INDUSTRIAL) &&
               texture(wallTex, texCoordX0Yp)[DISTANCE] != 0) { // if land wall and no wall above
             wall[VEGETATION] += 1;                             // add vegetation
           }
@@ -494,7 +498,7 @@ void main()
           base[TEMPERATURE] = 1000.0; // indicate this is wall and no snow cooling
                                       // water = vec4(0.0);
 
-          if (wall[TYPE] == WALLTYPE_LAND) {
+          if (isGroundWall(wall[TYPE])) {
             water[SOIL_MOISTURE] = 25.0;
             // wall[VEGETATION] = 100;
           } else if (wall[TYPE] == WALLTYPE_WATER || wall[TYPE] == WALLTYPE_SUPER_LAKE) { // water surface

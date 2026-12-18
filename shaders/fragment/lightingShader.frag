@@ -102,6 +102,10 @@ void main()
           IR_up = IR_emitted(realTemp);                          // Ir emmited upwards from surface. emissivity of surface = 1.0 for simplicity
           net_heating += (IR_down - IR_up) * lightHeatingConst;
           break;
+        case WALLTYPE_SUPER_LAND: // super land: same surface as land, but less longwave leaves it (heat is kept)
+          IR_up = IR_emitted(realTemp) * SUPER_LAND_IR_MULT;
+          net_heating += (IR_down - IR_up) * lightHeatingConst;
+          break;
         case WALLTYPE_SUPER_LAKE: // super lake: same IR surface behaviour as a lake
         case WALLTYPE_WATER:
           float waterTemperature = texture(baseTex, texCoordX0Ym)[TEMPERATURE]; // sample water temperature below

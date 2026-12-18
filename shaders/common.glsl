@@ -94,6 +94,19 @@ float tornadoSurfaceRaw(float strength, float rCells, float funnelSizeParam, flo
 #define WALLTYPE_LAND 1
 #define WALLTYPE_WATER 2 // lake / sea
 #define WALLTYPE_SUPER_LAKE 7 // super lake: like a lake, 10x evaporation and 10x heat exchange, deeper water
+#define WALLTYPE_SUPER_LAND 8 // super land: land with 10x sun absorption, more heat and moisture storage, more evaporation, browner
+
+// Ground walls: ordinary land and super land. Every rule about the ground itself
+// (fire, vegetation, soil water, albedo, drag, neighbour smoothing, painting onto
+// the ground) asks this, so super land behaves as land unless a rule names it.
+// Only the assignments that create or clear a wall still write WALLTYPE_LAND.
+bool isGroundWall(int t) { return t == WALLTYPE_LAND || t == WALLTYPE_SUPER_LAND; }
+
+// Super land multipliers. Each one replaces the ordinary land rule it names.
+#define SUPER_LAND_SUN_MULT 10.0      // sunlight absorbed by the surface (10x ordinary land)
+#define SUPER_LAND_IR_MULT 0.5        // longwave emitted by the surface: less loss, so more heat is kept
+#define SUPER_LAND_MOISTURE_MULT 3.0  // rain and melt soaked into the soil (more moisture kept)
+#define SUPER_LAND_EVAP_MULT 3.0      // evaporation from the soil
 #define WALLTYPE_FIRE 3
 #define WALLTYPE_URBAN 4
 #define WALLTYPE_RUNWAY 5

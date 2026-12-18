@@ -693,7 +693,7 @@ void main()
 
         float albedoTotal = 1.0;
 
-        if (wall[TYPE] == WALLTYPE_LAND
+        if (isGroundWall(wall[TYPE])
 #ifndef DISABLE_BUILT_WALLS_BND
             || wall[TYPE] == WALLTYPE_FIRE
 #endif
@@ -714,6 +714,8 @@ void main()
 #endif
 
         lightPower *= (1. - albedoTotal);
+        if (wall[TYPE] == WALLTYPE_SUPER_LAND)
+          lightPower *= SUPER_LAND_SUN_MULT; // super land absorbs 10x the sunlight
         lightPower *= lightHeatingConst;
         base[TEMPERATURE] += lightPower; // sun heating land
       }
@@ -754,10 +756,10 @@ void main()
 #ifndef DISABLE_BUILT_WALLS_BND
         if (wall[TYPE] == WALLTYPE_URBAN)
           surfaceDrag = 0.040;
-        else if (wall[TYPE] == WALLTYPE_LAND || wall[TYPE] == WALLTYPE_FIRE)
+        else if (isGroundWall(wall[TYPE]) || wall[TYPE] == WALLTYPE_FIRE)
           surfaceDrag = map_rangeC(float(wall[VEGETATION]), 50., 127., 0.0015, 0.020);
 #else
-        if (wall[TYPE] == WALLTYPE_LAND)
+        if (isGroundWall(wall[TYPE]))
           surfaceDrag = map_rangeC(float(wall[VEGETATION]), 50., 127., 0.0015, 0.020);
 #endif
 
@@ -863,10 +865,12 @@ void main()
         water[SMOKE] += 0.000002; // Urban produces smog
         // nobreak!
 #endif
+      case WALLTYPE_SUPER_LAND: // super land: the land rule with more evaporation
       case WALLTYPE_LAND:
         if (wall[VERT_DISTANCE] <= wallVerticalInfluence) {
           float realTemp = potentialToRealT(base[TEMPERATURE]);
-          float evaporation = calcEvaporation(realTemp, water[TOTAL], float(wall[VEGETATION]), waterInSurface[SOIL_MOISTURE]) / influenceDevider;
+          float evaporation = calcEvaporation(realTemp, water[TOTAL], float(wall[VEGETATION]), waterInSurface[SOIL_MOISTURE]) / influenceDevider
+            * (wall[TYPE] == WALLTYPE_SUPER_LAND ? SUPER_LAND_EVAP_MULT : 1.0);
 
           water[TOTAL] += evaporation;
           base[TEMPERATURE] -= evaporation * evapHeat * 0.5;                                // evaporative cooling (half the real value, to prevent boring non convective conditions)
@@ -942,7 +946,7 @@ void main()
 
       // Downed or fault-arcing power lines can ignite dry brush/trees underneath.
       if (powerLineCount > 0 && wall[VERT_DISTANCE] == 0 &&
-          wall[TYPE] == WALLTYPE_LAND && wall[VEGETATION] >= 25) {
+          wall[TYPE] == WALLTYPE_LAND && wall[VEGETATION] >= 25) { // ordinary land only: super land does not burn
         float arcIgniteProb = 0.0;
         for (int i = 0; i < powerLineCount; i++) {
           vec4 pl1 = texelFetch(powerLineDataTex, ivec2(i, 1), 0);
@@ -1054,15 +1058,18 @@ void main()
           }
         }
 #endif
+      case WALLTYPE_SUPER_LAND: // super land: the land rule with more moisture storage and evaporation
       case WALLTYPE_LAND:                                                                                          // no break,can also be fire or urban:
-        water[SOIL_MOISTURE] = clamp(water[SOIL_MOISTURE] + precipDeposition[RAIN_DEPOSITION] * depositionMassToSoilWaterMm, 0.0, 1000.0);
+        float soilStorage = wall[TYPE] == WALLTYPE_SUPER_LAND ? SUPER_LAND_MOISTURE_MULT : 1.0;
+        water[SOIL_MOISTURE] = clamp(water[SOIL_MOISTURE] + precipDeposition[RAIN_DEPOSITION] * depositionMassToSoilWaterMm * soilStorage, 0.0, 1000.0);
         water[SNOW] = clamp(water[SNOW] + precipDeposition[SNOW_DEPOSITION] * snowMassToHeight, 0.0, 4000.0);      // snow accumulation in cm
         water[GROUND_HAIL] = clamp(water[GROUND_HAIL] + precipDeposition[HAIL_DEPOSITION] * snowMassToHeight * 0.75, 0.0, 2000.0);
 
 
         float realTempAboveSurface = potentialToRealT(baseAboveSurface[TEMPERATURE], texCoordX0Yp.y);
 
-        float evaporation = calcEvaporation(realTempAboveSurface, waterX0Yp[TOTAL], float(wall[VEGETATION]), water[SOIL_MOISTURE]) * 0.10;
+        float evaporation = calcEvaporation(realTempAboveSurface, waterX0Yp[TOTAL], float(wall[VEGETATION]), water[SOIL_MOISTURE]) * 0.10
+          * (wall[TYPE] == WALLTYPE_SUPER_LAND ? SUPER_LAND_EVAP_MULT : 1.0);
 
         water[SOIL_MOISTURE] -= evaporation;
 
@@ -1079,14 +1086,14 @@ void main()
           float totalNeighborHail = 0.0;
           float totalNeighborSoilMoisture = 0.0;
 
-          if (wallXmY0[VERT_DISTANCE] == 0 && (wallXmY0[TYPE] == WALLTYPE_LAND || wallXmY0[TYPE] == WALLTYPE_URBAN)) {
+          if (wallXmY0[VERT_DISTANCE] == 0 && (isGroundWall(wallXmY0[TYPE]) || wallXmY0[TYPE] == WALLTYPE_URBAN)) {
             vec4 neighborWater = texture(waterTex, texCoordXmY0);
             totalNeighborSnow += neighborWater[SNOW];
             totalNeighborHail += neighborWater[GROUND_HAIL];
             totalNeighborSoilMoisture += neighborWater[SOIL_MOISTURE];
             numNeighbors += 1.;
           }
-          if (wallXpY0[VERT_DISTANCE] == 0 && (wallXpY0[TYPE] == WALLTYPE_LAND || wallXpY0[TYPE] == WALLTYPE_URBAN)) {
+          if (wallXpY0[VERT_DISTANCE] == 0 && (isGroundWall(wallXpY0[TYPE]) || wallXpY0[TYPE] == WALLTYPE_URBAN)) {
             vec4 neighborWater = texture(waterTex, texCoordXpY0);
             totalNeighborSnow += neighborWater[SNOW];
             totalNeighborHail += neighborWater[GROUND_HAIL];

@@ -141,6 +141,7 @@ const vec3 bareDrySoilCol = vec3(0.85, 0.60, 0.40) * vec3(0.85, 0.60, 0.40);
 const vec3 bareWetSoilCol = vec3(0.5, 0.2, 0.1) * vec3(0.5, 0.2, 0.1);
 const vec3 greenGrassCol = vec3(0.0, 0.7, 0.2) * vec3(0.0, 0.7, 0.2);
 const vec3 dryGrassCol = vec3(0.843, 0.588, 0.294) * vec3(0.843, 0.588, 0.294);
+const vec3 superLandBrownCol = vec3(0.36, 0.22, 0.11); // super land: browner than grass or soil, dry earth
 
 
 vec4 surfaceTexture(int index, vec2 pos)
@@ -161,6 +162,8 @@ vec3 getWallColor(float depth)
   vec3 bareSoilCol = mix(bareDrySoilCol, bareWetSoilCol, map_rangeC(water[SOIL_MOISTURE], 0.0, 20.0, 0.0, 1.0));
 
   vec3 surfCol = mix(bareSoilCol, vegetationCol, min(float(wall[VEGETATION]) / 50., 1.));
+  if (wall[TYPE] == WALLTYPE_SUPER_LAND)
+    surfCol = mix(surfCol, superLandBrownCol, 0.75); // super land reads as brown earth, even where it has vegetation
 
   const vec3 rockCol = vec3(0.70);                                 // gray rock
 
@@ -1281,6 +1284,7 @@ void main()
     case WALLTYPE_URBAN:
     case WALLTYPE_INDUSTRIAL:
     case WALLTYPE_FIRE:
+    case WALLTYPE_SUPER_LAND:
     case WALLTYPE_LAND:
     {
       ivec4 wallXmY0 = texture(wallTex, texCoordXmY0);
@@ -1543,9 +1547,9 @@ void main()
 
         vec4 texCol = vec4(0.0);
 #ifndef DISABLE_URBAN_INDUS_DISPLAY
-        if (wallX0Ym[TYPE] == WALLTYPE_LAND || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
+        if (isGroundWall(wallX0Ym[TYPE]) || wallX0Ym[TYPE] == WALLTYPE_URBAN) { // land below
 #else
-        if (wallX0Ym[TYPE] == WALLTYPE_LAND) { // land below
+        if (isGroundWall(wallX0Ym[TYPE])) { // land below
 #endif
           vec4 surfaceWater = texture(waterTex, texCoordX0Ym);                     // snow on land below
           float snow = surfaceWater[SNOW];
