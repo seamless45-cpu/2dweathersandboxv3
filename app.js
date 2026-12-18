@@ -2109,6 +2109,29 @@ function realisticBandDefs(f)
   return defs;
 }
 
+// Realistic-display variants compile synchronously on first use, so a key the frame
+// asks for that was never built stalls that frame (a strike on a map with cities or
+// runways asked for keys the startup precompile never built). The queue holds every
+// band of the lightning/rod/cursor/power/vector masks for the map's urban and runway
+// flags. The frame loop queues them when those flags change and compiles one per
+// frame, so no single frame pays for the whole set.
+let realisticVariantQueue = [];
+let realisticQueuedFlags = null;
+function queueRealisticBandVariants(urban, runway)
+{
+  for (let mask = 0; mask < 16; mask++) {
+    const lightning = (mask & 1) !== 0, rods = (mask & 2) !== 0;
+    const cursor = (mask & 4) !== 0, power = (mask & 8) !== 0;
+    for (const vectors of [false, true]) {
+      realisticVariantQueue.push(realisticBandDefs({
+        singleMrt: !lightning, lightning, rods, cursor, power, vectors,
+        canSplit: !cursor, disableAboveSky: !rods && !power && !cursor,
+        urban, runway
+      }));
+    }
+  }
+}
+
 function createBloomFBOs()
 {
   bloomBufferZeroed = false;
@@ -10171,8 +10194,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.18'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.18')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.19'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.19')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11268,7 +11291,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.18');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.19');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11783,7 +11806,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // needed. The keys come from realisticBandDefs(), the same builder the frame
   // uses, so every precompiled key is one a frame requests. The old list built
   // lightning-off keys without SINGLE_MRT_DISPLAY, which the runtime never asks for,
-  // and left the real idle keys uncompiled.
+  // and left the real idle keys uncompiled. Maps with urban or runway walls use the
+  // same masks with those flags set; the frame loop queues them (queueRealisticBandVariants).
   for (let mask = 0; mask < 16; mask++) {
     const lightning = (mask & 1) !== 0, rods = (mask & 2) !== 0;
     const cursor = (mask & 4) !== 0, power = (mask & 8) !== 0;
@@ -13660,6 +13684,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform1f(getUniformLoc(prog, 'iterNum'), iterNum);
       };
 
+      // Queue the band variants for the map's current urban and runway flags, then
+      // compile one queued variant this frame (see queueRealisticBandVariants).
+      const realisticFlagsKey = (hasUrbanIndusWalls ? 'U' : '-') + (hasRunwayWalls ? 'R' : '-');
+      if (realisticFlagsKey !== realisticQueuedFlags) {
+        realisticQueuedFlags = realisticFlagsKey;
+        queueRealisticBandVariants(hasUrbanIndusWalls, hasRunwayWalls);
+      }
+      if (realisticVariantQueue.length)
+        getRealisticDisplayVariant(realisticVariantQueue.shift());
+
       const bandDefs = realisticBandDefs({
         singleMrt: singleMrtNow, lightning: lightningStateNeeded, rods: rodsActiveNow,
         cursor: cursorType !== 0, power: powerLines.length > 0, vectors: vectorsActiveNow,
@@ -14868,7 +14902,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.18');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.19');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
