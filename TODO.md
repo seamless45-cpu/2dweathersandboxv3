@@ -328,3 +328,10 @@
 - Measured with the spawn probe: top-row vertical velocity 2.72 → about 0.22 over 60 s, no NaN. The cloud column stays about 20 cells wide, and its top plateaus near row 37. Cloud mass still accumulates slowly in that column (about 550 by 230 s), so a precipitation sink may still be wanted.
 - Not a bug: the 1000 K cells in the temperature channel are structural integrity markers (buildings, runways, industrial cells) and the snow-melt feedback value.
 - Open: the pre-terrain NaN artifacting was not reproduced in a menu screenshot. Steady-state frame gaps after "Simulation ready" stayed at or below 150 ms on SwiftShader (median 16.7 ms). The post-load lag needs a real-GPU profile.
+
+## December 18, 2026 (tornado vapour spread, measured)
+
+- Symptom: a tornado made vapour cover the whole simulation width. Measured with the spawn probe on the pre-fix app.js (`297774f`) and current shaders: 111,875 water cells in rows 2–60 changed by more than 0.05 within 75 s, across all 10 x-bins, with vertical velocity up to 2.14. Cause: the unit-15 clobber, which spread advected values across the grid.
+- Current `main` (`d4f6db2`): the same probe shows the change confined to x 800–1200 (the funnel region), with vertical velocity capped at 0.06. Changed cells: 743 at 25 s, 1,988 at 55 s, 3,749 at 150 s. The region is still gaining cloud slowly, which is local condensation rather than domain coverage.
+- Control run and funnel-forcing-off run both show a row-1 drift of about 1,700 cells that is ambient (sun and sounding), not tornado-caused. Temperature drift of about −0.25 K is also ambient.
+- Still open: the local vapour/cloud growth inside the funnel column. A precipitation or cloud sink is needed if it must plateau.
