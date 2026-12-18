@@ -9100,10 +9100,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     if (tornadoDamageTargets) return tornadoDamageTargets;
     const prevUnit = gl.getParameter(gl.ACTIVE_TEXTURE);
-    const prevTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const prevFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-    const texture = gl.createTexture();
+    // Unit 15 carries soundingTex for the advection/setup passes and is never
+    // rebound per pass, so put back exactly what was bound there before.
     gl.activeTexture(gl.TEXTURE15);
+    const prevUnit15Texture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -9118,7 +9120,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
     gl.bufferData(gl.PIXEL_PACK_BUFFER, 64, gl.STREAM_READ);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    gl.bindTexture(gl.TEXTURE_2D, prevTexture);
+    gl.bindTexture(gl.TEXTURE_2D, prevUnit15Texture);
     gl.activeTexture(prevUnit);
     gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
     if (!complete) {
@@ -10259,8 +10261,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.23'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.23')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.24'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.24')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11365,7 +11367,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.23');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.24');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -15140,7 +15142,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.23');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.24');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

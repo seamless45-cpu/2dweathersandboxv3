@@ -320,3 +320,11 @@
 - [x] Parity references re-baselined (decision: the tree/colour changes in `6fa437e` and the strike-brightness and class-gain rebalance in `bc05f04` are intended). The four fixtures `realistic-before-{lightning-state,light-distance,clear-air-lightning,scene-fastpaths}.glsl` now copy the realistic display shader at `0317c26`. Caveat: these tests now guard regressions from that baseline; they no longer prove parity with the pre-change path.
 - [ ] Not measured on a real GPU: the strike frame cost in `realisticDisplayShader.frag` (six-slot scan while a strike is live). SwiftShader numbers are not valid for this.
 - Suite: 39 of 39 GPU tests pass after re-baselining (was 35 before); all 100 `check-*` pass; smoke with `SMOKE_URBAN=1` 0 page errors.
+
+## December 14, 2026 (tornado runaway fix, build .24)
+
+- Root cause of the tornado cloud/velocity runaway: `ensureTornadoDamageTargets()` restored the previous unit's texture onto TEXTURE15 instead of unit 15's own binding. Unit 15 carries `soundingTex` for advection and setup, so the first funnel corrupted advection for the rest of the run. Fixed by saving and restoring unit 15's binding exactly. Pinned by `tests/check-tornado-runaway-guard.js`.
+- Second guard: the funnel column's total lift is capped at `max(0.06, 1.5 x targetUpdraft x violentBoost)`. The moist column's latent heat was feeding back into more lift.
+- Measured with the spawn probe: top-row vertical velocity 2.72 → about 0.22 over 60 s, no NaN. The cloud column stays about 20 cells wide, and its top plateaus near row 37. Cloud mass still accumulates slowly in that column (about 550 by 230 s), so a precipitation sink may still be wanted.
+- Not a bug: the 1000 K cells in the temperature channel are structural integrity markers (buildings, runways, industrial cells) and the snow-melt feedback value.
+- Open: the pre-terrain NaN artifacting was not reproduced in a menu screenshot. Steady-state frame gaps after "Simulation ready" stayed at or below 150 ms on SwiftShader (median 16.7 ms). The post-load lag needs a real-GPU profile.
