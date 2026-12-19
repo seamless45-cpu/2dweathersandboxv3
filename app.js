@@ -1606,7 +1606,7 @@ function createLightningReadback(gl, values, width, profiler, label)
   }
 
   return {
-    poll() {
+    poll(deferDownload = false) {
       if (!sync) return null;
       if (profiler) profiler.cpuBegin(label + ' fence poll');
       const status = gl.clientWaitSync(sync, 0, 0);
@@ -1617,6 +1617,13 @@ function createLightningReadback(gl, values, width, profiler, label)
         profiler.cpuEnd(label + ' fence wait failed');
       }
       if (status !== gl.WAIT_FAILED && status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
+        return null;
+      // A completed PBO download can still stall inside the driver (notably on
+      // tile-based mobile GPUs). Keep it staged while a flash is on screen so
+      // the synchronous driver cost cannot coincide with the strike's render.
+      // The fence remains signalled and the snapshot is consumed on a later
+      // quiet frame; no event data or GPU work is lost.
+      if (deferDownload && status !== gl.WAIT_FAILED)
         return null;
       // WAIT_FAILED is exceptional; retrieve the staged snapshot before falling
       // back to synchronous reads, so an accepted event is not retried twice.
@@ -13655,7 +13662,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gpuProfiler.cpuEnd('station readback poll');
         const powerLineStrikeDue = hasPowerLines && strikePollReady;
         gpuProfiler.cpuBegin('lightning readback poll');
-        let completedLightning = lightningReadback.poll();
+        let completedLightning = lightningReadback.poll(lightningActiveForFrame);
         gpuProfiler.cpuEnd('lightning readback poll');
         if (completedLightning && completedLightning.generation !== lightningReadbackGeneration)
           completedLightning = null; // a simulation reset superseded this snapshot
