@@ -12052,15 +12052,42 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // lightning-off keys without SINGLE_MRT_DISPLAY, which the runtime never asks for,
   // and left the real idle keys uncompiled. Urban, runway and vector display are not keys
   // any more (see realisticBandDefs), so these masks cover every map.
-  // The eight structural layouts (SINGLE_MRT, subsurface split, above-sky split) are built now,
+  // The eight structural layouts (SINGLE_MRT, subsurface split, above-sky split) are queued below,
   // with every visual feature on. Each one is a valid fallback for any frame with that layout,
   // so the frame always has something to draw while its exact key is queued.
+  const loadPrecompileQueue = [];
+  // Queued in this order: the terrain chooser's key first (it draws before any other), then the
+  // eight structural layouts. Each is a valid fallback for any frame with that layout while its exact key builds.
+  // The chooser draws one key (single MRT, no lightning, rods, cursor, power lines, subsurface split or
+  // above-sky split off). The structural builds below use rods, cursor and power on, so that key is
+  // not among them. Without it the first mouse move over the chooser compiled it mid-frame (~0.9 s on SwiftShader).
+  loadPrecompileQueue.push(() => getRealisticDisplayVariant(realisticBandDefs({
+    singleMrt: true, lightning: false, rods: false, cursor: false, power: false, canSplit: false, disableAboveSky: false
+  }), true));
   for (const singleMrt of [false, true])
     for (const canSplit of [false, true])
       for (const disableAboveSky of [false, true])
-        getRealisticDisplayVariant(realisticBandDefs({
+        loadPrecompileQueue.push(() => getRealisticDisplayVariant(realisticBandDefs({
           singleMrt, lightning: !singleMrt, rods: true, cursor: true, power: true, canSplit, disableAboveSky
-        }), true);
+        }), true));
+  // One load-time precompile per frame (see the boundary note above).
+  function pumpLoadPrecompile()
+  {
+    const job = loadPrecompileQueue.shift();
+    if (job) job();
+  }
+  // Runs the queue to empty, one job per animation frame. A timer caps each wait, so a background
+  // tab (where rAF is paused) still makes progress.
+  async function drainLoadPrecompile(bar)
+  {
+    const total = loadPrecompileQueue.length;
+    while (loadPrecompileQueue.length) {
+      pumpLoadPrecompile();
+      if (bar && bar.set && total > 0)
+        await bar.set(94 + Math.round(5 * (total - loadPrecompileQueue.length) / total), 'Preparing shaders');
+      await Promise.race([new Promise(r => requestAnimationFrame(r)), new Promise(r => setTimeout(r, 250))]);
+    }
+  }
   // The 48 keys a frame can request are queued and started two per frame, not all at load.
   // Only with KHR_parallel_shader_compile: a build's completion can then be polled without blocking.
   // Without it every queued build is a synchronous compile on the frame that commits it. Measured on
@@ -12226,10 +12253,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   }
   boundaryVariants[0] = baseBoundaryProgram;
   baseBoundaryProgram.__iterNumLoc = gl.getUniformLocation(baseBoundaryProgram, 'iterNum');
-  // Precompile every boundary variant at load time, so a tornado, strike, rod, precipitation or
-  // built-wall change during play never compiles one mid-frame (the spike this removes).
-  for (let key = 0; key < 32; key++)
-    selectBoundaryProgram(!!(key & 1), !!(key & 2), !!(key & 4), !!(key & 8), !!(key & 16));
+  // Precompile every boundary variant, so a tornado, strike, rod, precipitation or built-wall
+  // change during play never compiles one mid-frame. They are started one per frame by
+  // pumpLoadPrecompile(), not in one burst here: a burst of 32 starts stalled the terrain chooser.
+  // Measured on SwiftShader (12 s window): 79-84 frames with the burst, 545-559 when spread, and the
+  // largest stall fell from ~8.7 s to ~2.6 s. Until a variant is ready its lookup falls back to the
+  // full-feature program, as it does for any lazy variant.
+  for (let key = 1; key < 32; key++)
+    loadPrecompileQueue.push(() => selectBoundaryProgram(!!(key & 1), !!(key & 2), !!(key & 4), !!(key & 8), !!(key & 16)));
   gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'baseTex'), 0);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'waterTex'), 1);
@@ -12762,6 +12793,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const animationFrameCeiling = await measureAnimationFrameCeiling();
   let lastFpsSampleTime = performance.now();
   setInterval(calcFps, 1000); // log fps
+  // Start the rest of the load-time precompile queue here, one variant per frame, while the loading
+  // bar is still up. Left to draw(), these starts landed after the chooser appeared: they stalled
+  // the chooser and the first seconds of play (measured on SwiftShader: 2 gaps of ~0.6 s after the click,
+  // none on the previous build). The loader keeps animating; the chooser appears once every variant is started.
+  await drainLoadPrecompile(loadingBar);
   // The first bolt, just after the loading screen has gone. One worker, and it
   // starts a second late on purpose: the first frames are the expensive ones.
   setTimeout(startLightningTextureWorker, 1200);
@@ -13951,6 +13987,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       pumpLazyFragmentVariants();
       pumpRealisticBuildQueue();
+      pumpLoadPrecompile();
 
       const bandDefs = realisticBandDefs({
         singleMrt: singleMrtNow, lightning: lightningStateNeeded, rods: rodsActiveNow,
