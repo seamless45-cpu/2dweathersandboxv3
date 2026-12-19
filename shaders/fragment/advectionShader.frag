@@ -220,15 +220,15 @@ void main()
 
     float condensation;
 
-    // Ordinary weather condenses only inside a funnel (the boundary pass forms the funnel's own
-    // cloud there). Outside it, existing cloud evaporates back to vapour, and vapour above
-    // saturation is removed below, so humidity cannot pile up over the whole domain.
+    // Ordinary weather condenses only inside a funnel's zone (the boundary pass forms the funnel's
+    // own cloud there). Outside it no new cloud forms, but existing cloud and vapour are kept as
+    // they are: evaporation and vapour levels work as they did before the gate.
     float gate = funnelCondenseGate(texCoord);
 
-    if (gate < 0.5) {
-      condensation = -water[CLOUD] * 0.20;              // no ordinary condensation: cloud evaporates
-    } else if (overSaturation < 0.) {                   // evaporation
+    if (overSaturation < 0.) {                          // evaporation
       condensation = overSaturation * 0.20;             // evaporation is rapid
+    } else if (gate < 0.5) {                            // oversaturated outside a funnel: no new condensation
+      condensation = 0.0;
     } else {                                            // condensation
       condensation = overSaturation * condensationRate; // 0.002 0.25 amount of the oversaturated water vapor that slowly condences
     }
@@ -238,8 +238,6 @@ void main()
     base[TEMPERATURE] += dT;
     realTemp += dT;
     water[CLOUD] += condensation;
-    if (gate < 0.5)
-      water[TOTAL] = min(water[TOTAL], maxWater(realTemp)); // remove vapour above saturation outside funnels
 
 
     // float newCloudWater = water[CLOUD] + condensation;                             // slowly condence the oversaturated vapor
