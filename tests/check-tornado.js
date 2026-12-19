@@ -43,8 +43,8 @@ check('the contextmenu handler no longer fights the tornado tool',
   /'TOOL_TORNADO'\)\s*\n\s*e\.preventDefault\(\)/.test(appSource));
 check('placement refuses clicks in the high sky and caps active vortices',
   /const maxAirCells = Math\.max\(3, Math\.round\(sim_res_y \* 0\.05\)\); \/\/ refuse clicks in the high sky/.test(appSource) &&
-  /TORNADO_FUNNEL_LIMIT = 1;/.test(appSource) &&
-  /tornadoes\.length >= TORNADO_FUNNEL_LIMIT/.test(appSource));
+  /MAX_TORNADOES = 4/.test(appSource) &&
+  /tornadoes\.length >= MAX_TORNADOES/.test(appSource));
 check('placement requires real terrain under the axis',
   /function spawnTornado[\s\S]{0,600}?findTerrainSurfaceCell/.test(appSource));
 
