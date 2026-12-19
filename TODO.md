@@ -355,3 +355,11 @@
 - **Lag: partly characterised, not fixed.** On SwiftShader there is one stall of about 2.6–3.1 s on the first frame after "Simulation ready", before any click. The click-time `startSimulation` is light. Steady frames are a 17 ms median. This is most likely first-draw shader compile or a first readback, but no profile separates them. Needs a real-GPU `?gpuProfile=1` run, so no fix is claimed.
 - Checks: all `check-*` pass (check-shaders needed glslang under `node_modules`, now installed). `gpu-vapor-generator`, `gpu-tornado`, `gpu-tornado-damage` pass. `smoke-app-headless` with a tornado: 0 page errors.
 - Build bumped `.25` → `.26` in all 20 references.
+
+## December 19, 2026 (tornado twin funnel, build .31)
+- Symptom: after the cone fix a funnel still looked like two side-by-side funnels ("twin funnel").
+- Measured with `/tmp/probe/xsec.js`-style cross-sections (160 wide, 300 steps, strength 0.6): one funnel gives one cloud column, about 23 cells wide at the top. Two funnels 12 cells apart merge into one 32-cell mass with 2 or more blobs per row. At 8 cells the two merge into one column.
+- Cause: the duplicate-funnel guards were far narrower than a funnel footprint. Genesis refused a new funnel within 8 cells, manual placement within 4 cells. Both now use `TORNADO_MIN_SPACING_CELLS = 32`.
+- Check: `tests/tornado-spacing-headless.js` (real manual-placement path in the app, 600 wide). A funnel about 12 cells away is refused. A funnel about 40 cells away is accepted. With the old 4-cell guard the 12-cell case fails, so the test catches the bug.
+- Limit: the guard keeps funnels from overlapping but does not forbid a second funnel further away. Funnels 32 or more cells apart are still separate.
+- Checks: `check-*` in the regression set pass. `gpu-tornado`, `gpu-tornado-damage`, `gpu-tornado-gust`, `gpu-waterspout`, `gpu-tornado-condensation`, `gpu-vapor-generator` pass. `smoke-app-headless` exits 0 with 0 page errors.
