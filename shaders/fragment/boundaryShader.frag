@@ -566,7 +566,7 @@ void main()
         // Gust reach: the surface pull extends past the rotational influence
         // radius, out to TORNADO_GUST_REACH times it. Everything else stays
         // inside the influence radius.
-        float gustCells = TORNADO_GUST_REACH * influenceCells;
+        float gustCells = tornadoGustReachCells(strength, funnelSizeParam, vorticity);
         if (rCells > gustCells)
           continue;
         bool inCore = rCells <= influenceCells;

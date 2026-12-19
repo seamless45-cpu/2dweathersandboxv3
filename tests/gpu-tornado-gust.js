@@ -11,6 +11,7 @@
 // This is a single pass (no advection), so it measures the wind the funnel
 // imposes, not the cloud it grows.
 const fs = require('fs'), assert = require('assert'), {chromium} = require('playwright-core');
+const RMAX = 75; // the widest gust (5x the earlier area) reaches about 50 cells; measure past it
 
 const probe = ({src, cfg}) => {
 
@@ -132,10 +133,10 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
   try {
     const page = await browser.newPage();
     const configs = {
-      weak:   {strength: 0.3, fp: 0.5, steps: 60},
-      mid:    {strength: 0.6, fp: 0.5, steps: 60},
-      narrow: {strength: 0.6, fp: 0.25, steps: 60},
-      wide:   {strength: 0.6, fp: 0.8, steps: 60},
+      weak:   {W: 160, x: 80, rMax: RMAX, strength: 0.3, fp: 0.5, steps: 60},
+      mid:    {W: 160, x: 80, rMax: RMAX, strength: 0.6, fp: 0.5, steps: 60},
+      narrow: {W: 160, x: 80, rMax: RMAX, strength: 0.6, fp: 0.25, steps: 60},
+      wide:   {W: 160, x: 80, rMax: RMAX, strength: 0.6, fp: 0.8, steps: 60},
     };
     const runs = {};
     for (const [name, cfg] of Object.entries(configs)) {
@@ -143,11 +144,11 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
       // Inflow on the left flank, where the ambient wind already blows toward the
       // funnel. Its reach is measured against its own ambient value (the far field).
       const left = [];
-      for (let r = 0; r <= 30; r++) left.push(out.profile[r][1]);
-      const ambient = left[28];
+      for (let r = 0; r <= RMAX; r++) left.push(out.profile[r][1]);
+      const ambient = left[RMAX - 2];
       const peak = Math.max(...left.slice(1));
       let reach = 0;
-      for (let r = 1; r <= 30; r++) if (left[r] - ambient > 0.01) reach = r;
+      for (let r = 1; r <= RMAX; r++) if (left[r] - ambient > 0.01) reach = r;
       // Vorticity dvy/dx - dvx/dy at row 3, at the two flanks of the core.
       const V = new Map(out.vel.map(([x, y, vx, vy]) => [x + ',' + y, [vx, vy]]));
       const vort = x => {
@@ -167,11 +168,11 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
     // The gust fades smoothly from its peak to the ambient wind at its reach.
     for (const [name, r] of Object.entries(runs)) {
       let peakR = 1;
-      for (let i = 1; i <= 30; i++) if (r.left[i] > r.left[peakR]) peakR = i;
+      for (let i = 1; i <= RMAX; i++) if (r.left[i] > r.left[peakR]) peakR = i;
       for (let i = peakR; i < r.reach; i++)
         assert(r.left[i + 1] <= r.left[i] + 0.01, name + ': gust falls off smoothly at r=' + i);
       // Beyond the reach the wind is the ambient wind again.
-      for (let i = r.reach + 2; i <= 30; i++)
+      for (let i = r.reach + 2; i <= RMAX; i++)
         assert(Math.abs(r.left[i] - r.ambient) < 0.01, name + ': ambient beyond the gust at r=' + i);
     }
     // The base swirl is counter-clockwise (checked on the reference funnel, where r=3 is inside the core).
