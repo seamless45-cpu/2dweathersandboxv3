@@ -10271,8 +10271,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.29'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.29')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.28'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.28')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11377,7 +11377,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.29');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.28');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11652,14 +11652,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     let s = program.__advSynced;
     if (!s) {
       s = program.__advSynced = {};
-    }
-    if (s.vorticity !== guiControls.vorticity) {
-      gl.uniform1f(getUniformLoc(program, 'vorticity'), guiControls.vorticity); // funnel size scaling for the condensation gate
-      s.vorticity = guiControls.vorticity;
-    }
-    if (s.tornadoWrap !== guiControls.wrapHorizontally) {
-      gl.uniform1i(getUniformLoc(program, 'tornadoWrapHorizontally'), guiControls.wrapHorizontally ? 1 : 0);
-      s.tornadoWrap = guiControls.wrapHorizontally;
     }
     if (s.evapHeat !== guiControls.evapHeat) {
       gl.uniform1f(getUniformLoc(program, 'evapHeat'), guiControls.evapHeat);
@@ -13197,7 +13189,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             if (i === 0) gpuProfiler.end('boundary');
 
             // calc and apply advection
-            if (i === 0) uploadTornadoUniforms(advectionProgram, 11); // funnels gate ordinary condensation (same data as the boundary pass)
             gl.useProgram(advectionProgram);
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, baseTexture_0);
@@ -15207,7 +15198,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.29');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.28');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

@@ -52,16 +52,6 @@ float tornadoGustReachCells(float strength, float funnelSizeParam, float vort)
   return TORNADO_GUST_REACH * tornadoInfluenceCells(strength, funnelSizeParam, vort);
 }
 
-// Condensation reach of one funnel, in cells. Ordinary weather may condense only inside this
-// radius (the advection pass gates on it). It is the influence radius at the largest condensation
-// scale the boundary pass applies to a funnel (1 + 0.35, see condensationScale there), so the
-// funnel's own condensation zone is never cut off by the gate.
-#define TORNADO_CONDENSE_SCALE_MAX 1.35
-float tornadoCondenseReachCells(float strength, float funnelSizeParam, float vort)
-{
-  return TORNADO_CONDENSE_SCALE_MAX * tornadoInfluenceCells(strength, funnelSizeParam, vort);
-}
-
 // Surface wind of one funnel at horizontal distance rCells from its axis, in raw velocity units.
 // This is the Rankine tangential profile the boundary forcing uses, evaluated at the ground and
 // with the same funnel-size and vorticity scaling, so the wind that bends trees and breaks

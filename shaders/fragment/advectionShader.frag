@@ -58,13 +58,6 @@ layout(location = 2) out ivec4 wall;
 
 uniform vec2 resolution;
 
-// Funnels (the same data the boundary pass reads). Ordinary condensation is gated to inside a funnel.
-uniform sampler2D tornadoDataTex;
-uniform int tornadoCount;
-uniform bool tornadoWrapHorizontally;
-uniform vec4 tornadoFunnelSizes;
-uniform float vorticity;
-
 vec2 texelSize;
 
 // The vertical temperature/water/velocity profiles are stored in a 504 x 4
@@ -97,31 +90,6 @@ float getRealWorldSounding_Vel(int y) {
 }
 
 #include "common.glsl"
-
-// 1 when the cell lies in a funnel's condensation zone (inside its column and within its
-// condensation reach), 0 otherwise. Ordinary weather does not condense anywhere else.
-float funnelCondenseGate(vec2 tc)
-{
-  for (int i = 0; i < tornadoCount; i++) {
-    vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
-    float strength = clamp(tornado.z, 0.0, 1.0);
-    if (strength < 0.02)
-      continue;
-    float baseY = tornado.y;
-    float columnCells = max((tornado.w - baseY) * resolution.y, 1.0);
-    float dyCells = (tc.y - baseY) * resolution.y;
-    if (dyCells < -0.5 || dyCells > columnCells + 2.0)
-      continue;
-    float dx = tc.x - tornado.x;
-    float dxCells = (tornadoWrapHorizontally ? mod(dx + 0.5, 1.0) - 0.5 : dx) * resolution.x;
-    float funnelSizeParam = i == 0 ? tornadoFunnelSizes.x
-                          : (i == 1 ? tornadoFunnelSizes.y
-                          : (i == 2 ? tornadoFunnelSizes.z : tornadoFunnelSizes.w));
-    if (abs(dxCells) <= tornadoCondenseReachCells(strength, funnelSizeParam, vorticity))
-      return 1.0;
-  }
-  return 0.0;
-}
 
 void main()
 {
@@ -220,14 +188,7 @@ void main()
 
     float condensation;
 
-    // Ordinary weather condenses only inside a funnel (the boundary pass forms the funnel's own
-    // cloud there). Outside it, existing cloud evaporates back to vapour, and vapour above
-    // saturation is removed below, so humidity cannot pile up over the whole domain.
-    float gate = funnelCondenseGate(texCoord);
-
-    if (gate < 0.5) {
-      condensation = -water[CLOUD] * 0.20;              // no ordinary condensation: cloud evaporates
-    } else if (overSaturation < 0.) {                   // evaporation
+    if (overSaturation < 0.) {                          // evaporation
       condensation = overSaturation * 0.20;             // evaporation is rapid
     } else {                                            // condensation
       condensation = overSaturation * condensationRate; // 0.002 0.25 amount of the oversaturated water vapor that slowly condences
@@ -238,8 +199,6 @@ void main()
     base[TEMPERATURE] += dT;
     realTemp += dT;
     water[CLOUD] += condensation;
-    if (gate < 0.5)
-      water[TOTAL] = min(water[TOTAL], maxWater(realTemp)); // remove vapour above saturation outside funnels
 
 
     // float newCloudWater = water[CLOUD] + condensation;                             // slowly condence the oversaturated vapor
