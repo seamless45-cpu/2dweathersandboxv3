@@ -59,8 +59,17 @@ check('without parallel shader compile, the 48 realistic band keys are not pre-q
   /for \(let mask = 0; mask < 16; mask\+\+\) \{\s*if \(!parallelShaderCompileExt\) break;/.test(app) &&
   /if \(!starting && !lazyFragmentVariants\.has\('real:' \+ key\)\) \{\s*queueRealisticBuild\(defs, true\);/.test(app));
 
-check('the eight structural realistic layouts are built at load, so a fallback always exists for any frame',
-  /for \(const singleMrt of \[false, true\]\)\s*for \(const canSplit of \[false, true\]\)\s*for \(const disableAboveSky of \[false, true\]\)\s*getRealisticDisplayVariant\(realisticBandDefs\(\{\s*singleMrt, lightning: !singleMrt, rods: true, cursor: true, power: true, canSplit, disableAboveSky\s*\}\), true\);/.test(app));
+check('the eight structural realistic layouts are queued at load, and draw() starts one per frame',
+  /for \(const singleMrt of \[false, true\]\)\s*for \(const canSplit of \[false, true\]\)\s*for \(const disableAboveSky of \[false, true\]\)\s*loadPrecompileQueue\.push\(\(\) => getRealisticDisplayVariant\(/.test(app) &&
+  /function pumpLoadPrecompile\(\)\s*\{\s*const job = loadPrecompileQueue\.shift\(\);\s*if \(job\) job\(\);\s*\}/.test(app) &&
+  /pumpRealisticBuildQueue\(\);\s*\n\s*pumpLoadPrecompile\(\);/.test(app));
+
+check('the terrain chooser key is queued before the structural layouts, so it is the first load-time build',
+  (() => {
+    const chooser = app.indexOf('loadPrecompileQueue.push(() => getRealisticDisplayVariant(realisticBandDefs({\n    singleMrt: true, lightning: false, rods: false, cursor: false, power: false');
+    const structural = app.indexOf('for (const singleMrt of [false, true])', chooser);
+    return chooser > 0 && structural > chooser;
+  })());
 
 check('the realistic fallback keeps the attachment layout: SINGLE_MRT and the structural flags must match the frame',
   /const STRUCTURAL_REALISTIC_DEFS = \['SINGLE_MRT_DISPLAY', 'SUBSURFACE_ONLY_DISPLAY', 'DISABLE_SUBSURFACE_DISPLAY', 'DISABLE_ABOVE_SKY_DISPLAY'\];/.test(app) &&
@@ -73,8 +82,19 @@ check('the subsurface startup programs are still built synchronously (they are u
   /const subsurfaceDisplayProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY'\], true\);/.test(app) &&
   /const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY'\], true\);/.test(app));
 
-check('every boundary variant (32), advection variant (16) and sky variant (4) is built at load time',
-  /for \(let key = 0; key < 32; key\+\+\)\s*\n\s*selectBoundaryProgram\(/.test(app) &&
+check('every boundary variant (1-31) is queued at load, one started per frame (key 0 is the base program)',
+  /for \(let key = 1; key < 32; key\+\+\)\s*\n\s*loadPrecompileQueue\.push\(\(\) => selectBoundaryProgram\(/.test(app));
+
+check('the load-time queue is drained under the loading bar, before draw() is first requested (draw reads state declared later)',
+  (() => {
+    const drain = app.indexOf('await drainLoadPrecompile(loadingBar);');
+    const done = app.indexOf("await loadingBar.set(100, 'Simulation ready');");
+    const firstDraw = app.indexOf('requestAnimationFrame(draw);');
+    return drain > 0 && done > drain && firstDraw > drain && /async function drainLoadPrecompile\(bar\)/.test(app) &&
+      /await Promise\.race\(\[new Promise\(r => requestAnimationFrame\(r\)\), new Promise\(r => setTimeout\(r, 250\)\)\]\);/.test(app);
+  })());
+
+check('advection variant (16) and sky variant (4) are still built at load time',
   /for \(let key = 0; key < 16; key\+\+\) \/\/ every advection variant, at load time\s*\n\s*selectAdvectionProgram\(/.test(app) &&
   /for \(let key = 0; key < 4; key\+\+\)\s*\n\s*selectSkyBackgroundDisplayProgram\(/.test(app));
 
