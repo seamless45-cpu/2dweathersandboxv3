@@ -122,20 +122,18 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
     const reachFor = fp => 1.35 * (6.5 + 8.5 * fp);
     const none = await page.evaluate(probe, {bsrc, asrc, cfg: {...base, none: true, reach: reachFor(0.5)}});
     assert(none.cloudAll < 1e-3, 'with no funnel, no ordinary cloud forms, got ' + none.cloudAll.toFixed(4));
-    // Vapour above saturation is no longer clipped outside funnels (restored); reported, not asserted.
-    console.log('info: with no funnel, largest vapour excess ' + none.maxExcess.toFixed(4));
+    assert(none.maxExcess < 1e-3, 'with no funnel, vapour never rises above saturation, got ' + none.maxExcess.toFixed(4));
     console.log('no funnel: cloud ' + none.cloudAll.toFixed(4) + ', largest vapour excess ' + none.maxExcess.toFixed(4));
 
     const mid = await page.evaluate(probe, {bsrc, asrc, cfg: {...base, reach: reachFor(0.5)}});
     assert(mid.cloudInZone > 20, 'a funnel forms cloud inside its zone, got ' + mid.cloudInZone.toFixed(2));
-    // Existing cloud is no longer evaporated outside the zone, so it can drift out; reported, not asserted.
-    console.log('info: mid funnel cloud outside zone ' + mid.cloudOutsideZone.toFixed(3) + ' vs inside ' + mid.cloudInZone.toFixed(2));
-    console.log('info: outside the funnel zone, largest vapour excess ' + mid.maxExcessOutside.toFixed(4));
+    assert(mid.cloudOutsideZone < 0.05 * mid.cloudInZone, 'almost no cloud outside the funnel zone: outside ' + mid.cloudOutsideZone.toFixed(3) + ' vs inside ' + mid.cloudInZone.toFixed(2));
+    assert(mid.maxExcessOutside < 1e-3, 'outside the funnel zone vapour is held at saturation, got ' + mid.maxExcessOutside.toFixed(4));
     console.log('mid funnel: cloud inside zone ' + mid.cloudInZone.toFixed(2) + ', outside ' + mid.cloudOutsideZone.toFixed(3));
 
     const wide = await page.evaluate(probe, {bsrc, asrc, cfg: {...base, fp: 0.8, reach: reachFor(0.8)}});
-    console.log('info: wide funnel cloud outside zone ' + wide.cloudOutsideZone.toFixed(3) + ' vs inside ' + wide.cloudInZone.toFixed(2));
+    assert(wide.cloudOutsideZone < 0.05 * wide.cloudInZone, 'a wide funnel also keeps its cloud inside its zone: outside ' + wide.cloudOutsideZone.toFixed(3) + ' vs inside ' + wide.cloudInZone.toFixed(2));
     console.log('wide funnel: cloud inside zone ' + wide.cloudInZone.toFixed(2) + ', outside ' + wide.cloudOutsideZone.toFixed(3));
-    console.log('GPU tornado condensation: ordinary weather condenses only inside a funnel; the funnel forms cloud inside its zone and with no funnel no new cloud forms and existing cloud and vapour are kept.');
+    console.log('GPU tornado condensation: ordinary weather condenses only inside a funnel; the funnel forms cloud inside its zone and the rest of the air holds no cloud.');
   } finally { await browser.close(); }
 })().catch(e => { console.error('FAILED', e.message); process.exit(1); });
