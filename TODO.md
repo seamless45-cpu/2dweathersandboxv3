@@ -363,3 +363,11 @@
 - Check: `tests/tornado-spacing-headless.js` (real manual-placement path in the app, 600 wide). A funnel about 12 cells away is refused. A funnel about 40 cells away is accepted. With the old 4-cell guard the 12-cell case fails, so the test catches the bug.
 - Limit: the guard keeps funnels from overlapping but does not forbid a second funnel further away. Funnels 32 or more cells apart are still separate.
 - Checks: `check-*` in the regression set pass. `gpu-tornado`, `gpu-tornado-damage`, `gpu-tornado-gust`, `gpu-waterspout`, `gpu-tornado-condensation`, `gpu-vapor-generator` pass. `smoke-app-headless` exits 0 with 0 page errors.
+
+## December 19, 2026 (tornado twin, round 2: one funnel at a time, build .32)
+- Symptom: after #249 the user still saw two funnels side by side. The reproduction was manual placement with the Tornado tool and default settings (2000 x 300 grid).
+- Cause: #249 refused a new funnel only within 32 cells. Two funnels 40 cells apart were still accepted (count=2 at 600 wide). On the 2000-cell default grid, 32 cells is only a few pixels on screen, so any second funnel placed nearby reads as a twin.
+- Fix: `TORNADO_FUNNEL_LIMIT = 1`. Genesis and manual placement refuse a new funnel while one is standing. Remove the first to place another. The spacing guard is gone. `MAX_TORNADOES` stays as the GPU buffer size.
+- Check: `tests/tornado-single-funnel-headless.js` (replaces the spacing test). At 600 wide and at the 2000 default: a second funnel 12 and 40 cells away is refused; after removal, one 40 cells away is accepted.
+- Limit: a default-setup run has no convection, so the funnel shape itself was not visually checked in a storm. The user reports two funnels side by side with default settings; that is what the new test covers.
+- Checks: all `check-*` in the regression set pass, including `check-shaders` after making the glslang binary executable. `gpu-tornado`, `gpu-tornado-damage`, `gpu-tornado-gust`, `gpu-waterspout`, `gpu-tornado-condensation`, `gpu-vapor-generator` pass. `smoke-app-headless` exits 0 with 0 page errors.
