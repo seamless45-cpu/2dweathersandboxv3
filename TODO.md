@@ -355,3 +355,10 @@
 - **Lag: partly characterised, not fixed.** On SwiftShader there is one stall of about 2.6–3.1 s on the first frame after "Simulation ready", before any click. The click-time `startSimulation` is light. Steady frames are a 17 ms median. This is most likely first-draw shader compile or a first readback, but no profile separates them. Needs a real-GPU `?gpuProfile=1` run, so no fix is claimed.
 - Checks: all `check-*` pass (check-shaders needed glslang under `node_modules`, now installed). `gpu-vapor-generator`, `gpu-tornado`, `gpu-tornado-damage` pass. `smoke-app-headless` with a tornado: 0 page errors.
 - Build bumped `.25` → `.26` in all 20 references.
+
+## December 19, 2026 (tornado reverted to PR #235, build .34)
+- Request: revert the tornado back to PR #235 (merged as 15e1192).
+- Reverted (in reverse order): #251, #250, #249, #248, #247, #246, #245, #241, #240. Each revert is its own commit on this branch.
+- Kept, not tornado physics: #236 (start-up no longer blocked if the tornado rating shader fails), #237 (super land; asynchronous tornado click placement, a lag fix), #238, #239, #242, #243, #244 (lag and placement fixes, vapour threshold A/B, precompile).
+- Known consequences: the tornado runaway fix (#240, unit 15 clobber) and the vapour-spread fix (#241) are reverted, so those bugs are back.
+- Checks: static `check-*` in the regression set pass (check-tornado includes the #236 start-up check). `gpu-tornado`, `gpu-tornado-damage`, `gpu-waterspout`, `gpu-vapor-generator` pass. `smoke-app-headless` exits 0 with 0 page errors. Tests added after #235 for the reverted PRs were removed by the reverts.
