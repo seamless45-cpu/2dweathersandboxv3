@@ -55,6 +55,10 @@ check('unbuilt realistic band keys are queued, never compiled inside a frame; bu
   /while \(realisticBuildQueue\.length && started < REALISTIC_BUILDS_PER_FRAME\)/.test(app) &&
   /pumpLazyFragmentVariants\(\);\s*pumpRealisticBuildQueue\(\);/.test(app));
 
+check('without parallel shader compile, the 48 realistic band keys are not pre-queued: each is built on first use',
+  /for \(let mask = 0; mask < 16; mask\+\+\) \{\s*if \(!parallelShaderCompileExt\) break;/.test(app) &&
+  /if \(!starting && !lazyFragmentVariants\.has\('real:' \+ key\)\) \{\s*queueRealisticBuild\(defs, true\);/.test(app));
+
 check('the eight structural realistic layouts are built at load, so a fallback always exists for any frame',
   /for \(const singleMrt of \[false, true\]\)\s*for \(const canSplit of \[false, true\]\)\s*for \(const disableAboveSky of \[false, true\]\)\s*getRealisticDisplayVariant\(realisticBandDefs\(\{\s*singleMrt, lightning: !singleMrt, rods: true, cursor: true, power: true, canSplit, disableAboveSky\s*\}\), true\);/.test(app));
 

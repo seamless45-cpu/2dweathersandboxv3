@@ -596,6 +596,10 @@ var lastClockTextKey = '';            // DOM clock only re-renders when visible 
 var simDateTime;
 
 var SETUP_MODE = false;
+// Setup brightens the preview with post exposure. Terrain HDR reaches about 6 on the tallest hills,
+// and 50x pushed those crests to clipped white with a red fringe (a phone GPU showed it). 8 keeps the
+// terrain readable without clipping the crests. Read only by the setup branches.
+const SETUP_POST_EXPOSURE = 8.0;
 
 var loadingBar;
 var cam;
@@ -12058,7 +12062,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           singleMrt, lightning: !singleMrt, rods: true, cursor: true, power: true, canSplit, disableAboveSky
         }), true);
   // The 48 keys a frame can request are queued and started two per frame, not all at load.
+  // Only with KHR_parallel_shader_compile: a build's completion can then be polled without blocking.
+  // Without it every queued build is a synchronous compile on the frame that commits it. Measured on
+  // a driver without the extension: all 76 blocking status queries after the click came from this
+  // queue (pumpRealisticBuildQueue -> getRealisticDisplayVariant -> lazyFragmentVariant), 2 builds per
+  // frame for ~30 frames, most of them for keys nothing draws. There the keys are queued on first
+  // use instead (getRealisticDisplayVariant's unbuilt path), and the frame draws the layout-matched
+  // fallback while that one key builds.
   for (let mask = 0; mask < 16; mask++) {
+    if (!parallelShaderCompileExt) break;
     const lightning = (mask & 1) !== 0, rods = (mask & 2) !== 0;
     const cursor = (mask & 4) !== 0, power = (mask & 8) !== 0;
     // The frame sets canSplit only with the cursor off (its key drops the subsurface split when
@@ -14148,7 +14160,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         guiControls.motionBlurEnabled,
         bloomActiveThisFrame
       );
-      const targetPostExposure = SETUP_MODE ? 50.0 : ((cursorType != 0 && cursorType < 4.0 && !sunIsUp) ? 2.0 : guiControls.exposure);
+      const targetPostExposure = SETUP_MODE ? SETUP_POST_EXPOSURE : ((cursorType != 0 && cursorType < 4.0 && !sunIsUp) ? 2.0 : guiControls.exposure);
       gl.useProgram(postProcessingProgram);
       if (postExposureCache.get(postProcessingProgram) !== targetPostExposure) {
         gl.uniform1f(getUniformLoc(postProcessingProgram, 'exposure'), targetPostExposure);
@@ -14206,7 +14218,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.uniform2f(getUniformLoc(postProcessingProgram, 'motionBlurAspects'), sim_aspect, canvas_aspect);
 
       if (SETUP_MODE) {
-        gl.uniform1f(getUniformLoc(postProcessingProgram, 'exposure'), 50.0);
+        gl.uniform1f(getUniformLoc(postProcessingProgram, 'exposure'), SETUP_POST_EXPOSURE);
       }
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); // null is canvas
