@@ -372,11 +372,15 @@ void main()
       feedback[HEAT] -= subli * meltingHeat;
 
       // Update position
+      // Hailstones are dense ice with inertia: they follow the air far less than rain or
+      // snow, and fall at their own terminal speed (faster, since drag on a solid stone
+      // is small against its weight). Rain and snow keep the upstream rule unchanged.
+      float hailness = smoothstep(0.55, 0.85, newDensity);
       // move with air    * 2. because droplet position goes from -1. to 1
-      newPos += base.xy / resolution * 2.;
+      newPos += base.xy / resolution * 2. * mix(1.0, 0.45, hailness);
 
       // Upstream niels747 fall speed (proportionate to density and particle radius)
-      newPos.y -= fallSpeed * newDensity * sqrt(totalMass / surfaceArea);
+      newPos.y -= fallSpeed * newDensity * sqrt(totalMass / surfaceArea) * mix(1.0, 1.9, hailness);
 
       newPos.x = mod(newPos.x + 1., 2.) - 1.; // wrap horizontal position around map edges
 
