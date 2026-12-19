@@ -231,25 +231,17 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
     assert(result.weakTree < 55, 'a weak funnel does not bend trees (<55 mph), got ' + result.weakTree.toFixed(1));
     assert(result.weakBuilding < 105, 'a weak funnel does not damage buildings (<105 mph), got ' + result.weakBuilding.toFixed(1));
     assert(result.rodNear > 0, 'a rod inside the funnel is rated by the wind at its foot, got ' + result.rodNear.toFixed(1));
-    // The gust reaches TORNADO_GUST_REACH times the influence radius, past this
-    // 32-cell grid, so a rod 15 cells out is still in the gust. It is rated, and
-    // less than one at the funnel's foot (the gust fades with distance).
-    assert(result.rodFar > 0 && result.rodFar < result.rodNear, 'a rod in the gust is rated, less than one at the foot, got ' + result.rodFar + ' vs ' + result.rodNear);
+    assert(result.rodFar === 0, 'a rod outside the funnel is not rated, got ' + result.rodFar);
 
     // Wind: the funnel's surface wind is strong and points inward; ambient wind is untouched.
     assert(result.vxLeft > 0.2, 'left flank accelerates toward the axis to a strong wind, got ' + result.vxLeft.toFixed(3));
     assert(result.vxRight < -0.2, 'right flank accelerates toward the axis to a strong wind, got ' + result.vxRight.toFixed(3));
-    // The gust pulls the air at the funnel's edge in toward the axis; the change
-    // is bounded by the gust speed there (under the 0.6 raw cap), not a runaway.
-    assert(Math.abs(result.vxFarDelta) < 0.3, 'ambient wind at the gust edge changes only by the gust, delta ' + result.vxFarDelta);
+    assert(Math.abs(result.vxFarDelta) < 1e-6, 'ambient wind far from the funnel matches the no-funnel control, delta ' + result.vxFarDelta);
 
     // Damage: trees bend, some are uprooted, and the far tree is safe.
     assert(result.treesBentCore >= 1, 'trees in the funnel bend, got ' + result.treesBentCore);
     assert(result.uprootedLong >= 1, 'trees in the violent core are uprooted, got ' + result.uprootedLong);
-    // With the gust at 5x the earlier area, a tree 12 cells out is inside the gust
-    // and takes its wind (about 94 mph at strength 1.0, so it can be uprooted: 15).
-    // Vegetation under 100 means the gust damaged it.
-    assert(result.farTreeVeg < 100, 'a tree inside the gust takes its wind, got ' + result.farTreeVeg);
+    assert.equal(result.farTreeVeg, 100, 'a tree outside the funnel is untouched, got ' + result.farTreeVeg);
     assert(result.destroyedCore >= 1, 'buildings in the violent core are sometimes destroyed, got ' + result.destroyedCore);
     assert.equal(result.farUrbanType, 4, 'a building outside the funnel is untouched');
     console.log('GPU tornado damage: rating, wind, tree damage, and building destruction checks passed');

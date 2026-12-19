@@ -96,11 +96,8 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
       // updraft on the axis vs off-axis, low vs high (stretching with height)
       const updraftLowAxis = d(big.baseOut, ctl.baseOut, 16, 2, 1);
       const updraftHighAxis = d(big.baseOut, ctl.baseOut, 16, 7, 1);
-      // The base swirl is a rotation, so its vertical part is antisymmetric
-      // across the axis (up on one flank, down on the other). The updraft is
-      // the symmetric part, so the flank and skirt are averaged over both sides.
-      const updraftLowFlank = 0.5 * (d(big.baseOut, ctl.baseOut, 12, 2, 1) + d(big.baseOut, ctl.baseOut, 20, 2, 1)); // core edge (r ~ 4.5 < coreRadius 5.2)
-      const updraftSkirt = 0.5 * (d(big.baseOut, ctl.baseOut, 8, 2, 1) + d(big.baseOut, ctl.baseOut, 24, 2, 1));     // skirt (r ~ 8.5, 1/r regime)
+      const updraftLowFlank = d(big.baseOut, ctl.baseOut, 12, 2, 1);   // core edge (r ~ 4.5 < coreRadius 5.2)
+      const updraftSkirt = d(big.baseOut, ctl.baseOut, 8, 2, 1);       // skirt (r ~ 8.5, 1/r regime)
       // Rankine shape: inflow grows into the core, decays in the skirt
       const inflowR1 = d(big.baseOut, ctl.baseOut, 16-2, 2, 0);   // |dx|=2.5, core
       const inflowR4 = d(big.baseOut, ctl.baseOut, 16-4, 2, 0);   // |dx|=4.5, core edge
@@ -112,8 +109,7 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
       const smokeFar = d(big.waterOut, ctl.waterOut, 2, 2, 3);
       // beyond the funnel top: zero force
       const aboveTop = d(big.baseOut, ctl.baseOut, 16, 11, 1);
-      // the gust reaches 1.5x the influence radius and fades out smoothly; the
-      // far field outside the rotation is only moved by that gust
+      // and nothing leaks into the far field at all
       const farDelta = Math.max(...[...Array(W*H)].map((_,idx) => {
         const x = idx % W, y = Math.floor(idx / W);
         if (Math.abs(x - 16) <= 11 && y >= 2 && y <= 10) return 0; // inside the circulation
@@ -145,9 +141,7 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
     assert(Math.abs(result.smokeHigh) < 1e-6, 'no debris above the tip band, got ' + result.smokeHigh);
     assert(Math.abs(result.smokeFar) < 1e-6, 'no debris far from the axis, got ' + result.smokeFar);
     assert(Math.abs(result.aboveTop) < 1e-6, 'no ghost updraft above the funnel top, got ' + result.aboveTop);
-    // The gust (1.5x influence) pulls the far field by the gust speed, which fades
-    // to zero at its reach. At this grid size the reach covers the whole row.
-    assert(result.farDelta < 0.06, 'the far field only feels the fading gust, worst delta ' + result.farDelta);
+    assert(result.farDelta < 1e-6, 'the far field is untouched, worst delta ' + result.farDelta);
     assert(result.ghostDelta < 1e-7, 'a strength-0 slot injects absolutely nothing, worst delta ' + result.ghostDelta);
     console.log('GPU tornado: Rankine profile, inflow convergence, stretching, cyclostrophic suction, debris and far-field checks passed');
   } finally { await browser.close(); }

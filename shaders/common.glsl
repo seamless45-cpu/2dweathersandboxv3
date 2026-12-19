@@ -10,77 +10,32 @@ precision highp isampler2D;
 // violent funnels (about 185 mph at 40 m cells) well inside the stable range.
 #define TORNADO_MAX_WIND_RAW 0.60
 
-// Gust reach, as a multiple of the funnel's live rotational influence radius (size, growth and
-// vorticity). The surface gust that pulls air toward the funnel reaches this far. It is tuned so
-// the visible gust (wind above ambient by 0.01 along a flank) covers 5x the area of the previous
-// 1.5x reach: the visible radius went from 12 to 26.8 cells for a mid funnel (sqrt(5) = 2.24x).
-#define TORNADO_GUST_REACH 3.75
-
-// Funnel size growth, 0 (no funnel) to 1 (mature). A positive funnel-size morphology value sets
-// the width directly; otherwise the width follows the EF strength.
-float tornadoGrowth(float s, float funnelSizeParam)
-{
-  return funnelSizeParam > 0.0
-    ? mix(0.18 * funnelSizeParam, clamp(funnelSizeParam, 0.08, 1.0), smoothstep(0.02, 0.14, s))
-    : smoothstep(0.15, 0.85, s);
-}
-
-// Vorticity scaling of the funnel's width and of its peak wind (the boundary forcing uses the same).
-float tornadoVortSizeBoost(float vort)
-{
-  float f = clamp(vort / 0.005, 0.0, 4.0);
-  return f <= 1.0 ? mix(0.82, 1.0, f) : mix(1.0, 1.45, clamp((f - 1.0) / 3.0, 0.0, 1.0));
-}
-
-float tornadoVortStrengthMult(float vort)
-{
-  float f = clamp(vort / 0.005, 0.0, 4.0);
-  return f <= 1.0 ? mix(0.85, 1.0, f) : mix(1.0, 1.45, clamp((f - 1.0) / 3.0, 0.0, 1.0));
-}
-
-// Rotational influence radius of one funnel, in cells: the radius the core updraft and the
-// condensation act within. A bigger funnel has a bigger influence radius.
-float tornadoInfluenceCells(float strength, float funnelSizeParam, float vort)
-{
-  float g = tornadoGrowth(clamp(strength, 0.0, 1.0), funnelSizeParam);
-  return (funnelSizeParam > 0.0 ? mix(6.5, 15.0, g) : mix(5.2, 11.3, g)) * tornadoVortSizeBoost(vort);
-}
-
-// Gust reach of one funnel, in cells: the surface inflow that the funnel sucks in extends this far.
-float tornadoGustReachCells(float strength, float funnelSizeParam, float vort)
-{
-  return TORNADO_GUST_REACH * tornadoInfluenceCells(strength, funnelSizeParam, vort);
-}
-
-// Condensation reach of one funnel, in cells. Ordinary weather may condense only inside this
-// radius (the advection pass gates on it). It is the influence radius at the largest condensation
-// scale the boundary pass applies to a funnel (1 + 0.35, see condensationScale there), so the
-// funnel's own condensation zone is never cut off by the gate.
-#define TORNADO_CONDENSE_SCALE_MAX 1.35
-float tornadoCondenseReachCells(float strength, float funnelSizeParam, float vort)
-{
-  return TORNADO_CONDENSE_SCALE_MAX * tornadoInfluenceCells(strength, funnelSizeParam, vort);
-}
-
-// Surface wind of one funnel at horizontal distance rCells from its axis, in raw velocity units.
-// This is the Rankine tangential profile the boundary forcing uses, evaluated at the ground and
-// with the same funnel-size and vorticity scaling, so the wind that bends trees and breaks
-// buildings and the wind that the damage rating reads are one and the same. The peak scales with
-// the funnel's strength; the gust reaches TORNADO_GUST_REACH times the influence radius and fades
-// to zero smoothly across its outer 45%, so there is no hard edge. Returns 0 outside the gust.
+// Surface wind of one funnel at horizontal distance rCells from its axis, in raw
+// velocity units. This is the Rankine tangential profile the boundary forcing
+// uses, evaluated at the ground and with the same funnel-size and vorticity
+// scaling, so the wind that bends trees and breaks buildings and the wind that
+// the damage rating reads are one and the same. Returns 0 outside the funnel.
 float tornadoSurfaceRaw(float strength, float rCells, float funnelSizeParam, float vort)
 {
   float s = clamp(strength, 0.0, 1.0);
-  float reach = tornadoGustReachCells(s, funnelSizeParam, vort);
-  if (rCells > reach)
+  float vortFactor = clamp(vort / 0.005, 0.0, 4.0);
+  float vortSizeBoost = vortFactor <= 1.0
+    ? mix(0.82, 1.0, vortFactor)
+    : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
+  float vortStrengthMult = vortFactor <= 1.0
+    ? mix(0.85, 1.0, vortFactor)
+    : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
+  float growth = funnelSizeParam > 0.0
+    ? mix(0.18 * funnelSizeParam, clamp(funnelSizeParam, 0.08, 1.0), smoothstep(0.02, 0.14, s))
+    : smoothstep(0.15, 0.85, s);
+  float baseCore = (funnelSizeParam > 0.0 ? mix(2.2, 7.2, growth) : mix(1.4, 5.0, growth)) * vortSizeBoost;
+  float influence = (funnelSizeParam > 0.0 ? mix(6.5, 15.0, growth) : mix(5.2, 11.3, growth)) * vortSizeBoost;
+  if (rCells > influence)
     return 0.0;
-  float growth = tornadoGrowth(s, funnelSizeParam);
-  float baseCore = (funnelSizeParam > 0.0 ? mix(2.2, 7.2, growth) : mix(1.4, 5.0, growth)) * tornadoVortSizeBoost(vort);
   float coreRadius = baseCore * (funnelSizeParam > 0.0 ? 0.78 : 0.86); // surface taper
-  float vmax = strength * tornadoVortStrengthMult(vort);
+  float vmax = strength * vortStrengthMult;
   float v = vmax * (rCells < coreRadius ? rCells / coreRadius : coreRadius / max(rCells, coreRadius));
-  float fade = 1.0 - smoothstep(0.55 * reach, reach, rCells);
-  return min(v * 0.85, TORNADO_MAX_WIND_RAW) * fade; // 0.85: the radial inflow speed at the ground
+  return min(v * 0.85, TORNADO_MAX_WIND_RAW); // 0.85: the radial inflow speed at the ground
 }
 
 

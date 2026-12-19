@@ -43,8 +43,8 @@ check('the contextmenu handler no longer fights the tornado tool',
   /'TOOL_TORNADO'\)\s*\n\s*e\.preventDefault\(\)/.test(appSource));
 check('placement refuses clicks in the high sky and caps active vortices',
   /const maxAirCells = Math\.max\(3, Math\.round\(sim_res_y \* 0\.05\)\); \/\/ refuse clicks in the high sky/.test(appSource) &&
-  /TORNADO_FUNNEL_LIMIT = 1;/.test(appSource) &&
-  /tornadoes\.length >= TORNADO_FUNNEL_LIMIT/.test(appSource));
+  /MAX_TORNADOES = 4/.test(appSource) &&
+  /tornadoes\.length >= MAX_TORNADOES/.test(appSource));
 check('placement requires real terrain under the axis',
   /function spawnTornado[\s\S]{0,600}?findTerrainSurfaceCell/.test(appSource));
 
@@ -147,8 +147,7 @@ check('the funnel is pressure-deficit condensation of the local water vapor',
   /float uncondensed = max\(water\[TOTAL\] - water\[CLOUD\], 0\.0\);/.test(boundaryShader) &&
   /float satCapacity = maxWater\(realTemp\);/.test(boundaryShader) &&
   /float dryness = clamp\(\(water\[TOTAL\] - 0\.90 \* satCapacity\) \/ max\(0\.60 \* satCapacity, 1e-3\), 0\.0, 1\.0\);/.test(boundaryShader) &&
-  /float condense = min\(strength \* core \* dryness \* condenseRate \* condenseRoom, uncondensed\);/.test(boundaryShader) &&
-  /float rainOut = water\[CLOUD\] \* 0\.05/.test(boundaryShader) &&
+  /float condense = min\(strength \* core \* dryness \* condenseRate, uncondensed\);/.test(boundaryShader) &&
   /water\[CLOUD\] \+= condense;/.test(boundaryShader));
 check('the vortex condensation is a small fraction of the background over-saturation path (no cloud pump-up)',
   /const float condenseRate = 0\.004;/.test(boundaryShader) &&
@@ -158,11 +157,10 @@ check('the vortex condensation is a small fraction of the background over-satura
   !/0\.30 \* satCapacity/.test(boundaryShader) &&
   !/0\.70 \* satCapacity/.test(boundaryShader));
 check('the funnel actually swirls and expands from condensation + vorticity',
-  /float swirlWeight = max\(0\.0, 1\.0 - dyCells \/ 2\.0\);/.test(boundaryShader) &&
+  /float swirlWeight = max\(0\.0, 1\.0 - dyCells \/ max\(columnCells \* 0\.45, 3\.0\)\);/.test(boundaryShader) &&
   /vec2 tangent = vec2\(-radial\.y, radial\.x\) \/ radLen;/.test(boundaryShader) &&
-  /const float TORNADO_SWIRL_SPIN = 0\.5;/.test(boundaryShader) &&
-  /float tangentTarget = TORNADO_SWIRL_SPIN \* vTan;/.test(boundaryShader) &&
-  /base\.xy \+= tangent \* \(tangentTarget - tangentNow\) \* TORNADO_SWIRL_RELAX \* swirlWeight;/.test(boundaryShader) &&
+  /base\[VX\] \+= tangent\.x \* vTan \* swirlGain \* effectiveStrength \* swirlWeight;/.test(boundaryShader) &&
+  /base\[VY\] \+= tangent\.y \* vTan \* swirlGain \* effectiveStrength \* swirlWeight;/.test(boundaryShader) &&
   /float condensationScale = 1\.0 \+ 0\.35 \* max\(dryness, smoothstep\(0\.45, 2\.2, water\[CLOUD\]\)\);/.test(boundaryShader) &&
   /float funnelSizeScale = vortSizeBoost \* condensationScale;/.test(boundaryShader));
 check('debris is injected at the tip into the existing smoke field, spread but never into fire territory',
@@ -263,9 +261,9 @@ check('the damage pass rates trees, buildings, and rods and is limited to the fu
   /damageOut = vec4\(maxTree, maxBuilding, maxRod, 0\.0\);/.test(damageShader));
 check('the funnel wind is one shared function; forcing and damage use the same surface speed',
   /float tornadoSurfaceRaw\(float strength, float rCells, float funnelSizeParam, float vort\)/.test(commonGlsl) &&
-  /return min\(v \* 0\.85, TORNADO_MAX_WIND_RAW\) \* fade;/.test(commonGlsl) &&
+  /return min\(v \* 0\.85, TORNADO_MAX_WIND_RAW\);/.test(commonGlsl) &&
   /tornadoSurfaceRaw\(t\.z, rCells, fParam, vorticity\) \* windScale/.test(boundaryShader) &&
-  /float vWind = tornadoSurfaceRaw\(strength, rCells, funnelSizeParam, vorticity\) \/ 0\.85;/.test(boundaryShader) &&
+  /float vWind = min\(vTan, TORNADO_MAX_WIND_RAW\);/.test(boundaryShader) &&
   !/tornadoWindMph = max\(tornadoWindMph, length\(base\.xy\)/.test(boundaryShader));
 check('tornado wind stays below the solver sound-speed limit (1 raw unit = 1 cell per iteration)',
   (() => { const m = commonGlsl.match(/#define TORNADO_MAX_WIND_RAW ([0-9.]+)/); return !!m && parseFloat(m[1]) > 0.5 && parseFloat(m[1]) < 1.0; })());

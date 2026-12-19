@@ -356,25 +356,9 @@
 - Checks: all `check-*` pass (check-shaders needed glslang under `node_modules`, now installed). `gpu-vapor-generator`, `gpu-tornado`, `gpu-tornado-damage` pass. `smoke-app-headless` with a tornado: 0 page errors.
 - Build bumped `.25` → `.26` in all 20 references.
 
-## December 19, 2026 (tornado twin funnel, build .31)
-- Symptom: after the cone fix a funnel still looked like two side-by-side funnels ("twin funnel").
-- Measured with `/tmp/probe/xsec.js`-style cross-sections (160 wide, 300 steps, strength 0.6): one funnel gives one cloud column, about 23 cells wide at the top. Two funnels 12 cells apart merge into one 32-cell mass with 2 or more blobs per row. At 8 cells the two merge into one column.
-- Cause: the duplicate-funnel guards were far narrower than a funnel footprint. Genesis refused a new funnel within 8 cells, manual placement within 4 cells. Both now use `TORNADO_MIN_SPACING_CELLS = 32`.
-- Check: `tests/tornado-spacing-headless.js` (real manual-placement path in the app, 600 wide). A funnel about 12 cells away is refused. A funnel about 40 cells away is accepted. With the old 4-cell guard the 12-cell case fails, so the test catches the bug.
-- Limit: the guard keeps funnels from overlapping but does not forbid a second funnel further away. Funnels 32 or more cells apart are still separate.
-- Checks: `check-*` in the regression set pass. `gpu-tornado`, `gpu-tornado-damage`, `gpu-tornado-gust`, `gpu-waterspout`, `gpu-tornado-condensation`, `gpu-vapor-generator` pass. `smoke-app-headless` exits 0 with 0 page errors.
-
-## December 19, 2026 (tornado twin, round 2: one funnel at a time, build .32)
-- Symptom: after #249 the user still saw two funnels side by side. The reproduction was manual placement with the Tornado tool and default settings (2000 x 300 grid).
-- Cause: #249 refused a new funnel only within 32 cells. Two funnels 40 cells apart were still accepted (count=2 at 600 wide). On the 2000-cell default grid, 32 cells is only a few pixels on screen, so any second funnel placed nearby reads as a twin.
-- Fix: `TORNADO_FUNNEL_LIMIT = 1`. Genesis and manual placement refuse a new funnel while one is standing. Remove the first to place another. The spacing guard is gone. `MAX_TORNADOES` stays as the GPU buffer size.
-- Check: `tests/tornado-single-funnel-headless.js` (replaces the spacing test). At 600 wide and at the 2000 default: a second funnel 12 and 40 cells away is refused; after removal, one 40 cells away is accepted.
-- Limit: a default-setup run has no convection, so the funnel shape itself was not visually checked in a storm. The user reports two funnels side by side with default settings; that is what the new test covers.
-- Checks: all `check-*` in the regression set pass, including `check-shaders` after making the glslang binary executable. `gpu-tornado`, `gpu-tornado-damage`, `gpu-tornado-gust`, `gpu-waterspout`, `gpu-tornado-condensation`, `gpu-vapor-generator` pass. `smoke-app-headless` exits 0 with 0 page errors.
-
-## December 19, 2026 (ordinary cloud and vapour restored, build .33)
-- Symptom: after the condensation gate (#247), ordinary cloud and vapour did not appear. The gate also evaporated existing cloud outside a funnel zone and clipped vapour above saturation everywhere else.
-- Change: only new condensation outside a funnel zone is blocked. Existing cloud and vapour are kept. Evaporation when under-saturated is as before the gate (`advectionShader.frag`).
-- Consequence measured in `tests/gpu-tornado-condensation.js` (160 wide, 900 steps): with no funnel, cloud stays 0 because nothing new condenses, and vapour above saturation is no longer removed (largest excess 4.41). With a funnel, cloud inside the zone is 145 and outside is 85 (wide: 189 inside, 102 outside). Cloud carried out of the zone now lingers, where it used to evaporate.
-- The zone-only and no-funnel-cloud checks still assert. The vapour and outside-zone checks now report values.
-- Checks: `check-*` in the regression set pass. `gpu-tornado`, `gpu-tornado-damage`, `gpu-tornado-gust`, `gpu-waterspout`, `gpu-tornado-condensation`, `gpu-vapor-generator` pass.
+## December 19, 2026 (tornado reverted to PR #235, build .34)
+- Request: revert the tornado back to PR #235 (merged as 15e1192).
+- Reverted (in reverse order): #251, #250, #249, #248, #247, #246, #245, #241, #240. Each revert is its own commit on this branch.
+- Kept, not tornado physics: #236 (start-up no longer blocked if the tornado rating shader fails), #237 (super land; asynchronous tornado click placement, a lag fix), #238, #239, #242, #243, #244 (lag and placement fixes, vapour threshold A/B, precompile).
+- Known consequences: the tornado runaway fix (#240, unit 15 clobber) and the vapour-spread fix (#241) are reverted, so those bugs are back.
+- Checks: static `check-*` in the regression set pass (check-tornado includes the #236 start-up check). `gpu-tornado`, `gpu-tornado-damage`, `gpu-waterspout`, `gpu-vapor-generator` pass. `smoke-app-headless` exits 0 with 0 page errors. Tests added after #235 for the reverted PRs were removed by the reverts.

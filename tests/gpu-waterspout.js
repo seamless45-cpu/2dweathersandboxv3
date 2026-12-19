@@ -108,9 +108,6 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
         wideAxisVy: dBase(wideLowEf, axis, 3, 1),
         narrowFarVx: Math.abs(dBase(narrowHighEf, axis + 8, 2, 0)),
         wideFarVx: Math.abs(dBase(wideLowEf, axis + 8, 2, 0)),
-        // Footprint: 14 cells out is past the narrow funnel's gust reach and inside the wide one's.
-        narrowReachVx: Math.abs(dBase(narrowHighEf, axis + 14, 2, 0)),
-        wideReachVx: Math.abs(dBase(wideLowEf, axis + 14, 2, 0)),
       };
       return {land:sample(1), water:sample(2), lake:sample(7), decoupled, error:gl.getError()};
     }, shaders);
@@ -126,10 +123,8 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;fragCoord=p
     }
     assert(result.decoupled.narrowAxisVy > result.decoupled.wideAxisVy * 2.0,
       'narrow high-EF funnel drives much stronger axis winds than wide low-EF funnel');
-    // The gust speed follows strength (narrow high-EF pulls harder at 8 cells). The
-    // footprint ordering (wide low-EF reaches further than narrow high-EF) is checked
-    // on a 160-cell grid in gpu-tornado-gust.js; this 32-cell grid cannot show it.
-    assert(result.decoupled.wideReachVx > 0.005, 'wide low-EF funnel gust reaches 14 cells out, got ' + result.decoupled.wideReachVx);
+    assert(result.decoupled.wideFarVx > result.decoupled.narrowFarVx,
+      'wide low-EF funnel has a wider footprint reaching further off-axis than narrow high-EF funnel');
     console.log('GPU waterspout surface, 2.5x mist, growth and EF/size decoupling checks passed');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exit(1); });

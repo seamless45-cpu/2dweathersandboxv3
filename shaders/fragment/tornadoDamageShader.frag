@@ -34,7 +34,7 @@ uniform float mphPerRaw;
 out vec4 damageOut;
 
 // Search reach in cells. Must cover the largest funnel influence (about 22 cells).
-#define DAMAGE_REACH 84 // covers the largest gust reach (TORNADO_GUST_REACH x the largest influence radius, ~82 cells)
+#define DAMAGE_REACH 24
 
 void main()
 {

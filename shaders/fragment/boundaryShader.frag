@@ -509,11 +509,7 @@ void main()
       const float debrisSmokeCap = 2.4;    // dust ceiling; >4 reads as fire in the display shader
       const float waterspoutMistRate = 0.1125; // 2.5x spray mist rate (was 0.045) so waterspout mist is clearly visible
       const float waterspoutMistCap = 3.0;     // 2.5x mist ceiling (was 1.2)
-      const float TORNADO_SWIRL_SPIN = 0.5;   // counter-clockwise tangential speed as a fraction of the Rankine speed
-      const float TORNADO_SWIRL_RELAX = 0.15; // per iteration, how fast the swirl relaxes toward that speed
-      const float TORNADO_CORE_COOL = 1.5; // K per (cells/iteration)^2 of core wind, per iteration
-      const float TORNADO_CORE_COOL_MAX = 8.0; // largest core cooling below the sounding, K
-      const float TORNADO_VAPOR_FEED = 0.03; // vapour fed up the axis per iteration at full strength (units of water[TOTAL])
+      const float swirlGain = 0.006;       // gentle base swirl without injecting strong vertical-plane curl
       const float condenseRate = 0.004;    // vortex pressure-deficit condensation per iteration (well under the 0.010 of the last cut, and far under the old 0.030 — a quarter of the background over-saturation weight; the funnel feeds the cloud, it does not pump it)
       for (int i = 0; i < tornadoCount; i++) {
         vec4 tornado = texelFetch(tornadoDataTex, ivec2(i, 0), 0);
@@ -557,19 +553,15 @@ void main()
         float baseCoreRadius = (funnelSizeParam > 0.0
           ? mix(2.2, 7.2, growth)
           : mix(1.4, 5.0, growth)) * funnelSizeScale;
-        // The core radius does not widen with height: the funnel draws no height-widening cone.
-        // Its width comes from the flow (inflow, lift, feed, condensation).
-        float coreRadius = baseCoreRadius;
+        float taper = funnelSizeParam > 0.0
+          ? mix(0.78, 1.35, smoothstep(0.0, 0.85, heightT))
+          : mix(0.86, 1.30, smoothstep(0.0, 0.85, heightT));
+        float coreRadius = baseCoreRadius * taper;
         float influenceCells = (funnelSizeParam > 0.0
           ? mix(6.5, 15.0, growth)
           : mix(5.2, 11.3, growth)) * funnelSizeScale;
-        // Gust reach: the surface pull extends past the rotational influence
-        // radius, out to TORNADO_GUST_REACH times it. Everything else stays
-        // inside the influence radius.
-        float gustCells = tornadoGustReachCells(strength, funnelSizeParam, vorticity);
-        if (rCells > gustCells)
+        if (rCells > influenceCells)
           continue;
-        bool inCore = rCells <= influenceCells;
         float effectiveStrength = strength * vortStrengthMult;
         // Rankine vortex tangential profile: v = Vmax * r/Rc inside the core,
         // Vmax * Rc/r in the skirt
@@ -583,20 +575,17 @@ void main()
         float swirlSign = dxCells >= 0.0 ? 1.0 : -1.0;
         float violentBoost = 1.0 + 1.8 * smoothstep(0.48, 1.0, effectiveStrength);
         // (a) radial inflow: convergence into the axis
-        if (inCore)
-          base[VX] -= swirlSign * vTan * inflowGain * inflowH;
+        base[VX] -= swirlSign * vTan * inflowGain * inflowH;
         // (c) cyclostrophic suction: v²/r toward the axis; entrains air even
         // above the surface layer, which is what drags debris cloud inward
         float cyclo = vTan * vTan / max(rCells, 0.8) * cycloGain * violentBoost * (0.35 + 0.65 * inflowH);
-        if (inCore)
-          base[VX] -= swirlSign * min(cyclo, 0.06);
+        base[VX] -= swirlSign * min(cyclo, 0.06);
         // (b) core updraft: ∂w/∂z > 0 through the lowest ~60% of the column
         // (the mechanism that tightens pre-existing rotation into a funnel),
         // bounded so excessive lifting does not trigger rolling curl vortices.
         float core = rCells < coreRadius
           ? 1.0 - 0.55 * (rCells / coreRadius) * (rCells / coreRadius)
           : pow(coreRadius / max(rCells, 0.0001), 1.7);
-        core *= inCore ? 1.0 : 0.0;
         float stretch = mix(0.42, 1.05, heightT * heightT);
         stretch *= 1.0 - smoothstep(0.62, 1.0, heightT) * 0.62; // overshooting cap: the top of the funnel lifts slowest, not fastest
         // Relax toward a finite updraft instead of accelerating without limit.
@@ -608,26 +597,19 @@ void main()
           base[VY] += min(effectiveStrength * updraftGain * (violentBoost - 1.0) * core * stretch,
                           max(violentUpdraftTarget - base[VY], 0.0));
         }
-        // Bound the column's total lift, not just the forced term: the moist
-        // air this lift condenses releases latent heat that feeds back into
-        // more lift, so an unbounded column would grow a cloud tower without
-        // limit. Capped at 1.5x the design updraft for this funnel.
-        if (inCore)
-          base[VY] = min(base[VY], max(0.06, targetUpdraft * violentBoost * 1.5));
-        // (e) localized swirl: the dust dance at the funnel's foot. A
-        // counter-clockwise (cyclonic) spin about the axis whose tangential
-        // speed relaxes toward a solid-body target, spin * Rankine speed. Only
-        // the tangential part of the flow changes. The spin is confined to the
-        // lowest ~2 cells, because higher up a screen-plane spin has a horizontal
-        // part that would push the upper inflow outward on one flank.
+        // (e) localized swirl: a screen-plane vortex rooted at the base of the
+        // column — the dust dance at a tornado's base. Tangential velocity
+        // perpendicular to the radius vector (CCW, cyclonic), Rankine magnitude
+        // from above, fading with height so the dust orbits low around the
+        // axis.
         vec2 radial = vec2(dxCells, dyCells);
         float radLen = max(length(radial), 0.8);
-        vec2 tangent = vec2(-radial.y, radial.x) / radLen;
-        float swirlWeight = max(0.0, 1.0 - dyCells / 2.0);
-        if (inCore && swirlWeight > 0.0 && rCells > 0.25) {
-          float tangentNow = dot(base.xy, tangent);
-          float tangentTarget = TORNADO_SWIRL_SPIN * vTan;
-          base.xy += tangent * (tangentTarget - tangentNow) * TORNADO_SWIRL_RELAX * swirlWeight;
+        float swirlWeight = max(0.0, 1.0 - dyCells / max(columnCells * 0.45, 3.0));
+        swirlWeight *= swirlWeight;
+        if (swirlWeight > 0.0 && rCells > 0.25) {
+          vec2 tangent = vec2(-radial.y, radial.x) / radLen;
+          base[VX] += tangent.x * vTan * swirlGain * effectiveStrength * swirlWeight;
+          base[VY] += tangent.y * vTan * swirlGain * effectiveStrength * swirlWeight;
         }
         // (g) surface wind: the inflow layer is pulled toward the funnel's real
         // surface speed, 0.85 of the Rankine speed (tornadoSurfaceRaw). The
@@ -638,24 +620,9 @@ void main()
         // the surface keep their sign. The rotation near the ground is (e).
         float windRelax = 0.20 * (1.0 - smoothstep(0.30, 0.90, heightT));
         windRelax *= clamp(effectiveStrength * 1.5, 0.0, 1.0);
-        // The gust speed is the same one the damage rating reads (tornadoSurfaceRaw),
-        // so it fades smoothly out to the gust reach.
-        float vWind = tornadoSurfaceRaw(strength, rCells, funnelSizeParam, vorticity) / 0.85;
+        float vWind = min(vTan, TORNADO_MAX_WIND_RAW);
         float dvInflow = -swirlSign * vWind * 0.85 * inflowH - base[VX];
         base[VX] += (swirlSign > 0.0 ? min(dvInflow, 0.0) : max(dvInflow, 0.0)) * windRelax;
-        // (f0) adiabatic cooling of the core: air that accelerates into the
-        // vortex expands and cools by about v^2 / (2 cp) (Bernoulli). Cooler
-        // air holds less vapour, so the core's own humidity condenses as it
-        // spins up. The sink depends only on the wind, so it is bounded by the
-        // wind speed, and latent heat from the condensate limits it.
-        if (inCore) {
-          // The cooling stops at TORNADO_CORE_COOL_MAX below the sounding at
-          // this height; without that floor the core kept cooling for as long
-          // as the funnel lived (-7.7, -11.8, -15.3 K at 300, 600, 900 steps).
-          float coolRoom = max(base[TEMPERATURE] - (getInitialT(int(fragCoord.y)) - TORNADO_CORE_COOL_MAX), 0.0);
-          float coolRate = TORNADO_CORE_COOL * vTan * vTan * core;
-          base[TEMPERATURE] -= min(min(coolRate, 0.25), coolRoom);
-        }
         // (f) vortex condensation: the pressure deficit in the core condenses
         // the local humidity — THIS is why the funnel is visible. The vapor the
         // Vapor Generator (and ordinary clouds) put into the air becomes the
@@ -667,39 +634,12 @@ void main()
         // a sixth of the full rate, far below the first two cuts (0.030, then
         // 0.010 with a 30%-capacity ramp). Capped by the uncondensed water
         // actually present, exactly as before.
-        // Vapour feed: the funnel draws moist air up its axis. It is the vapour the funnel's cloud
-        // is built from, so the cloud takes its shape from where the feed is lifted and cooled,
-        // not from a prescribed radius. Stops once the axis is well above saturation.
-        float liftHere = clamp(base[VY] / max(0.11 * effectiveStrength, 1e-3), 0.0, 1.0); // feed follows the lift actually present
-        float feedWeight = (1.0 - smoothstep(0.5 * coreRadius, 1.5 * coreRadius, rCells))
-                         * (1.0 - smoothstep(0.85 * columnCells, columnCells, dyCells)) * liftHere;
-        if (water[TOTAL] < 1.3 * satCapacity)
-          water[TOTAL] += TORNADO_VAPOR_FEED * strength * feedWeight;
         float uncondensed = max(water[TOTAL] - water[CLOUD], 0.0);
-        // The funnel's own condensation has a ceiling: it fades out as the
-        // cell's cloud water passes 0.30 and is gone by 0.60. Without it the
-        // funnel keeps converting humidity into cloud for as long as it lives
-        // (cloud mass rose without limit over 240 s). Ordinary cloud physics
-        // is untouched.
-        float condenseRoom = 1.0 - smoothstep(0.30, 0.60, water[CLOUD]);
-        float condense = min(strength * core * dryness * condenseRate * condenseRoom, uncondensed);
+        float condense = min(strength * core * dryness * condenseRate, uncondensed);
         water[CLOUD] += condense;
         if (vortStrengthMult > 1.0) {
           float extraVortCondense = condense * (vortStrengthMult - 1.0) * 0.65;
-          water[CLOUD] += min(extraVortCondense * condenseRoom, max(uncondensed - condense, 0.0));
-        }
-        // Rain-out sink: 5% of the funnel's cloud water falls out each
-        // iteration, plus a quarter of any excess above 0.40. Condensation
-        // balances this sink, so the cloud reaches a steady value. This is what keeps the
-        // total funnel cloud bounded over a long run; the condensation fade
-        // above only limits how much each cell gains.
-        float rainOut = water[CLOUD] * 0.05 + max(water[CLOUD] - 0.40, 0.0) * 0.25;
-        water[CLOUD] -= rainOut;
-        water[TOTAL] -= rainOut;
-        if (!inCore) {
-          // Outside the influence radius the gust only moves air; it adds no
-          // debris or mist. (The condensation above follows the smooth core profile.)
-          continue;
+          water[CLOUD] += min(extraVortCondense, max(uncondensed - condense, 0.0));
         }
         // (d) debris: dust lofted off the surface within the circulation,
         // carried by the existing smoke field (advection, rain-out, lighting).

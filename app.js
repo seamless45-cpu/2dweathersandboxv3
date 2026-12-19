@@ -3023,11 +3023,6 @@ let tornadoes = [];               // active tornadoes; uploadTornadoUniforms shi
 // Tornado bookkeeping — declared at file scope so setupDatGui (which runs
 // before the tool placement functions in loadData) can render the counter.
 const MAX_TORNADOES = 4;
-// One funnel at a time. Two funnels side by side read as a twin, even when they are
-// far apart on the default 2000-cell grid. Genesis and manual placement refuse a new
-// funnel while one is standing; remove it first to place another.
-// MAX_TORNADOES above stays the GPU buffer size.
-const TORNADO_FUNNEL_LIMIT = 1;
 const TORNADO_SCAN_INTERVAL = 480;   // formation scan runs about every 138 in-game seconds (0.288 s/iteration)
 const TORNADO_SCAN_LOOKAHEAD = 42;   // cells above the ground searched for cloud
 // A tornadic mesocyclone rotates coherently through the whole lowest layer of
@@ -8914,7 +8909,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       updateTornadoStatus();
       return;
     }
-    if (tornadoes.length >= TORNADO_FUNNEL_LIMIT) {
+    if (tornadoes.length >= MAX_TORNADOES) {
       updateTornadoStatus();
       return;
     }
@@ -8945,6 +8940,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     }
     const xTexCoord = mod((best.x + 0.5) / sim_res_x, 1.0);
+    if (tornadoes.some(t => Math.abs(mod(t.x - xTexCoord + 0.5, 1.0) - 0.5) * sim_res_x < 8))
+      return; // another funnel already owns this column
     const tornado = spawnTornado(xTexCoord, 0.18, best.surface, best.surfaceType);
     if (tornado) {
       tornado.fed = best.feed;
@@ -9113,12 +9110,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     if (tornadoDamageTargets) return tornadoDamageTargets;
     const prevUnit = gl.getParameter(gl.ACTIVE_TEXTURE);
+    const prevTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const prevFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-    // Unit 15 carries soundingTex for the advection/setup passes and is never
-    // rebound per pass, so put back exactly what was bound there before.
-    gl.activeTexture(gl.TEXTURE15);
-    const prevUnit15Texture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE15);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -9133,7 +9128,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
     gl.bufferData(gl.PIXEL_PACK_BUFFER, 64, gl.STREAM_READ);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    gl.bindTexture(gl.TEXTURE_2D, prevUnit15Texture);
+    gl.bindTexture(gl.TEXTURE_2D, prevTexture);
     gl.activeTexture(prevUnit);
     gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
     if (!complete) {
@@ -9609,7 +9604,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const maxAirCells = Math.max(3, Math.round(sim_res_y * 0.05)); // refuse clicks in the high sky
       if (cellY > surfaceCell + maxAirCells)
         return;
-      if (tornadoes.length >= TORNADO_FUNNEL_LIMIT)
+      if (tornadoes.length >= MAX_TORNADOES)
+        return;
+      if (tornadoes.some(t => Math.abs(mod(t.x - mod((cellX + 0.5) / sim_res_x, 1.0) + 0.5, 1.0) - 0.5) * sim_res_x < 4))
         return;
       spawnTornado(x, 0.35, surfaceCell, column[surfaceCell * 4]);
     });
@@ -10272,8 +10269,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.33'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.33')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.34'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.34')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11378,7 +11375,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.33');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.34');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -11653,14 +11650,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     let s = program.__advSynced;
     if (!s) {
       s = program.__advSynced = {};
-    }
-    if (s.vorticity !== guiControls.vorticity) {
-      gl.uniform1f(getUniformLoc(program, 'vorticity'), guiControls.vorticity); // funnel size scaling for the condensation gate
-      s.vorticity = guiControls.vorticity;
-    }
-    if (s.tornadoWrap !== guiControls.wrapHorizontally) {
-      gl.uniform1i(getUniformLoc(program, 'tornadoWrapHorizontally'), guiControls.wrapHorizontally ? 1 : 0);
-      s.tornadoWrap = guiControls.wrapHorizontally;
     }
     if (s.evapHeat !== guiControls.evapHeat) {
       gl.uniform1f(getUniformLoc(program, 'evapHeat'), guiControls.evapHeat);
@@ -13198,7 +13187,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             if (i === 0) gpuProfiler.end('boundary');
 
             // calc and apply advection
-            if (i === 0) uploadTornadoUniforms(advectionProgram, 11); // funnels gate ordinary condensation (same data as the boundary pass)
             gl.useProgram(advectionProgram);
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, baseTexture_0);
@@ -15208,7 +15196,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.33');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.34');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
