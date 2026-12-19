@@ -1847,6 +1847,11 @@ function createHdrFBO()
       if (hdrFBO)
         hdrFBO.dispose();
       hdrFBO = candidate;
+      // Allocate the optional full-resolution lightning coverage planes while
+      // creating the render target, not on the first strike frame. Lazy
+      // texImage2D allocation here caused a visible hitch exactly when a bolt
+      // appeared on devices using partial-pixel lightning resolve.
+      ensureLightningCoverageTarget(candidate);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       hdrRenderScale = preferred || hdrRenderScale;
       if (scale != requested && !(guiControls && guiControls.spatialUpscalingEnabled)) {
@@ -1908,6 +1913,8 @@ function selectZoomHdrFBO(zoom, enabled)
     console.warn('Zoomed-out supersampling is unavailable; using the selected HDR scale.');
     return hdrFBO;
   }
+  // Keep the first distant-lightning frame allocation-free as well.
+  ensureLightningCoverageTarget(candidate);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   zoomHdrFBO = candidate;
   return zoomHdrFBO;
