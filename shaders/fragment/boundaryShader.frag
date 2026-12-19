@@ -597,11 +597,6 @@ void main()
           base[VY] += min(effectiveStrength * updraftGain * (violentBoost - 1.0) * core * stretch,
                           max(violentUpdraftTarget - base[VY], 0.0));
         }
-        // Bound the column's total lift, not just the forced term: the moist
-        // air this lift condenses releases latent heat that feeds back into
-        // more lift, so an unbounded column would grow a cloud tower without
-        // limit. Capped at 1.5x the design updraft for this funnel.
-        base[VY] = min(base[VY], max(0.06, targetUpdraft * violentBoost * 1.5));
         // (e) localized swirl: a screen-plane vortex rooted at the base of the
         // column — the dust dance at a tornado's base. Tangential velocity
         // perpendicular to the radius vector (CCW, cyclonic), Rankine magnitude

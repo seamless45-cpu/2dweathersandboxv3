@@ -9110,12 +9110,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     if (tornadoDamageTargets) return tornadoDamageTargets;
     const prevUnit = gl.getParameter(gl.ACTIVE_TEXTURE);
+    const prevTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const prevFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-    // Unit 15 carries soundingTex for the advection/setup passes and is never
-    // rebound per pass, so put back exactly what was bound there before.
-    gl.activeTexture(gl.TEXTURE15);
-    const prevUnit15Texture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE15);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -9130,7 +9128,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
     gl.bufferData(gl.PIXEL_PACK_BUFFER, 64, gl.STREAM_READ);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    gl.bindTexture(gl.TEXTURE_2D, prevUnit15Texture);
+    gl.bindTexture(gl.TEXTURE_2D, prevTexture);
     gl.activeTexture(prevUnit);
     gl.bindFramebuffer(gl.FRAMEBUFFER, prevFramebuffer);
     if (!complete) {
