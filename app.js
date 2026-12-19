@@ -2248,6 +2248,177 @@ function getWeatherStationLayer()
   return weatherStationLayer;
 }
 
+// Weather balloon: released from the ground, it rises at a fixed ascent rate and drifts with the
+// wind. On every measurement tick (the same cadence as the stations) it logs altitude above its
+// launch point, air temperature and wind speed at its own cell, then moves on.
+const BALLOON_ASCENT_MS = 5.0;     // typical sounding balloon ascent rate, m/s
+const WEATHER_MEASURE_TICKS = 208; // iterations between station and balloon measurements (~60 game seconds)
+var nextWeatherBalloonId = 1;
+var weatherBalloons = [];
+
+class WeatherBalloon
+{
+  #id = nextWeatherBalloonId++;
+  #x;
+  #y;
+  #groundY;
+  #status = 'ascending'; // 'ascending' | 'burst' | 'left domain'
+  #log = [];
+  #mainDiv;
+  #marker;
+  #panel;
+  #panelOpen = false;
+  #lastLeft = null;
+  #lastTop = null;
+
+  constructor(x, y)
+  {
+    this.#x = x;
+    this.#y = y;
+    this.#groundY = y;
+    this.#mainDiv = document.createElement('div');
+    this.#mainDiv.className = 'weather-balloon';
+    this.#marker = document.createElement('button');
+    this.#marker.type = 'button';
+    this.#marker.className = 'weather-balloon-marker';
+    this.#marker.addEventListener('click', event => {
+      event.stopPropagation();
+      this.#panelOpen = !this.#panelOpen;
+      this.#refresh();
+    });
+    this.#panel = document.createElement('div');
+    this.#panel.className = 'weather-balloon-log';
+    this.#panel.hidden = true;
+    this.#mainDiv.append(this.#marker, this.#panel);
+    getWeatherStationLayer().appendChild(this.#mainDiv);
+  }
+
+  get id() { return this.#id; }
+  get alive() { return this.#status === 'ascending'; }
+  get x() { return this.#x; }
+  get y() { return this.#y; }
+
+  setHidden(hidden)
+  {
+    this.#mainDiv.style.display = hidden ? 'none' : '';
+  }
+
+  destroy()
+  {
+    this.#mainDiv.remove();
+  }
+
+  // Log the air at the balloon's current cell without moving it (used at launch).
+  record(sample)
+  {
+    const tempC = KtoC(potentialToRealT(sample.temperature, this.#y));
+    this.#log.push({
+      time: simDateTime.toLocaleString('en-US', {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}),
+      altitudeM: (this.#y - this.#groundY) * cellHeight,
+      tempC: tempC,
+      windMs: rawVelocityTo_ms(Math.hypot(sample.vx, sample.vy))
+    });
+    this.#refresh();
+  }
+
+  // One measurement tick: log, then rise and drift. Raw velocities are cells per iteration.
+  step(sample)
+  {
+    if (!this.alive)
+      return;
+    this.record(sample);
+    if (this.#y >= sim_res_y - 1) {
+      this.#status = 'burst';
+      this.#refresh();
+      return;
+    }
+    let nextX = this.#x + sample.vx * WEATHER_MEASURE_TICKS;
+    if (guiControls.wrapHorizontally)
+      nextX = mod(nextX, sim_res_x);
+    if (nextX < 0 || nextX >= sim_res_x) {
+      this.#status = 'left domain';
+      this.#refresh();
+      return;
+    }
+    this.#x = nextX;
+    this.#y += (msToRawVelocity(BALLOON_ASCENT_MS) + sample.vy) * WEATHER_MEASURE_TICKS;
+    this.#refresh();
+  }
+
+  updateCanvas()
+  {
+    if (this.#mainDiv.style.display === 'none')
+      return;
+    const left = simToScreenX(this.#x) + 'px';
+    const top = simToScreenY(this.#y) + 'px';
+    if (left !== this.#lastLeft) { this.#mainDiv.style.left = left; this.#lastLeft = left; }
+    if (top !== this.#lastTop) { this.#mainDiv.style.top = top; this.#lastTop = top; }
+  }
+
+  #refresh()
+  {
+    const last = this.#log[this.#log.length - 1];
+    let text = 'Balloon ' + this.#id;
+    if (last)
+      text += ' · ' + (last.altitudeM / 1000).toFixed(2) + ' km · ' + last.tempC.toFixed(1) + ' °C · ' + last.windMs.toFixed(1) + ' m/s';
+    if (this.#status !== 'ascending')
+      text += ' · ' + this.#status;
+    this.#marker.textContent = text;
+    this.#marker.setAttribute('aria-expanded', String(this.#panelOpen));
+    this.#panel.hidden = !this.#panelOpen;
+    if (this.#panelOpen) {
+      const rows = this.#log.map(entry => {
+        const tr = document.createElement('tr');
+        for (const value of [entry.time, (entry.altitudeM / 1000).toFixed(2), entry.tempC.toFixed(1), entry.windMs.toFixed(1)]) {
+          const td = document.createElement('td');
+          td.textContent = value;
+          tr.appendChild(td);
+        }
+        return tr;
+      });
+      const table = document.createElement('table');
+      const head = document.createElement('tr');
+      for (const title of ['Time', 'Altitude (km)', 'Temp (°C)', 'Wind (m/s)']) {
+        const th = document.createElement('th');
+        th.textContent = title;
+        head.appendChild(th);
+      }
+      table.appendChild(head);
+      rows.forEach(row => table.appendChild(row));
+      this.#panel.replaceChildren(table);
+    }
+  }
+}
+
+// Air at one cell for a balloon: wind (raw cells per iteration) and potential temperature.
+function readBalloonSample(x, y)
+{
+  const cellX = clamp(Math.floor(x), 0, sim_res_x - 1);
+  const cellY = clamp(Math.floor(y), 0, sim_res_y - 1);
+  const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
+  gl.readBuffer(gl.COLOR_ATTACHMENT0); // base texture
+  const values = new Float32Array(4);
+  gl.readPixels(cellX, cellY, 1, 1, gl.RGBA, gl.FLOAT, values);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+  return { vx: values[0], vy: values[1], temperature: values[3] };
+}
+
+function updateWeatherBalloons()
+{
+  for (const balloon of weatherBalloons) {
+    if (balloon.alive)
+      balloon.step(readBalloonSample(balloon.x, balloon.y));
+  }
+}
+
+function clearWeatherBalloons()
+{
+  for (const balloon of weatherBalloons)
+    balloon.destroy();
+  weatherBalloons = [];
+}
+
 var nextWeatherStationId = 1;
 
 class Weatherstation
@@ -3275,6 +3446,7 @@ async function startSimulationFromUserAction()
     sim_res_x = loadedWidth;
     sim_res_y = loadedHeight;
     NUM_DROPLETS = loadedDropletCount;
+    clearWeatherBalloons();
     weatherStations = loadedWeatherStations;
     guiControlsFromSaveFile = loadedSettings;
     saveFileName = file.name.includes('.') ? file.name.split('.').slice(0, -1).join('.') : file.name;
@@ -3585,6 +3757,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       for (let stationIndex = 0; stationIndex < weatherStations.length; stationIndex++)
         weatherStations[stationIndex].setHidden(!visible);
     }
+    for (const balloon of weatherBalloons)
+      balloon.setHidden(!visible);
     if (weatherStationsVisibilityController)
       weatherStationsVisibilityController.updateDisplay();
   }
@@ -6510,6 +6684,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         'Wind Push' : 'TOOL_WIND_PUSH',
         'Precipitation' : 'TOOL_PRECIPITATION',
         'Weather Station' : 'TOOL_STATION',
+        'Weather Balloon' : 'TOOL_BALLOON',
         'Lightning Rod' : 'TOOL_LIGHTNING_ROD',
         'Super Lightning Rod' : 'TOOL_SUPER_LIGHTNING_ROD',
         'Lightning Generator' : 'TOOL_LIGHTNING_GENERATOR',
@@ -9592,20 +9767,40 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     updateTornadoStatus();
   }
 
-  function placeWeatherStationAtClientPoint(clientX, clientY)
+  // Surface cell under a client point, or null. Uses the event's own coordinates: the per-frame
+  // mouse cache is not refreshed by a touch tap.
+  function findSurfaceCellAtClientPoint(clientX, clientY)
   {
-    // Uses the event's own coordinates. The per-frame mouse cache is not refreshed by a
-    // touch tap, which is why stations could not be placed on a phone.
     const rect = canvas.getBoundingClientRect();
     const simX = screenToSimX(clientX - rect.left);
     const simY = screenToSimY(clientY - rect.top);
     if (!Number.isFinite(simX) || !Number.isFinite(simY))
-      return false;
+      return null;
     const simXpos = clamp(Math.floor(clamp(simX, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
     const simYcell = clamp(Math.floor(clamp(simY, 0, 0.999999) * sim_res_y), 0, sim_res_y - 1);
     const simYpos = findSimYposAboveSurfaceAt(simXpos, simYcell);
-    if (Number.isInteger(simYpos) && simYpos >= 0 && simYpos < sim_res_y)
-      weatherStations.push(new Weatherstation(simXpos, simYpos)); // add weather station
+    if (!Number.isInteger(simYpos) || simYpos < 0 || simYpos >= sim_res_y)
+      return null;
+    return { x: simXpos, y: simYpos };
+  }
+
+  function placeWeatherStationAtClientPoint(clientX, clientY)
+  {
+    const spot = findSurfaceCellAtClientPoint(clientX, clientY);
+    if (spot)
+      weatherStations.push(new Weatherstation(spot.x, spot.y)); // add weather station
+    return true;
+  }
+
+  function placeWeatherBalloonAtClientPoint(clientX, clientY)
+  {
+    const spot = findSurfaceCellAtClientPoint(clientX, clientY);
+    if (!spot)
+      return false;
+    const balloon = new WeatherBalloon(spot.x, spot.y);
+    balloon.setHidden(!displayWeatherStations);
+    weatherBalloons.push(balloon);
+    balloon.record(readBalloonSample(spot.x, spot.y)); // launch reading at the ground
     return true;
   }
 
@@ -9887,6 +10082,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         startSimulation();
       } else if (guiControls.tool == 'TOOL_STATION') {
         placeWeatherStationAtClientPoint(e.clientX, e.clientY);
+      } else if (guiControls.tool == 'TOOL_BALLOON') {
+        placeWeatherBalloonAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING') {
         queueArtificialLightningAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_POWER_LINE') {
@@ -9951,6 +10148,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         startSimulation();
       } else if (guiControls.tool == 'TOOL_STATION' && event.changedTouches.length) {
         placeWeatherStationAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
+      } else if (guiControls.tool == 'TOOL_BALLOON' && event.changedTouches.length) {
+        placeWeatherBalloonAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_POWER_LINE' && event.changedTouches.length) {
         placePowerLineAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_TORNADO' && event.changedTouches.length) {
@@ -10151,7 +10350,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     } else if (event.code == 'KeyN') {
       setWeatherStationsVisible(!displayWeatherStations);
 
-      if (guiControls.tool == 'TOOL_STATION') // prevent placing weather stations when not visible
+      if (guiControls.tool == 'TOOL_STATION' || guiControls.tool == 'TOOL_BALLOON') // prevent placing weather stations/balloons when not visible
         guiControls.tool = 'TOOL_NONE';
     } else if (event.code == 'KeyM') {
       guiControls.tool = 'TOOL_STATION';
@@ -10287,8 +10486,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.35'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.35')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.36'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.36')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11393,7 +11592,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.35');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.36');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13403,6 +13602,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             if (iterNum % 208 == 0) { // ~every 60 in game seconds:  0.00008 *3600 * 208 = 59.9
               gpuProfiler.cpuBegin('station readback');
               measureWeatherStations();
+              updateWeatherBalloons();
               gpuProfiler.cpuEnd('station readback');
             }
             if (!airplaneMode) {
@@ -13637,7 +13837,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       cursorType = 4.0; // lightning rod mast & protection reach preview
     } else if (guiControls.wholeWidth) {
       cursorType = 2.0;   // cursor whole width brush
-    } else if (SETUP_MODE || (inputType <= 0 && !bPressed && (guiControls.tool == 'TOOL_NONE' || guiControls.tool == 'TOOL_STATION'))) {
+    } else if (SETUP_MODE || (inputType <= 0 && !bPressed && (guiControls.tool == 'TOOL_NONE' || guiControls.tool == 'TOOL_STATION' || guiControls.tool == 'TOOL_BALLOON'))) {
       cursorType = 0;     // cursor off sig
     }
 
@@ -14523,6 +14723,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       for (let i = 0; i < weatherStations.length; i++) {
         weatherStations[i].updateCanvas(); // update weather stations
       }
+      for (const balloon of weatherBalloons)
+        balloon.updateCanvas();
     }
     renderStormLabels();
     gpuProfiler.cpuEnd('station UI');
@@ -15214,7 +15416,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.35');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.36');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
