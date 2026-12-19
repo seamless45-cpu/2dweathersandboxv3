@@ -8011,11 +8011,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   graphCanvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
 
 
-  function findSimYposAboveSurfaceAtMouseX() // find the lowest location that is not underground
+  function findSimYposAboveSurfaceAtMouseX()
   {
-    let simXpos = clamp(Math.floor(mouseXinSim * sim_res_x), 0, sim_res_x - 1);
-    let simYpos = clamp(Math.floor(mouseYinSim * sim_res_y), 0, sim_res_y - 1);
-    // console.log(simYpos)
+    const simXpos = clamp(Math.floor(mouseXinSim * sim_res_x), 0, sim_res_x - 1);
+    const simYpos = clamp(Math.floor(mouseYinSim * sim_res_y), 0, sim_res_y - 1);
+    return findSimYposAboveSurfaceAt(simXpos, simYpos);
+  }
+
+  function findSimYposAboveSurfaceAt(simXpos, simYpos) // find the lowest location that is not underground
+  {
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_1);
     gl.readBuffer(gl.COLOR_ATTACHMENT2); // walltexture
@@ -9588,6 +9592,23 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     updateTornadoStatus();
   }
 
+  function placeWeatherStationAtClientPoint(clientX, clientY)
+  {
+    // Uses the event's own coordinates. The per-frame mouse cache is not refreshed by a
+    // touch tap, which is why stations could not be placed on a phone.
+    const rect = canvas.getBoundingClientRect();
+    const simX = screenToSimX(clientX - rect.left);
+    const simY = screenToSimY(clientY - rect.top);
+    if (!Number.isFinite(simX) || !Number.isFinite(simY))
+      return false;
+    const simXpos = clamp(Math.floor(clamp(simX, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
+    const simYcell = clamp(Math.floor(clamp(simY, 0, 0.999999) * sim_res_y), 0, sim_res_y - 1);
+    const simYpos = findSimYposAboveSurfaceAt(simXpos, simYcell);
+    if (Number.isInteger(simYpos) && simYpos >= 0 && simYpos < sim_res_y)
+      weatherStations.push(new Weatherstation(simXpos, simYpos)); // add weather station
+    return true;
+  }
+
   function placeTornadoAtClientPoint(clientX, clientY)
   {
     const rect = canvas.getBoundingClientRect();
@@ -9865,12 +9886,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (SETUP_MODE) {
         startSimulation();
       } else if (guiControls.tool == 'TOOL_STATION') {
-        let simXpos = Math.floor(mouseXinSim * sim_res_x);
-        let simYpos = findSimYposAboveSurfaceAtMouseX();
-
-        if (simXpos >= 0 && simXpos < sim_res_x && Number.isInteger(simYpos) &&
-            simYpos >= 0 && simYpos < sim_res_y)
-          weatherStations.push(new Weatherstation(simXpos, simYpos)); // add weather station
+        placeWeatherStationAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING') {
         queueArtificialLightningAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_POWER_LINE') {
@@ -9933,6 +9949,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       if (SETUP_MODE) {
         startSimulation();
+      } else if (guiControls.tool == 'TOOL_STATION' && event.changedTouches.length) {
+        placeWeatherStationAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_POWER_LINE' && event.changedTouches.length) {
         placePowerLineAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_TORNADO' && event.changedTouches.length) {
@@ -10269,8 +10287,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.34'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.34')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.35'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.35')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11375,7 +11393,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.34');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.35');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -15196,7 +15214,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.34');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.35');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

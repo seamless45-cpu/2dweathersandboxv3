@@ -560,7 +560,9 @@ void main()
         float influenceCells = (funnelSizeParam > 0.0
           ? mix(6.5, 15.0, growth)
           : mix(5.2, 11.3, growth)) * funnelSizeScale;
-        if (rCells > influenceCells)
+        // Lift and inflow reach 2.75x the influence radius, inside the gust area (3.75x), so the
+        // wind is drawn in from the rotation toward the funnel over a wider area.
+        if (rCells > influenceCells * 2.75)
           continue;
         float effectiveStrength = strength * vortStrengthMult;
         // Rankine vortex tangential profile: v = Vmax * r/Rc inside the core,
