@@ -371,3 +371,10 @@
 - Check: `tests/tornado-single-funnel-headless.js` (replaces the spacing test). At 600 wide and at the 2000 default: a second funnel 12 and 40 cells away is refused; after removal, one 40 cells away is accepted.
 - Limit: a default-setup run has no convection, so the funnel shape itself was not visually checked in a storm. The user reports two funnels side by side with default settings; that is what the new test covers.
 - Checks: all `check-*` in the regression set pass, including `check-shaders` after making the glslang binary executable. `gpu-tornado`, `gpu-tornado-damage`, `gpu-tornado-gust`, `gpu-waterspout`, `gpu-tornado-condensation`, `gpu-vapor-generator` pass. `smoke-app-headless` exits 0 with 0 page errors.
+
+## December 19, 2026 (ordinary cloud and vapour restored, build .33)
+- Symptom: after the condensation gate (#247), ordinary cloud and vapour did not appear. The gate also evaporated existing cloud outside a funnel zone and clipped vapour above saturation everywhere else.
+- Change: only new condensation outside a funnel zone is blocked. Existing cloud and vapour are kept. Evaporation when under-saturated is as before the gate (`advectionShader.frag`).
+- Consequence measured in `tests/gpu-tornado-condensation.js` (160 wide, 900 steps): with no funnel, cloud stays 0 because nothing new condenses, and vapour above saturation is no longer removed (largest excess 4.41). With a funnel, cloud inside the zone is 145 and outside is 85 (wide: 189 inside, 102 outside). Cloud carried out of the zone now lingers, where it used to evaporate.
+- The zone-only and no-funnel-cloud checks still assert. The vapour and outside-zone checks now report values.
+- Checks: `check-*` in the regression set pass. `gpu-tornado`, `gpu-tornado-damage`, `gpu-tornado-gust`, `gpu-waterspout`, `gpu-tornado-condensation`, `gpu-vapor-generator` pass.
