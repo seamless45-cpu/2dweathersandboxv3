@@ -3023,10 +3023,6 @@ let tornadoes = [];               // active tornadoes; uploadTornadoUniforms shi
 // Tornado bookkeeping — declared at file scope so setupDatGui (which runs
 // before the tool placement functions in loadData) can render the counter.
 const MAX_TORNADOES = 4;
-// Two funnels closer than one funnel's own cloud footprint (about 23 cells wide
-// at the top of the storm) overlap into a single wide mass that reads as a twin.
-// Genesis and manual placement both refuse a funnel this close to one already standing.
-const TORNADO_MIN_SPACING_CELLS = 32;
 const TORNADO_SCAN_INTERVAL = 480;   // formation scan runs about every 138 in-game seconds (0.288 s/iteration)
 const TORNADO_SCAN_LOOKAHEAD = 42;   // cells above the ground searched for cloud
 // A tornadic mesocyclone rotates coherently through the whole lowest layer of
@@ -8944,7 +8940,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     }
     const xTexCoord = mod((best.x + 0.5) / sim_res_x, 1.0);
-    if (tornadoes.some(t => Math.abs(mod(t.x - xTexCoord + 0.5, 1.0) - 0.5) * sim_res_x < TORNADO_MIN_SPACING_CELLS))
+    if (tornadoes.some(t => Math.abs(mod(t.x - xTexCoord + 0.5, 1.0) - 0.5) * sim_res_x < 8))
       return; // another funnel already owns this column
     const tornado = spawnTornado(xTexCoord, 0.18, best.surface, best.surfaceType);
     if (tornado) {
@@ -9612,7 +9608,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         return;
       if (tornadoes.length >= MAX_TORNADOES)
         return;
-      if (tornadoes.some(t => Math.abs(mod(t.x - mod((cellX + 0.5) / sim_res_x, 1.0) + 0.5, 1.0) - 0.5) * sim_res_x < TORNADO_MIN_SPACING_CELLS))
+      if (tornadoes.some(t => Math.abs(mod(t.x - mod((cellX + 0.5) / sim_res_x, 1.0) + 0.5, 1.0) - 0.5) * sim_res_x < 4))
         return;
       spawnTornado(x, 0.35, surfaceCell, column[surfaceCell * 4]);
     });
@@ -10275,8 +10271,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-14.31'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.31')
+    loadSourceFile('shaders/common.glsl?v=2026-12-14.30'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-14.30')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11381,7 +11377,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.31');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-14.30');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -15211,7 +15207,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.31');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-14.30');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
