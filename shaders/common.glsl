@@ -10,11 +10,9 @@ precision highp isampler2D;
 // violent funnels (about 185 mph at 40 m cells) well inside the stable range.
 #define TORNADO_MAX_WIND_RAW 0.60
 
-// Gust reach, as a multiple of the funnel's live rotational influence radius (size, growth and
-// vorticity). The surface gust that pulls air toward the funnel reaches this far. It is tuned so
-// the visible gust (wind above ambient by 0.01 along a flank) covers 5x the area of the previous
-// 1.5x reach: the visible radius went from 12 to 26.8 cells for a mid funnel (sqrt(5) = 2.24x).
-#define TORNADO_GUST_REACH 3.75
+// Gust reach, as a multiple of a funnel's rotational influence radius. The surface gust that
+// pulls air toward the funnel extends this far, so a bigger funnel draws air in from further away.
+#define TORNADO_GUST_REACH 1.5
 
 // Funnel size growth, 0 (no funnel) to 1 (mature). A positive funnel-size morphology value sets
 // the width directly; otherwise the width follows the EF strength.
