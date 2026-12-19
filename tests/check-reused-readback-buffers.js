@@ -25,6 +25,8 @@ assert.strictEqual(r.request({}, {iteration:1}).accepted, true);
 assert.strictEqual(r.request({}, {iteration:2}).accepted, false, 'do not overwrite an in-flight buffer');
 assert.strictEqual(r.poll(), null); assert(!a.calls.includes('get'), 'do not block on unsignaled GPU work');
 a.setWait(a.gl.CONDITION_SATISFIED);
+assert.strictEqual(r.poll(true), null, 'defer driver downloads during active lightning');
+assert(!a.calls.includes('get'), 'deferred snapshots must not enter the potentially blocking driver download');
 assert.strictEqual(r.poll().iteration, 1); assert(values.every(v=>v===42));
 assert.strictEqual(r.request({}, {iteration:2}).accepted, true);
 assert.strictEqual(r.poll().iteration, 2);
