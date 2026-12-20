@@ -2558,6 +2558,8 @@ function pollWeatherBalloonReadback()
 {
   if (!weatherBalloonReadbackSync)
     return;
+  if (gpuDownloadsDeferred()) // see gpuDownloadsDeferred: a download is a driver flush
+    return;
   const status = gl.clientWaitSync(weatherBalloonReadbackSync, 0, 0);
   if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED && status !== gl.WAIT_FAILED)
     return;
@@ -3431,6 +3433,53 @@ let gpuFrameWindow = MAX_IN_FLIGHT_GPU_FRAMES;
 let gpuFrameWindowSkips = 0;        // this second
 let gpuFrameWindowSkipsTotal = 0;
 let gpuFrameFences = [];
+
+// Whether the GPU still had work in flight when this frame started.
+//
+// Every GPU->CPU download here (getBufferSubData on a staging buffer, or readPixels into
+// client memory) is a driver pipeline flush, not a copy: an on-device profile of this app
+// (2026-12-13, phone) measured the lightning slot download at 4.4 ms median and **74.2 ms
+// max**, with the fence already ALREADY_SIGNALED - the stall was inside the driver call,
+// waiting for the frame that was still queued. That is the "harsh spike on every strike":
+// each strike asks for one slot readback, and the download landed on a frame whose own
+// work was still in flight.
+//
+// The fix is to download only when nothing is queued. gpuQueueBusy is set at the top of
+// each frame from the fence list, before that frame submits any work, so a false value
+// means every earlier frame has completed and the driver has nothing to flush.
+//
+// Starvation guard: on a device where the GPU is *always* a frame behind, deferring
+// forever would silently stop thunder, camera shake and rod captures. After
+// GPU_DOWNLOAD_STARVE_FRAMES consecutive deferred frames one download is allowed through
+// regardless - a late hitch beats a missing feature.
+const GPU_DOWNLOAD_STARVE_FRAMES = 4;
+let gpuQueueBusy = false;
+let gpuDownloadDeferralFrames = 0;
+let gpuDownloadDeferralsTotal = 0;
+let gpuDownloadForcedTotal = 0;
+let gpuDeferralLoggedThisFrame = false;
+
+function gpuDownloadsDeferred()
+{
+  if (!gpuQueueBusy) {
+    gpuDownloadDeferralFrames = 0; // the GPU caught up: nothing is starving
+    return false;
+  }
+  if (gpuDownloadDeferralFrames >= GPU_DOWNLOAD_STARVE_FRAMES) {
+    if (!gpuDeferralLoggedThisFrame) {
+      gpuDeferralLoggedThisFrame = true;
+      gpuDownloadForcedTotal++;
+    }
+    return false; // starving: let this one through
+  }
+  if (!gpuDeferralLoggedThisFrame) {
+    gpuDeferralLoggedThisFrame = true;
+    gpuDownloadDeferralFrames++;
+    gpuDownloadDeferralsTotal++;
+  }
+  return true;
+}
+
 // Delivered animation-frame callbacks, counted where they arrive (the top of draw())
 // so a report can compare the tick rate the browser delivers with the rate the app
 // actually renders. A gap between the two is the app's own doing; ticks below 60 mean
@@ -4897,6 +4946,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     {
       if (!this.#ambientReadbackSync)
         return;
+      if (gpuDownloadsDeferred()) // see gpuDownloadsDeferred: a download is a driver flush
+        return;
 
       const status = gl.clientWaitSync(this.#ambientReadbackSync, 0, 0);
       if (status == gl.WAIT_FAILED) {
@@ -6125,7 +6176,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // and consume the previous frame's result only after its fence signals.
       if (!gl.fenceSync || !gl.getBufferSubData || !gl.PIXEL_PACK_BUFFER)
         return false;
-      if (this.#aircraftSampleSync) {
+      // A deferred download keeps the (already signalled) fence for the next frame; the
+      // instrument then holds its previous reading for a frame instead of stalling this one.
+      if (this.#aircraftSampleSync && !gpuDownloadsDeferred()) {
         const status = gl.clientWaitSync(this.#aircraftSampleSync, 0, 0);
         if (status === gl.WAIT_FAILED)
           return false;
@@ -6693,7 +6746,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       renderedFramesPerSecond: FPS,
       gpuWindow: {limit : gpuFrameWindow, skipsPerSecond : gpuWindowSkipsLastSecond,
                   skipsTotal : gpuFrameWindowSkipsTotal,
-                  min : MAX_IN_FLIGHT_GPU_FRAMES, max : MAX_IN_FLIGHT_GPU_FRAMES_CEILING}});
+                  min : MAX_IN_FLIGHT_GPU_FRAMES, max : MAX_IN_FLIGHT_GPU_FRAMES_CEILING},
+      // Downloads are driver pipeline flushes (measured up to 74 ms on a phone), so they
+      // are only issued on a frame whose GPU queue has drained. These counts say how often
+      // that held: deferralsTotal is the number of frames that skipped a download, and
+      // forcedTotal the number that had to let one through anyway (see the starve guard).
+      gpuDownloads: {deferralsTotal : gpuDownloadDeferralsTotal,
+                     forcedTotal : gpuDownloadForcedTotal,
+                     starveFrames : GPU_DOWNLOAD_STARVE_FRAMES}});
     // A text report works on phones too, where browser developer tools are
     // often unavailable. No clipboard permission or server upload is needed.
     const diagnosticButton = document.createElement('button');
@@ -7918,6 +7978,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     },
     poll : function() {
       if (!this.sync) return false;
+      if (gpuDownloadsDeferred()) return false; // see gpuDownloadsDeferred: a driver flush
       const status = gl.clientWaitSync(this.sync, 0, 0);
       if (status === gl.WAIT_FAILED) {
         this.reset();
@@ -7945,6 +8006,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const nowMs = performance.now();
       if (nowMs - this.lastDrawMs < 200 || this.sync)
         return; // throttled: repaints at ~5 Hz without stalling queued frames
+      // Nothing below this line may queue work on a frame that already deferred a download;
+      // the four-value column read is the same driver flush as any other download.
+      if (gpuDownloadsDeferred())
+        return;
       this.lastDrawMs = nowMs;
 
       if (!this.baseTextureValues || this.baseTextureValues.length != 4 * sim_res_y)
@@ -8574,12 +8639,30 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
   }, {passive : false});
 
-  window.addEventListener('mousemove', function(event) {
-    var rect = getCanvasDisplayRect();
-    mouseX = event.clientX - rect.left;
-
-    if (!((guiControls.tool == 'TOOL_WALL_SEA' || guiControls.tool == 'TOOL_SUPER_LAKE') && leftMousePressed)) // lock y pos while drawing lake / sea
-      mouseY = event.clientY - rect.top;
+  // Pointer input is coalesced to one update per rendered frame.
+  //
+  // A high-rate mouse, a pen or a phone digitiser delivers far more move events than the
+  // app has frames - the browser happily fires 120-1000 per second - and every one of them
+  // used to walk the canvas rect and (while panning) push a camera delta. Only the last
+  // position before the next frame can affect anything, because the tool is applied from
+  // draw(). Storing the position here and consuming it there is the same picture with a
+  // fraction of the event work, and a drag can no longer spend its budget in handlers.
+  let pendingPointerClientX = null, pendingPointerClientY = null;
+  let pendingPointerForcesY = false;
+  function applyPendingPointerPosition()
+  {
+    if (pendingPointerClientX === null)
+      return;
+    const rect = getCanvasDisplayRect();
+    mouseX = pendingPointerClientX - rect.left;
+    // Lock y pos while drawing lake / sea, so a hand that drifts does not tilt the shore -
+    // except on the press itself, which is what plants the shore's height.
+    if (pendingPointerForcesY ||
+        !((guiControls.tool == 'TOOL_WALL_SEA' || guiControls.tool == 'TOOL_SUPER_LAKE') && leftMousePressed))
+      mouseY = pendingPointerClientY - rect.top;
+    pendingPointerForcesY = false;
+    pendingPointerClientX = null;
+    pendingPointerClientY = null;
 
     if (middleMousePressed) {
       const displayWidth = getCanvasDisplayWidth();
@@ -8588,9 +8671,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       prevMouseX = mouseX;
       prevMouseY = mouseY;
     }
+  }
+  window.addEventListener('mousemove', function(event) {
+    pendingPointerClientX = event.clientX;
+    pendingPointerClientY = event.clientY;
   });
 
   canvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
+  // Belt and braces for the same problem: no native drag may start from the canvas, and
+  // no drag-select may pick it up as an element.
+  canvas.addEventListener('dragstart', function(e) { e.preventDefault(); });
+  canvas.addEventListener('selectstart', function(e) { e.preventDefault(); });
   canvas.addEventListener('mouseenter', function() { pointerOverCanvas = true; });
   canvas.addEventListener('mouseleave', function() { pointerOverCanvas = false; });
   canvas.addEventListener('contextmenu', function(e) {
@@ -10495,10 +10586,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   function mouseDownEvent(e)
   {
-    // event.preventDefault(); // caused problems with dat.gui
-    // console.log('mousedown');
+    // Suppress the browser's own drag/selection *on the canvas only*.
+    //
+    // The old blanket preventDefault() was removed because it broke dat.gui, and the
+    // consequence was never noticed: a mousedown on the canvas with no default suppressed
+    // lets the browser start a native text selection (or an image/element drag) under the
+    // pointer, and on a phone a long drag can also turn into a scroll/overscroll gesture.
+    // The page then spends the next moment compositing a selection over a canvas that is
+    // still redrawing, which is exactly the "I drag a tool and it freezes, then comes
+    // back" report. Restricting it to the canvas keeps every control on the panel working.
+    if (e.target === canvas || e.target === graphCanvas)
+      e.preventDefault();
     if (e.button == 0) { // left
       leftMousePressed = true;
+      // The press point is a pointer update too. Queue it for the next frame (where the
+      // brush reads mouseX/mouseY) and let it set y even for the lake/sea tools, whose y is
+      // otherwise locked for the rest of the stroke.
+      pendingPointerClientX = e.clientX;
+      pendingPointerClientY = e.clientY;
+      pendingPointerForcesY = true;
       if (SETUP_MODE) {
         startSimulation();
       } else if (guiControls.tool == 'TOOL_STATION') {
@@ -10907,8 +11013,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.49'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.49')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.50'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.50')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12088,7 +12194,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.49');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.50');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13582,6 +13688,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   function pollPendingGpuReadbacks()
   {
+    // This whole batch exists to harvest downloads, and a download on a frame whose GPU
+    // work is still queued is a pipeline flush (see gpuDownloadsDeferred). Nothing here is
+    // time-critical: skipping the batch for a frame or two only makes a storm label or a
+    // tornado scan land later, and the starve guard bounds that.
+    if (gpuDownloadsDeferred())
+      return;
     acknowledgeManualLightning(manualLightningReadback.poll());
     pollTornadoGate();
     pollTornadoScan();
@@ -13634,6 +13746,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         }
       }
     }
+    // One pointer update per frame (see the mousemove listener): everything downstream
+    // reads mouseX/mouseY, from the brush to the CAPE hover.
+    applyPendingPointerPosition();
+    // Everything queued by earlier frames has completed exactly when the fence list is
+    // empty, so this is the one honest "the driver is idle" signal available to script.
+    // Download sites consult it through gpuDownloadsDeferred().
+    gpuQueueBusy = gpuFrameFences.length > 0;
+    gpuDeferralLoggedThisFrame = false;
     pollWeatherBalloonReadback();
     const renderCap = maximumFrameRateValue(guiControls.maxFrameRate);
     if (renderCap && Number.isFinite(frameTimestamp)) {
@@ -13876,7 +13996,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (!guiControls.paused) { // Simulation part
 
         gpuProfiler.cpuBegin('precipitation readback poll');
-        applyPrecipitationCount(precipitationCountReadback.poll());
+        if (!gpuDownloadsDeferred())
+          applyPrecipitationCount(precipitationCountReadback.poll());
         gpuProfiler.cpuEnd('precipitation readback poll');
         const sunAngle = guiControls.sunAngle;
         let nightAccelerationActive = !airplaneMode && guiControls.dayNightCycle && guiControls.accelerateNight && !guiControls.realTimeCycle && (sunAngle < 0. || sunAngle > 180.);
@@ -14243,11 +14364,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                                 (rodCaptureFrame++ % 4) === 0;
         const rodCaptureCheckDue = lightningRods.length > 0 && strikePollReady;
         gpuProfiler.cpuBegin('station readback poll');
-        pollWeatherStationReadback(); // fence-polled; never blocks
+        if (!gpuDownloadsDeferred())
+          pollWeatherStationReadback(); // fence-polled; never blocks
         gpuProfiler.cpuEnd('station readback poll');
         const powerLineStrikeDue = hasPowerLines && strikePollReady;
         gpuProfiler.cpuBegin('lightning readback poll');
-        let completedLightning = lightningReadback.poll(lightningActiveForFrame);
+        // Never download while a flash is on screen, and never on a frame whose GPU work
+        // is still queued: that is the 74 ms driver flush measured on a phone.
+        let completedLightning = lightningReadback.poll(lightningActiveForFrame || gpuDownloadsDeferred());
         gpuProfiler.cpuEnd('lightning readback poll');
         if (completedLightning && completedLightning.generation !== lightningReadbackGeneration)
           completedLightning = null; // a simulation reset superseded this snapshot
@@ -14930,8 +15054,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // Force bloom from the first visible strike frame. The draw-query gate
         // is asynchronous and can lag flash onset by a frame; lightning's bright
         // core must not depend on that delayed result.
+        // A tool being *selected* used to force the whole pyramid every frame, because the
+        // display shader draws its brush outline in the scene pass and that outline can be
+        // bright. The brush only exists while it is being applied, and the outline's bloom
+        // is not worth 20 draws a frame: force it while the button is down, plus the cases
+        // where the scene really does emit light (lightning, fire, built walls, the plane).
+        const brushApplyingNow = leftMousePressed && cursorType !== 0;
         const bloomForcedActive = !drawGateQuerySupported || lightningActiveForFrame ||
-                                  airplaneMode || cursorType !== 0 || hasFireOrBuiltWalls || fireOrBuiltThisFrame;
+                                  airplaneMode || brushApplyingNow || hasFireOrBuiltWalls || fireOrBuiltThisFrame;
         // Rods and power lines do not force the full pyramid either: the same gate
         // catches their strikes and arcs, and an idle rod or line leaves it skipped.
         const bloomFullNeeded = bloomForcedActive || bloomDetectedBright;
@@ -16067,7 +16197,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.49');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.50');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
