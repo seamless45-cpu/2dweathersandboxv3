@@ -32,12 +32,17 @@ const code=['frameRateFromIntervals','measureAnimationFrameCeiling','maximumFram
  assert.equal(auto(10,30,'120',240,30),11); // lower cap is treated as the achievable target
  assert.match(s,/function draw\(frameTimestamp\)/);
  assert.match(s,/const renderCap = maximumFrameRateValue\(guiControls\.maxFrameRate\)/);
- // The cap gate itself lives in scheduleCappedFrame() now (see check-frame-pacing.js):
- // a frame renders only when it is at least half an interval past its deadline, and
- // draw() consumes the decision instead of re-deriving it from the timestamp.
- assert.match(s,/frameTimestamp \+ 0\.5 < previousDeadline/);
+ // The cap gate itself lives in scheduleCappedFrame() (see check-frame-pacing.js):
+ // a frame renders unless it arrives more than the jitter allowance before its deadline,
+ // and draw() consumes the decision instead of re-deriving it from the timestamp. The
+ // allowance is a tenth of the cap interval (round 10), and the gate only runs at all when
+ // the target is below what the display delivers.
+ assert.match(s,/frameTimestamp \+ arrivalTolerance < previousDeadline/);
+ assert.match(s,/const capIsBelowDisplay = renderCap && !\(displayRate && renderCap >= displayRate \* 0\.98\)/);
  assert.match(s,/const decision = scheduleCappedFrame\(nextRenderFrameAt, frameTimestamp, 1000 \/ renderCap\);/);
- assert.match(s,/if \(!decision\.render\) \{\s*\n\s*pollPendingGpuReadbacks\(\);\s*\n\s*return;/);
+ // A declined tick still polls readbacks, so a skipped frame never starves them (round 10
+ // also counts the skip so reports can separate cap skips from GPU-window skips).
+ assert.match(s,/if \(!decision\.render\) \{\s*\n\s*frameCapSkips\+\+;\s*\n\s*frameCapSkipsTotal\+\+;\s*\n\s*pollPendingGpuReadbacks\(\);\s*\n\s*return;/);
  // A 60 Hz device with headroom recovers throughput but backs off once the
  // workload genuinely drops frames; it does not collapse merely due to 120.
  steps=1;for(let i=0;i<35;i++)steps=auto(steps,steps<=16?59.94:51,'120',60);assert(steps>=15 && steps<=17,`convergence ${steps}`);

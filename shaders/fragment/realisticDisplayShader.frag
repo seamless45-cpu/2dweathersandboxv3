@@ -471,6 +471,75 @@ vec2 ccEvalBranch(vec2 target, vec2 bStart, vec2 bDir, float bLen, float curveSi
   return vec2(core * fade, (core + halo) * fade);
 }
 
+// --------------------------------------------------------------------------
+// Close-up reconstruction of the bolt artwork.
+//
+// The tile stores a thresholded coverage mask about nine texels across a channel.
+// Minified, the mip chain is a faithful average of that mask and nothing here applies
+// (the whole block is skipped once a texel spans less than a pixel). Magnified,
+// the same mask is reconstructed by bilinear filtering over tens of screen pixels per
+// texel, so a hard edge becomes a wide ramp: the channel looked like a soft ribbon that
+// changed shape as it grew, instead of a channel seen from close up.
+//
+// Two corrections, both keyed to *artwork* space so the channel's silhouette is
+// identical at every zoom - only what is resolvable changes:
+//   * the mask's own edge is reconstructed instead of the filtered ramp it became;
+//   * the interior gets the filamentary brightness a real channel has, which the
+//     thresholded mask cannot carry.
+// Hash without a sine: this runs up to four times per fragment on a magnified channel,
+// which at deep zoom can cover most of the screen, and sin() is four instructions on the
+// GPUs this app targets (Dave Hoskins' hash12).
+float boltDetailHash(vec2 p)
+{
+  p = fract(p * vec2(0.1031, 0.1030));
+  p += dot(p, p + 33.33);
+  return fract((p.x + p.y) * p.x);
+}
+
+float boltDetailNoise(vec2 p)
+{
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = boltDetailHash(i);
+  float b = boltDetailHash(i + vec2(0.0, 1.0));
+  float c = boltDetailHash(i + vec2(1.0, 0.0));
+  float d = boltDetailHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.y), mix(c, d, f.y), f.x);
+}
+
+// coverage: the sampled mask value. texSize/gradX/gradY describe the pixel footprint in
+// artwork texels, so magnification - not zoom, which also changes the world scale of the
+// bolt - decides whether the reconstruction applies.
+float boltCloseUpCoverage(float coverage, vec2 uv, vec2 texSize, vec2 gradX, vec2 gradY)
+{
+  if (coverage <= 0.0)
+    return coverage;
+  float texelsPerPixel = max(length(gradX * texSize), length(gradY * texSize));
+  float closeUp = 1.0 - smoothstep(0.35, 1.4, texelsPerPixel);
+  if (closeUp <= 0.0)
+    return coverage;
+  // 0.5 is the mask's own threshold, so this puts the boundary back where the artwork
+  // drew it instead of spreading it over the filtered ramp.
+  float sharpened = smoothstep(0.5 - 0.18, 0.5 + 0.18, coverage);
+  coverage = mix(coverage, sharpened, closeUp);
+  // Filaments. One noise cell is about two screen pixels along the channel and eight
+  // across it, so the interior keeps the same fine structure at any magnification instead
+  // of becoming a smooth ribbon at one zoom and a slow gradient at the next. The island of
+  // detail is procedural, so its cell can be a fraction of a texel at deep zoom; it is a
+  // power of two of texels so that within a zoom step the pattern is fixed to the artwork
+  // (it cannot crawl while the camera moves) and only re-anchors when the zoom crosses a
+  // step, the way a mip level does.
+  float cellTexels = exp2(floor(log2(max(2.0 * texelsPerPixel, 1.0 / 16.0)) + 0.5));
+  vec2 boltTexel = uv * texSize;
+  float filament = 0.68 + 0.62 * boltDetailNoise(vec2(boltTexel.x / (cellTexels * 4.0),
+                                                       boltTexel.y / cellTexels));
+  // Only the interior gains structure: across the reconstructed edge (sharpened -> 0) the
+  // filaments fade out, so the boundary stays exactly where the mask drew it.
+  coverage *= mix(1.0, filament, closeUp * sharpened);
+  return clamp(coverage, 0.0, 1.0);
+}
+
 // The cloud-to-ground channel: fires immediately on trigger with no fixed
 // pre-strike latency, written at the stroke's own curve times mainBoltBrightness.
 // The light it throws is the bolt itself plus one tight lobe on the cloud around
@@ -536,8 +605,10 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
       gradX.x += shearSlope * gradX.y;
       gradY.x += shearSlope * gradY.y;
     }
-    pixVal = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).r * 0.05;
-    sampledStrikeCoverage = pixVal / 0.05;
+    float boltCoverage = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).r;
+    boltCoverage = boltCloseUpCoverage(boltCoverage, lightningTexCoord, vec2(textureSize(lightningTex, 0)), gradX, gradY);
+    pixVal = boltCoverage * 0.05;
+    sampledStrikeCoverage = boltCoverage;
     currentLightningIntensity *= mainBoltBrightness;
     pixVal *= currentLightningIntensity;
   } else {
@@ -586,7 +657,11 @@ float sampleArtworkCoverage(sampler2D artworkTex, float u, float t, vec2 gradX, 
 {
   if (u < 0.01 || u > 0.99 || t < 0.01 || t > 0.99)
     return 0.0;
-  sampledStrikeCoverage = textureGrad(artworkTex, vec2(u, t), gradX, gradY).r;
+  float coverage = textureGrad(artworkTex, vec2(u, t), gradX, gradY).r;
+  // Same close-up reconstruction as the ground channel: the artwork has no more texels to
+  // give, so a magnified projection of it is sharpened back to the mask's own edge.
+  coverage = boltCloseUpCoverage(coverage, vec2(u, t), vec2(textureSize(artworkTex, 0)), gradX, gradY);
+  sampledStrikeCoverage = coverage;
   return sampledStrikeCoverage;
 }
 

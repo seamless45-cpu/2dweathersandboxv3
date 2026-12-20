@@ -273,7 +273,14 @@ function maximumFrameRateValue(setting)
 const frameCapDecision = {render : true, deadline : 0};
 function scheduleCappedFrame(previousDeadline, frameTimestamp, frameIntervalMs)
 {
-  if (previousDeadline > 0 && frameTimestamp + 0.5 < previousDeadline) {
+  // How far before the deadline a frame may arrive and still be rendered. The old fixed
+  // 0.5 ms was tight enough that ordinary animation-frame timestamp jitter (browsers do not
+  // deliver exactly 16.667 ms) landed on the wrong side of it, and each of those frames was
+  // a *dropped* frame: the app declined a tick it could have rendered. A tenth of the cap
+  // interval, clamped to 0.5-2 ms, absorbs the jitter without letting frames through faster
+  // than the target.
+  const arrivalTolerance = Math.min(2.0, Math.max(0.5, frameIntervalMs * 0.1));
+  if (previousDeadline > 0 && frameTimestamp + arrivalTolerance < previousDeadline) {
     frameCapDecision.render = false;
     frameCapDecision.deadline = previousDeadline;
     return frameCapDecision;
@@ -3488,6 +3495,13 @@ let rafTickCount = 0;
 let lastRafTickCount = 0;
 let rafTicksPerSecond = 0;
 let gpuWindowSkipsLastSecond = 0;
+// Frames the frame-rate cap itself declined. Reported separately from the GPU window's
+// skips, because "the app is dropping frames" is only diagnosable if the report says which
+// gate dropped them.
+let frameCapSkips = 0;
+let frameCapSkipsTotal = 0;
+let frameCapSkipsLastSecond = 0;
+let frameCappingActive = false;
 
 function widenGpuFrameWindow()
 {
@@ -4276,6 +4290,23 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       stormLabelNodes[idx].__labelShown = false;
     }
     stormLabelsShownCount = positioned.length;
+  }
+
+  // The 1 Hz readout is text for a human: five dat.gui rows, five dataset flips and a
+  // 60-sample median. Done in the timer task it could land between two frames and cost the
+  // frame that was about to be presented, which is a dropped frame roughly once a second.
+  // Idle time is exactly where it belongs; the timeout keeps it live in a busy page.
+  let performanceReadoutPending = false;
+  function schedulePerformanceReadoutUpdate()
+  {
+    if (performanceReadoutPending)
+      return;
+    performanceReadoutPending = true;
+    const run = () => { performanceReadoutPending = false; updateCurrentPerformanceDisplay(); };
+    if (typeof requestIdleCallback === 'function')
+      requestIdleCallback(run, {timeout : 500});
+    else
+      setTimeout(run, 0);
   }
 
   function updateCurrentPerformanceDisplay()
@@ -6749,6 +6780,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       animationFrameCeiling,
       rafTicksPerSecond,
       renderedFramesPerSecond: FPS,
+      frameCapGate: {active : frameCappingActive, skipsPerSecond : frameCapSkipsLastSecond,
+                     skipsTotal : frameCapSkipsTotal},
       gpuWindow: {limit : gpuFrameWindow, skipsPerSecond : gpuWindowSkipsLastSecond,
                   skipsTotal : gpuFrameWindowSkipsTotal,
                   min : MAX_IN_FLIGHT_GPU_FRAMES, max : MAX_IN_FLIGHT_GPU_FRAMES_CEILING},
@@ -11030,8 +11063,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.51'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.51')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.52'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.52')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12232,7 +12265,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.51');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.52');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13791,13 +13824,24 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gpuDeferralLoggedThisFrame = false;
     pollWeatherBalloonReadback();
     const renderCap = maximumFrameRateValue(guiControls.maxFrameRate);
-    if (renderCap && Number.isFinite(frameTimestamp)) {
+    // A target at or above the rate the display actually delivers is not a cap, it is a
+    // second clock: pacing 60 onto a 60 Hz panel makes the app skip its own ticks whenever a
+    // timestamp jitters, which shows up as dropped frames for no gain. The display's rate is
+    // measured once at startup (measureAnimationFrameCeiling).
+    const displayRate = Number.isFinite(animationFrameCeiling) && animationFrameCeiling > 0 ? animationFrameCeiling : 0;
+    const capIsBelowDisplay = renderCap && !(displayRate && renderCap >= displayRate * 0.98);
+    frameCappingActive = !!capIsBelowDisplay;
+    if (capIsBelowDisplay && Number.isFinite(frameTimestamp)) {
       const decision = scheduleCappedFrame(nextRenderFrameAt, frameTimestamp, 1000 / renderCap);
       if (!decision.render) {
+        frameCapSkips++;
+        frameCapSkipsTotal++;
         pollPendingGpuReadbacks();
         return;
       }
       nextRenderFrameAt = decision.deadline;
+    } else {
+      nextRenderFrameAt = 0;
     }
     if (gpuFrameFences.length >= gpuFrameWindow) {
       // The GPU is genuinely behind: this display tick cannot be used. Widen the window
@@ -16247,7 +16291,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.51');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.52');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
@@ -16327,7 +16371,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gpuFrameWindowSkips = 0;
       measuredSimulationStepsPerSecond = Math.round((iterNum - lastPerformanceIterationNum) / elapsed);
       lastPerformanceIterationNum = iterNum;
-      updateCurrentPerformanceDisplay();
+      frameCapSkipsLastSecond = frameCapSkips;
+      frameCapSkips = 0;
+      schedulePerformanceReadoutUpdate();
 
 
       if (!guiControls.paused) {

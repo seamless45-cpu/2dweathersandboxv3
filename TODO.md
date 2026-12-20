@@ -808,3 +808,52 @@ a driver pipeline change — is invisible to both instruments, and a strike was 
   staying high while `cpuFrame.maxMs` and the GPU stages stay low — which would point at the
   3-attachment coverage configuration itself, the one strike cost this round did not remove.
 - Build bumped `2026-12-20.50` → `2026-12-20.51` in all 20 references.
+
+## 2026-12-20 (round 10) — dropped frames, and the channel that softened when you zoomed
+
+The freezes are fixed; the ordinary dropped frames were not, and zooming into a realistic
+channel made it look like a soft ribbon instead of a channel seen from close up. Both turned
+out to be code nobody had read closely in a long time.
+
+- **The cap declined frames it could draw.** `scheduleCappedFrame()` renders a tick only when
+  it lands at or after its deadline minus a fixed **0.5 ms** allowance, and animation-frame
+  timestamps jitter by more than that. Every such tick was a dropped frame with nothing
+  bought for it. The allowance is now a tenth of the cap interval, clamped to 0.5–2 ms, so
+  jitter is absorbed while a cap below the display rate still holds its rate.
+- **The cap ran when it was not a cap.** A target of 60 on a 60 Hz panel cannot limit
+  anything: the only thing it can do is drop the ticks that disagree with it. `draw()` now
+  bypasses pacing when the target is at or above 98 % of `animationFrameCeiling` (measured
+  once at startup), and clears the deadline in that branch so a stale deadline cannot skip
+  the first unpaced frame. `frameCapGate { active, skipsPerSecond, skipsTotal }` separates
+  cap skips from `gpuWindow.skipsPerSecond` in the report — they were conflated before,
+  which is why the previous reports could not say which gate was dropping what.
+- **The 1 Hz readout left the frame budget.** Five dat.gui writes, five `dataset.level`
+  flips and a 60-sample median ran inside the timer task, where it could land between two
+  frames. It is now `schedulePerformanceReadoutUpdate()`: `requestIdleCallback` (500 ms
+  timeout, one pending at a time, `setTimeout(0)` fallback).
+- **The channel no longer changes shape with zoom.** The bolt tile is the same at every
+  zoom, so magnifying it turns the mask's hard edge into the filtered ramp tens of pixels
+  wide — the soft ribbon. `boltCloseUpCoverage()` sharpens the sampled mask back to its own
+  0.5 threshold and adds filament structure, both keyed to the *artwork's* magnification
+  (texels per pixel from `gradX/gradY * texSize`), not to the camera: the silhouette is
+  identical at every zoom and only what is resolvable changes. The filaments stay two screen
+  pixels long at any magnification (the cell is a power of two of texels, fixed to the
+  artwork within a zoom step, re-anchored on a step like a mip level), are gated to the
+  reconstructed interior so they cannot move the edge they just restored, and use a sine-free
+  hash — a magnified channel can fill the screen. Above 1.4 texels per pixel the function
+  returns the sample unchanged, so every bolt that is not magnified renders exactly as in
+  `.51`. Both the ground return stroke and the shared artwork sampler (IC/CC projections)
+  use it.
+- **Checks:** `tests/check-frame-drops-and-zoom-detail.js` (new, 12 checks) drives the
+  scheduler for real and pins the cap bypass, the cleared deadline, the skip counters, the
+  deferred readout, and the close-up path — including a mirror of the GLSL with its constants
+  parsed out of the shader, so minified input is identity and the 0.5 crossing does not move
+  — plus the filament cell size at every zoom. Updated where the decision changed:
+  `check-frame-pacing.js`, `check-auto-simulation-throughput.js`, `check-lightning-strikes.js`,
+  `check-upstream-lightning-timing.js`, `check-motion-reprojection-strokes.js`. The same 11
+  pre-existing failures on `main` remain.
+- **Caveats:** no browser or GPU here, so no measured FPS and no screenshot. What the next
+  report should show: `frameCapGate.active` false at a target of 60 on a 60 Hz panel,
+  `frameCapGate.skipsPerSecond` near zero when it is false, and `frameDrops` below `.51` at
+  the same settings.
+- Build bumped `2026-12-20.51` → `2026-12-20.52` in all 20 references.

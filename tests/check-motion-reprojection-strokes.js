@@ -64,7 +64,7 @@ assert(cloudLeader + cloudRise * smooth(.40,.55,.55) > 100 * cloudLeader);
 for (const f of ['displayLightning','displayExternalLightning']) {
  const start=display.indexOf('vec3 '+f+'('), end=display.indexOf('\n}',start);
  if (f === 'displayExternalLightning') assert(display.slice(start,end).includes('groundChannelStage(lightningTime'));
- else assert(display.slice(start,end).includes('textureGrad(lightningTex, lightningTexCoord, gradX, gradY).r * 0.05'));
+ else assert(display.slice(start,end).includes('textureGrad(lightningTex, lightningTexCoord, gradX, gradY).r') && display.slice(start,end).includes('pixVal = boltCoverage * 0.05;'));
  if (f === 'displayExternalLightning') assert(display.slice(start,end).includes('adaptedUpstreamArtwork(u, t, gradX, gradY)'));
 }
 for (const f of ['displayAdaptedFlash','displayCloudToCloudLightning']) {
