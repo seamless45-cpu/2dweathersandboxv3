@@ -102,11 +102,16 @@ check('aircraft telemetry is sampled via reusable fenced PBOs, not sync readPixe
   aircraftMove.includes('this.#updateAirSamples(Xpos, Ypos)') &&
   !/gl\.readPixels\(/.test(aircraftMove));
 
-/* ------------------------------- 4. GPU frame-in-flight pacing (max 2) */
+/* ------------------------------- 4. GPU frame-in-flight pacing (2 .. 4) */
 
-check('MAX_IN_FLIGHT_GPU_FRAMES is 2 and draw() skips frame submission when >= 2 fences are pending',
+// The limit became a window in round 6: two frames is the floor, four the ceiling, and
+// it widens while the gate is costing ticks (see tests/check-gpu-frame-window.js for the
+// full contract). What must not change is the shape of the gate itself - skip the frame,
+// keep polling readbacks, and never leave a submitted frame unbounded.
+check('MAX_IN_FLIGHT_GPU_FRAMES is 2 and draw() skips frame submission at the window limit',
   /const MAX_IN_FLIGHT_GPU_FRAMES = 2;/.test(app) &&
-  /if \(gpuFrameFences\.length >= MAX_IN_FLIGHT_GPU_FRAMES\)\s*\{\s*\n\s*pollPendingGpuReadbacks\(\);\s*\n\s*return;\s*\n\s*\}/.test(app) &&
+  /const MAX_IN_FLIGHT_GPU_FRAMES_CEILING = 4;/.test(app) &&
+  /if \(gpuFrameFences\.length >= gpuFrameWindow\)\s*\{\s*\n[^}]*pollPendingGpuReadbacks\(\);\s*\n\s*return;\s*\n\s*\}/.test(app) &&
   /const frameFence = gl\.fenceSync\(gl\.SYNC_GPU_COMMANDS_COMPLETE, 0\);\s*\n\s*if \(frameFence\)\s*\n\s*gpuFrameFences\.push\(frameFence\);/.test(app));
 
 check('GPU frame fences and readback pools reset on webglcontextlost and setupTextures',
