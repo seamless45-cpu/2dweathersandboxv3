@@ -255,6 +255,37 @@ function maximumFrameRateValue(setting)
   return setting === 'Display refresh' || !Number.isFinite(value) || value <= 0 ? null : value;
 }
 
+// Frame-cap pacing.
+//
+// The cap's deadline has to advance from the *previous* deadline, not from the
+// frame that just rendered. Re-anchoring to the current animation-frame
+// timestamp (what this used to do) quantises the achievable rate to the
+// display's own grid: with the default 60 fps cap a 90 Hz panel could only
+// render every second frame (45 fps), 144 Hz every third (48 fps) and 75 Hz
+// every second (37.5 fps) - a permanent frame-rate loss on every display whose
+// refresh rate is not a multiple of the cap, with "constant lag" as the only
+// symptom. Advancing by whole intervals keeps the average on the requested rate
+// (at 144 Hz that is a 3-frame / 2-frame alternation) while still refusing to
+// burst after a hitch: a deadline that is already more than one interval in the
+// past restarts from now instead of replaying catch-up frames.
+//
+// Shared scratch object: this runs on every animation frame.
+const frameCapDecision = {render : true, deadline : 0};
+function scheduleCappedFrame(previousDeadline, frameTimestamp, frameIntervalMs)
+{
+  if (previousDeadline > 0 && frameTimestamp + 0.5 < previousDeadline) {
+    frameCapDecision.render = false;
+    frameCapDecision.deadline = previousDeadline;
+    return frameCapDecision;
+  }
+  let deadline = previousDeadline > 0 ? previousDeadline + frameIntervalMs : frameTimestamp + frameIntervalMs;
+  if (deadline <= frameTimestamp)
+    deadline = frameTimestamp + frameIntervalMs;
+  frameCapDecision.render = true;
+  frameCapDecision.deadline = deadline;
+  return frameCapDecision;
+}
+
 function automaticSimulationIterations(current, fps, requestedTarget, frameCeiling, maxFrameRate)
 {
   if (requestedTarget === 'Unlocked') return current;
@@ -268,6 +299,85 @@ function automaticSimulationIterations(current, fps, requestedTarget, frameCeili
   // fluctuations repeatedly changing the requested iteration count.
   const adjustment = fps >= target - Math.max(1.5, target * 0.025) ? 1 : (fps / target - 1.0) * 5.0;
   return Math.round(Math.min(50, Math.max(1, current + adjustment)));
+}
+
+/*
+ * Adaptive render scale.
+ *
+ * The simulation's per-frame cost is dominated by the realistic scene pass, which is
+ * fill-bound: it shades every pixel of the HDR target once per displayed frame. That is
+ * cheap on a desktop GPU at 1080p and expensive on a weak iGPU, a phone, or a machine
+ * running on a software rasterizer - and the device cannot be identified up front, so a
+ * fixed quality default is either blurry for nothing or far too heavy. What the app *can*
+ * measure is whether it holds its frame budget, so it does: when the measured rate sits
+ * well under budget for several seconds in a row, the scene is rendered into the same
+ * 67% HDR target the (opt-in) Spatial Upscaling setting uses, and full resolution comes
+ * back once the rate has been at budget for a while. That roughly halves the scene's
+ * pixel count, which is what actually turns "constantly lagging" into a smooth frame.
+ *
+ * Deliberate properties:
+ *  - Median-free but streak-based: one hitchy sample never flips it, three in a row may.
+ *  - Asymmetric, generous thresholds (engage under 72% of budget, release only at 97%)
+ *    so a marginal device sits on the cheap target instead of flapping at the boundary.
+ *  - Cheap to lose, slow to retry: lag is recovered within three seconds, but each
+ *    attempt to go back to full resolution doubles the interval before the next attempt
+ *    (5 s -> 60 s), so a device that cannot actually hold full resolution ends up on the
+ *    cheap target nearly all of the time instead of stuttering between the two.
+ *  - The caller decides whether it may engage at all (opt-in settings, setup preview,
+ *    the first seconds of a run), so this stays a pure decision function and is testable.
+ */
+const ADAPTIVE_RENDER_SCALE_ENGAGE_FACTOR = 0.72;   // sustained below 72% of the budget
+const ADAPTIVE_RENDER_SCALE_RELEASE_FACTOR = 0.97;  // back at the budget again
+const ADAPTIVE_RENDER_SCALE_ENGAGE_STREAK = 3;      // in fps samples (1 per second)
+const ADAPTIVE_RENDER_SCALE_RELEASE_STREAK = 10;
+const ADAPTIVE_RENDER_SCALE_MIN_DWELL_MS = 5000;
+const ADAPTIVE_RENDER_SCALE_MAX_DWELL_MS = 60000;
+
+function createAdaptiveRenderScaleState()
+{
+  return {
+    engaged : false,
+    lastChangeMs : -Infinity,
+    dwellMs : ADAPTIVE_RENDER_SCALE_MIN_DWELL_MS,
+    lowStreak : 0,
+    highStreak : 0
+  };
+}
+
+// Returns 'engage', 'release' or null. Mutates `state` (the streaks and, on a switch,
+// the engaged flag, the timestamp and the dwell time).
+function adaptiveRenderScaleDecision(state, fps, budgetFps, allowed, nowMs)
+{
+  if (!state) return null;
+  if (!allowed || !Number.isFinite(fps) || fps <= 0 || !Number.isFinite(budgetFps) || budgetFps <= 0) {
+    state.lowStreak = 0;
+    state.highStreak = 0;
+    return null;
+  }
+  if (state.engaged) {
+    state.lowStreak = 0;
+    state.highStreak = fps >= budgetFps * ADAPTIVE_RENDER_SCALE_RELEASE_FACTOR ? state.highStreak + 1 : 0;
+    // Going back to full resolution is the risky direction: it is retried only after the
+    // dwell, which doubles with every retry. Lag is recovered by the plain streak below.
+    if (state.highStreak >= ADAPTIVE_RENDER_SCALE_RELEASE_STREAK &&
+        nowMs - state.lastChangeMs >= state.dwellMs) {
+      state.engaged = false;
+      state.highStreak = 0;
+      state.lastChangeMs = nowMs;
+      state.dwellMs = Math.min(ADAPTIVE_RENDER_SCALE_MAX_DWELL_MS, state.dwellMs * 2);
+      return 'release';
+    }
+    return null;
+  }
+  state.highStreak = 0;
+  state.lowStreak = fps <= budgetFps * ADAPTIVE_RENDER_SCALE_ENGAGE_FACTOR ? state.lowStreak + 1 : 0;
+  if (state.lowStreak >= ADAPTIVE_RENDER_SCALE_ENGAGE_STREAK) {
+    state.engaged = true;
+    state.lowStreak = 0;
+    state.lastChangeMs = nowMs;
+    return 'engage';
+  }
+  return null;
 }
 
 
@@ -698,6 +808,11 @@ const guiControls_default = {
   performancePreset : 'Custom',
   hdrQuality : '100%',
   spatialUpscalingEnabled : false, // explicit opt-in to a lower HDR render resolution
+  // Adaptive render scale: hand the scene the 67% target on its own while the measured
+  // frame rate stays well under budget, and give full resolution back when it recovers.
+  // This is the guard that keeps a device which cannot fill the canvas at native size
+  // from looking permanently slow, without asking the user to diagnose it.
+  autoRenderScale : true,
   // Zoomed-out 2x HDR renders the scene at 2x canvas size below ~0.75 zoom (4x the scene
   // pixels, plus a 2x coverage re-render — the lightning looks sharper but the fill cost
   // quadruples). Off by default: opt in if your GPU can take it.
@@ -1159,6 +1274,14 @@ let temporalHistoryTexture;
 let motionBlurCaptureTexture;
 let temporalHistoryValid = false;
 let motionBlurHistoryValid = false;
+// Adaptive render scale (see adaptiveRenderScaleDecision): the streak state, the moment
+// the guard is allowed to start judging, and the Performance folder's Spatial Upscaling
+// checkbox so the guard can move it and keep the panel in sync. Module scope because the
+// decision is taken from the one-second FPS sample in calcFps, while the checkbox is
+// created in setupDatGui.
+const adaptiveRenderScale = createAdaptiveRenderScaleState();
+let adaptiveRenderScaleStartMs = -Infinity;
+let spatialUpscalingControllerRef = null;
 let motionBlurPreviousView = null;
 let temporalPreviousView = null;
 let temporalPreviousDisplayMode = null;
@@ -4094,7 +4217,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     currentPerformanceReadouts.simulationRate = measuredSimulationStepsPerSecond + ' steps/s';
     currentPerformanceReadouts.renderQuality = 'HDR ' + guiControls.hdrQuality +
       (zoomHdrFBO && previousZoomSupersampleActive ? ' / Zoom 2x HDR' : '') +
-      (guiControls.spatialUpscalingEnabled ? ' / Spatial Upscaling 67%' : '') +
+      (guiControls.spatialUpscalingEnabled ? ' / Spatial Upscaling 67%' + (adaptiveRenderScale.engaged ? ' (auto)' : '') : '') +
       ' / Bloom ' + (guiControls.bloomEnabled ? guiControls.bloomQuality : 'Off') +
       (guiControls.superSharpDetail ? ' / 2x Pixel Ratio' : '') +
       (guiControls.filmicToneMapping ? ' / ACES' : '') +
@@ -6778,6 +6901,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     for (const setting of ['filmicToneMapping', 'fxaaEnabled', 'temporalAAEnabled', 'superSharpDetail', 'realTimeCycle', 'motionBlurEnabled'])
       guiControls[setting] = guiControls[setting] === true;
     guiControls.spatialUpscalingEnabled = guiControls.spatialUpscalingEnabled === true;
+    guiControls.autoRenderScale = guiControls.autoRenderScale === true;
     guiControls.zoomSupersampleEnabled = guiControls.zoomSupersampleEnabled === true;
     guiControls.anisotropicFiltering = guiControls.anisotropicFiltering === true;
     guiControls.showStormLabels = guiControls.showStormLabels === true;
@@ -7449,9 +7573,28 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const hdrQualityController = performanceFolder.add(guiControls, 'hdrQuality', ['25%', '35%', '50%', '60%', '75%', '85%', '100%', '150%', '200%'])
       .name('HDR Render Scale')
       .onChange(markCustomRenderQuality);
-    performanceFolder.add(guiControls, 'spatialUpscalingEnabled')
+    spatialUpscalingControllerRef = performanceFolder.add(guiControls, 'spatialUpscalingEnabled')
       .name('Spatial Upscaling (67%)')
-      .onChange(() => { temporalHistoryValid = false; motionBlurHistoryValid = false; applyRenderQuality(); });
+      .onChange(() => {
+        // A manual change is authoritative: the guard stops owning the setting.
+        adaptiveRenderScale.engaged = false;
+        temporalHistoryValid = false; motionBlurHistoryValid = false;
+        applyRenderQuality();
+      });
+    const autoRenderScaleController = performanceFolder.add(guiControls, 'autoRenderScale')
+      .name('Auto Render Scale')
+      .onChange(() => {
+        // A fresh dwell either way, so the history of the previous setting is not
+        // mistaken for evidence about this one; turning it off returns the resolution.
+        adaptiveRenderScale.dwellMs = ADAPTIVE_RENDER_SCALE_MIN_DWELL_MS;
+        adaptiveRenderScale.lastChangeMs = performance.now();
+        adaptiveRenderScale.lowStreak = 0;
+        adaptiveRenderScale.highStreak = 0;
+        if (guiControls.autoRenderScale !== true && adaptiveRenderScale.engaged)
+          setAdaptiveRenderScale(false, performance.now());
+      });
+    if (autoRenderScaleController.domElement)
+      autoRenderScaleController.domElement.title = 'Automatically render the scene at 67% resolution while the frame rate stays below budget, and go back to full resolution when it recovers. Only engages on a device that cannot hold the frame budget at native size.';
     const zoomSupersampleController = performanceFolder.add(guiControls, 'zoomSupersampleEnabled')
       .name('Zoomed-Out 2x HDR (Lightning Detail)')
       .onChange(() => { temporalHistoryValid = false; motionBlurHistoryValid = false; });
@@ -10758,8 +10901,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.44'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.44')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.45'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.45')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11887,7 +12030,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.44');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.45');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13411,14 +13554,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     pollWeatherBalloonReadback();
     const renderCap = maximumFrameRateValue(guiControls.maxFrameRate);
     if (renderCap && Number.isFinite(frameTimestamp)) {
-      const frameIntervalMs = 1000 / renderCap;
-      if (nextRenderFrameAt > 0 && frameTimestamp + 0.5 < nextRenderFrameAt) {
+      const decision = scheduleCappedFrame(nextRenderFrameAt, frameTimestamp, 1000 / renderCap);
+      if (!decision.render) {
         pollPendingGpuReadbacks();
         return;
       }
-      // Do not accumulate missed deadlines: render at most once when the cap
-      // opens instead of submitting a burst of catch-up frames after a hitch.
-      nextRenderFrameAt = frameTimestamp + frameIntervalMs;
+      nextRenderFrameAt = decision.deadline;
     }
     if (gpuFrameFences.length >= MAX_IN_FLIGHT_GPU_FRAMES) {
       pollPendingGpuReadbacks();
@@ -15821,7 +15962,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.44');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.45');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
@@ -15875,6 +16016,66 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   function isPageHidden() { return document.hidden || document.msHidden || document.webkitHidden || document.mozHidden; }
 
+  // Adaptive render scale, applied. Called once per FPS sample (once a second) from
+  // calcFps, which runs on a timer between frames - so the HDR target is rebuilt between
+  // draws and never in the middle of one. See adaptiveRenderScaleDecision for the policy.
+  function setAdaptiveRenderScale(engaged, nowMs)
+  {
+    adaptiveRenderScale.engaged = engaged;
+    adaptiveRenderScale.lowStreak = 0;
+    adaptiveRenderScale.highStreak = 0;
+    adaptiveRenderScale.lastChangeMs = nowMs;
+    guiControls.spatialUpscalingEnabled = engaged;
+    // The temporal and motion-blur histories were captured at the old resolution.
+    temporalHistoryValid = false;
+    motionBlurHistoryValid = false;
+    if (hdrFBO)
+      createHdrFBO();
+    if (spatialUpscalingControllerRef && typeof spatialUpscalingControllerRef.updateDisplay === 'function')
+      spatialUpscalingControllerRef.updateDisplay();
+    console.info('Adaptive render scale: rendering the scene at ' +
+      (engaged ? '67% resolution (the frame rate stayed below budget)' : 'full resolution (the frame rate recovered)') + '.');
+  }
+
+  function applyAdaptiveRenderScale(nowMs)
+  {
+    if (!guiControls || graphicsContextLost || !hdrFBO)
+      return;
+    if (adaptiveRenderScaleStartMs === -Infinity)
+      adaptiveRenderScaleStartMs = nowMs;
+    // A run's first seconds are shader warm-up and artwork uploads rather than the
+    // device's steady state, so they never count as evidence of lag.
+    const settled = nowMs - adaptiveRenderScaleStartMs >= 10000;
+    const qualityScale = RENDER_QUALITY_SCALES[guiControls.hdrQuality] || 1;
+    const allowed = guiControls.autoRenderScale === true && !SETUP_MODE && settled &&
+      !guiControls.superSharpDetail && !guiControls.zoomSupersampleEnabled && qualityScale >= 0.75;
+    if (!allowed) {
+      // Turned off (or the user opted into a sharper mode): give the resolution back.
+      if (adaptiveRenderScale.engaged)
+        setAdaptiveRenderScale(false, nowMs);
+      return;
+    }
+    // A quality the user chose explicitly is theirs; the guard only fills the gap
+    // between an untouched default and a device that cannot hold the budget.
+    if (guiControls.spatialUpscalingEnabled && !adaptiveRenderScale.engaged)
+      return;
+    const budgets = [];
+    const renderCap = maximumFrameRateValue(guiControls.maxFrameRate);
+    if (renderCap > 0)
+      budgets.push(renderCap);
+    if (Number.isFinite(animationFrameCeiling) && animationFrameCeiling > 0)
+      budgets.push(animationFrameCeiling);
+    // Aim at a smooth 60 even on a 144 Hz display: this scene does not reach 100+ fps on
+    // the hardware that needs the guard, and treating the panel rate as the budget would
+    // drag every high-refresh device down to the cheap target instead of just the slow ones.
+    const budgetFps = Math.min(60, budgets.length ? Math.min(...budgets) : 60);
+    const decision = adaptiveRenderScaleDecision(adaptiveRenderScale, FPS, budgetFps, true, nowMs);
+    if (decision === 'engage')
+      setAdaptiveRenderScale(true, nowMs);
+    else if (decision === 'release')
+      setAdaptiveRenderScale(false, nowMs);
+  }
+
   function calcFps()
   {
     if (isPageHidden()) {
@@ -15892,6 +16093,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       lastFrameNum = frameNum;
       measuredSimulationStepsPerSecond = Math.round((iterNum - lastPerformanceIterationNum) / elapsed);
       lastPerformanceIterationNum = iterNum;
+      applyAdaptiveRenderScale(now);
       updateCurrentPerformanceDisplay();
 
 

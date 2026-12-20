@@ -590,3 +590,50 @@ need.
   shows a high `over2xMedian`, the device is sustained-dropping (fill-bound —
   reach for HDR render scale / Balanced / bloom quality); a high `worstMs` with a
   low `over2xMedian` is a one-off (first-frame compile, driver readback flush).
+
+### Update 2026-12-20 (round 3) — the cap was quantising the frame rate, and the scene now fits itself to the device
+
+Two findings, both about *rate* rather than about a single expensive effect.
+
+**1. The render cap could not be hit on most displays.** `draw()`'s cap gate used to
+re-anchor its deadline to the timestamp of the frame it had just rendered
+(`nextRenderFrameAt = frameTimestamp + frameIntervalMs`). That discards the fractional
+part of the interval the frame consumed, so the achieved rate is the cap only when the
+panel refresh is an exact multiple of it. With the default 60 fps cap:
+
+| display refresh | 60 | 75 | 90 | 100 | 120 | 144 | 165 | 240 |
+|---|---|---|---|---|---|---|---|---|
+| achieved (before) | 60 | 37.5 | 45 | 50 | 60 | 48 | 55 | 60 |
+| achieved (now) | 60 | 60 | 60 | 60 | 60 | 60 | 60 | 60 |
+
+Nothing in the shaders or the simulation was wrong on those machines — the loop was
+simply rendering five of every six display frames and every other frame on a 90 Hz
+panel. `scheduleCappedFrame()` now advances the deadline by whole intervals (average
+rate = the cap) and restarts from *now* when it is more than an interval late, so a
+hitch still cannot trigger a catch-up burst. `tests/check-frame-pacing.js` drives the
+shipped function over synthetic rAF grids.
+
+**2. Adaptive render scale.** This scene is fill-bound: the cost that scales with the
+canvas is the realistic display pass shading every pixel of the HDR target. A device
+that cannot fill the canvas inside the frame budget is permanently slow, and the only
+lever that helps is fewer pixels — which is what *Spatial Upscaling 67%* does (scene
+pass ×0.44, plus the bounded 5-tap reconstruction in post). It was opt-in because
+softening the image by default is a taste decision. It no longer has to be a guess:
+
+- three consecutive one-second FPS samples below 72% of the budget engage it,
+  where budget = min(render cap, measured refresh ceiling, **60**);
+- ten samples at 97% of budget release it, and each release doubles the retry interval
+  (5 s → 60 s), so a marginal device sits on the cheap target instead of flapping;
+- inert for the first 10 s of a run, and whenever the user has opted into sharper
+  modes (2x pixel ratio, zoomed-out 2x HDR, HDR scale below 75%) or set Spatial
+  Upscaling themselves;
+- the HDR target is rebuilt from the one-second `calcFps` timer, never inside a frame,
+  and the temporal/motion-blur histories are invalidated with it.
+
+Performance folder → **Auto Render Scale** switches it off. The readout shows
+`Spatial Upscaling 67% (auto)` while the guard owns the setting, so a setting that
+changed itself is never silent.
+
+Note for future profiles: an `over2xMedian` that is high *and* a readout showing
+`(auto)` means the device is already on the 67% target and still under budget — the next
+levers are Bloom Quality and HDR scale 50%, not the guard.

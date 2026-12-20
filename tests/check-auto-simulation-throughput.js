@@ -32,8 +32,12 @@ const code=['frameRateFromIntervals','measureAnimationFrameCeiling','maximumFram
  assert.equal(auto(10,30,'120',240,30),11); // lower cap is treated as the achievable target
  assert.match(s,/function draw\(frameTimestamp\)/);
  assert.match(s,/const renderCap = maximumFrameRateValue\(guiControls\.maxFrameRate\)/);
- assert.match(s,/frameTimestamp \+ 0\.5 < nextRenderFrameAt/);
- assert.match(s,/pollPendingGpuReadbacks\(\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*\/\/ Do not accumulate missed deadlines/);
+ // The cap gate itself lives in scheduleCappedFrame() now (see check-frame-pacing.js):
+ // a frame renders only when it is at least half an interval past its deadline, and
+ // draw() consumes the decision instead of re-deriving it from the timestamp.
+ assert.match(s,/frameTimestamp \+ 0\.5 < previousDeadline/);
+ assert.match(s,/const decision = scheduleCappedFrame\(nextRenderFrameAt, frameTimestamp, 1000 \/ renderCap\);/);
+ assert.match(s,/if \(!decision\.render\) \{\s*\n\s*pollPendingGpuReadbacks\(\);\s*\n\s*return;/);
  // A 60 Hz device with headroom recovers throughput but backs off once the
  // workload genuinely drops frames; it does not collapse merely due to 120.
  steps=1;for(let i=0;i<35;i++)steps=auto(steps,steps<=16?59.94:51,'120',60);assert(steps>=15 && steps<=17,`convergence ${steps}`);
