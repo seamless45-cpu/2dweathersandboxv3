@@ -3558,8 +3558,8 @@ class LoadingBar
     this.#screen.appendChild(this.#underBar);
     Object.assign(this.#screen.style, {
       width: '100%', height: '100px', color: 'white', textAlign: 'center',
-      lineHeight: '50px', backgroundColor: 'gray', marginTop: '400px',
-      position: 'absolute', zIndex: '2',
+      lineHeight: '50px', backgroundColor: 'gray', marginTop: '0',
+      position: 'fixed', top: '40vh', left: '0', zIndex: '20000',
     });
     Object.assign(this.#bar.style, {height: '50px', backgroundColor: 'green', fontSize: '20px'});
     Object.assign(this.#underBar.style, {width: '100%', height: '50px', backgroundColor: 'black'});
@@ -7076,10 +7076,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         '3 Realistic' : 'DISP_REAL',
         '4 Horizontal Velocity' : 'DISP_HORIVEL',
         '5 Vertical Velocity' : 'DISP_VERTVEL',
-        '6 IR Heating / Cooling' : 'DISP_IRHEATING',
-        '7 IR Down -60°C to 26°C' : 'DISP_IRDOWNTEMP',
-        '8 IR Up -26°C to 30°C' : 'DISP_IRUPTEMP',
-        '9 Precipitation Mass' : 'DISP_PRECIPFEEDBACK_MASS',
+        '6 Wind Speed' : 'DISP_WINDSPEED',
+        '7 Wind Direction' : 'DISP_WINDDIRECTION',
+        '8 IR Heating / Cooling' : 'DISP_IRHEATING',
+        '9 IR Down -60°C to 26°C' : 'DISP_IRDOWNTEMP',
+        '10 IR Up -26°C to 30°C' : 'DISP_IRUPTEMP',
+        '11 Precipitation Mass' : 'DISP_PRECIPFEEDBACK_MASS',
         'Precipitation Heating/Cooling' : 'DISP_PRECIPFEEDBACK_HEAT',
         'Precipitation Condensation/Evaporation' : 'DISP_PRECIPFEEDBACK_VAPOR',
         'Rain Deposition' : 'DISP_PRECIPFEEDBACK_RAIN',
@@ -14655,6 +14657,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform1f(getUniformLoc(universalDisplayProgram, 'precipFeedbackSigned'), 0.0);
 
         switch (guiControls.displayMode) {
+        case 'DISP_WINDSPEED':
+          gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 4);
+          gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 100.0);
+          break;
+        case 'DISP_WINDDIRECTION':
+          gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 5);
+          gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 1.0);
+          break;
         case 'DISP_HORIVEL':
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 0);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 10.0); // 20.0

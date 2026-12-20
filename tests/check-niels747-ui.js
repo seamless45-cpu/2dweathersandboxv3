@@ -106,7 +106,7 @@ check('the simulation clock uses the original white monospace artwork',
 check('the loading bar is restored to the original green strip and black task caption',
   app.indexOf("this.#screen.id = 'loadingScreen'") > 0 &&
   app.indexOf("backgroundColor: 'green'") > 0 && app.indexOf("backgroundColor: 'black'") > 0 &&
-  app.indexOf("marginTop: '400px'") > 0 && app.indexOf('aria-valuenow') > 0);
+  app.indexOf("position: 'fixed', top: '40vh'") > 0 && app.indexOf('aria-valuenow') > 0);
 check('the Exclusive Features folder and Weather LAN sharing are gone',
   !/addFolder\('Exclusive Features'\)/.test(app) &&
   !/shareWeatherDataToLan|publishWeatherDataIfEnabled|lan_weather_server/.test(app) &&

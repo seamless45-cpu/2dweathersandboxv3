@@ -23,10 +23,18 @@ check('intro background has a slow multistage live transition and honors reduced
   /prefers-reduced-motion: reduce/.test(html));
 check('loading bar is restored to the simple green strip with black task caption',
   /backgroundColor: 'green'/.test(loader) && /backgroundColor: 'black'/.test(loader) &&
-  /marginTop: '400px'/.test(loader) && /aria-valuenow/.test(loader));
+  /position: 'fixed', top: '40vh'/.test(loader) && /aria-valuenow/.test(loader));
 check('HUD panels and text receive animated rainbow glow, respecting reduced motion',
   /@keyframes rainbowHudGlow/.test(html) && /@keyframes rainbowTextGlow/.test(html) &&
-  /\.simulation-clock/.test(html) && /prefers-reduced-motion: reduce/.test(html));
+  /drop-shadow\(0 0 14px/.test(html) && /\.simulation-clock/.test(html) &&
+  /prefers-reduced-motion: reduce/.test(html));
+check('loading strip stays viewport-visible over the canvas during startup',
+  /position: 'fixed', top: '40vh'/.test(app) && /zIndex: '20000'/.test(app) &&
+  /#mainCanvas/.test(html));
+check('wind speed and direction are available as additional diagnostic display modes',
+  /'DISP_WINDSPEED'/.test(app) && /'DISP_WINDDIRECTION'/.test(app) &&
+  /quantityIndex == 4/.test(fs.readFileSync(path.join(root, 'shaders/fragment/universalDisplayShader.frag'), 'utf8')) &&
+  /quantityIndex == 5/.test(fs.readFileSync(path.join(root, 'shaders/fragment/universalDisplayShader.frag'), 'utf8')));
 check('shake oscillation avoids refresh-rate aliasing and render view consumes its offset',
   /SUPERBOLT_SHAKE_HZ = 9\.0/.test(app) && /HYPERBOLT_SHAKE_HZ = 11\.0/.test(app) &&
   /const shakeOffset = getLightningShakeOffset\(performance\.now\(\)\)/.test(app) &&

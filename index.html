@@ -676,14 +676,20 @@
         /* Rainbow neon accents are decorative only: keep the original loading
            strip intact while animating the HUD/chrome and its readable text. */
         @keyframes rainbowHudGlow {
-            0%, 100% { filter: drop-shadow(0 0 3px rgba(255, 70, 115, .65)); }
-            33% { filter: drop-shadow(0 0 5px rgba(80, 235, 255, .70)); }
-            66% { filter: drop-shadow(0 0 5px rgba(194, 100, 255, .70)); }
+            0%, 100% { filter: drop-shadow(0 0 4px rgba(255, 55, 130, .72)) drop-shadow(0 0 12px rgba(255, 55, 130, .25)); }
+            25% { filter: drop-shadow(0 0 6px rgba(255, 194, 55, .75)) drop-shadow(0 0 14px rgba(255, 194, 55, .3)); }
+            50% { filter: drop-shadow(0 0 6px rgba(55, 245, 220, .78)) drop-shadow(0 0 14px rgba(55, 245, 220, .3)); }
+            75% { filter: drop-shadow(0 0 6px rgba(112, 100, 255, .78)) drop-shadow(0 0 14px rgba(112, 100, 255, .3)); }
         }
         @keyframes rainbowTextGlow {
-            0%, 100% { text-shadow: 0 0 4px rgba(255, 70, 115, .7); }
-            33% { text-shadow: 0 0 5px rgba(80, 235, 255, .75); }
-            66% { text-shadow: 0 0 5px rgba(194, 100, 255, .75); }
+            0%, 100% { color: #fff0f7; text-shadow: 0 0 5px #ff3782, 0 0 13px rgba(255,55,130,.65); }
+            25% { color: #fff8dc; text-shadow: 0 0 5px #ffc237, 0 0 13px rgba(255,194,55,.65); }
+            50% { color: #e2fffb; text-shadow: 0 0 5px #37f5dc, 0 0 13px rgba(55,245,220,.65); }
+            75% { color: #eceaff; text-shadow: 0 0 5px #7064ff, 0 0 13px rgba(112,100,255,.65); }
+        }
+        @keyframes hudPulse {
+            0%, 100% { transform: translateY(0) scale(1); }
+            50% { transform: translateY(-1px) scale(1.012); }
         }
         .main-nav, .simulation-clock, .diagnostic-legend,
         #weatherStationLayer .weather-station-display,
