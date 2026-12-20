@@ -11122,6 +11122,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let lightningReadbackGeneration = 0;
   let superboltCheckFrame = 0;
   let lastSuperboltShakeIteration = 0;
+  let lastOrdinaryShakeIteration = 0;
+  let ordinaryShakeStartTimeMs = -1;
+  let ordinaryShakePhaseSeed = 0;
   let superboltShakeStartTimeMs = -1;
   let superboltShakePhaseSeed = 0;
   let lastHyperboltShakeIteration = 0;
@@ -11162,7 +11165,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (typeof soundingGraph !== 'undefined' && soundingGraph && typeof soundingGraph.reset === 'function')
       soundingGraph.reset();
     ambientLightDirty = true;
+    ordinaryShakeStartTimeMs = -1;
     superboltShakeStartTimeMs = -1;
+    hyperboltShakeStartTimeMs = -1;
     pendingArtificialLightning.length = 0;
     artificialLightningStatus.status = 'Ready';
     manualLightningActiveUntil = -1;
@@ -12905,6 +12910,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       }
     }
     if (acceptedSlot < 0) return; // all slots were full; retry the queued click
+    // Manual strikes bypass the periodic GPU event scan, so trigger their
+    // matching camera impulse from this acknowledgement path as well.
+    if (sample.strike.variant === 'hyperbolt')
+      triggerHyperboltCameraShake();
+    else if (sample.strike.variant === 'superbolt')
+      triggerSuperboltCameraShake();
+    else
+      triggerOrdinaryLightningCameraShake();
     if (pendingArtificialLightning[0] === sample.strike) pendingArtificialLightning.shift();
     artificialLightningStatus.status = pendingArtificialLightning.length ? 'Queued: ' + pendingArtificialLightning.length : 'Ready';
     manualLightningActiveUntil = Math.max(manualLightningActiveUntil, sample.iteration + 504);
@@ -12935,6 +12948,29 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     const s = Math.sin(seed * 12.9898 + step * 78.233) * 43758.5453123;
     return s - Math.floor(s);
+  }
+
+  function triggerOrdinaryLightningCameraShake()
+  {
+    ordinaryShakeStartTimeMs = performance.now();
+    ordinaryShakePhaseSeed = Math.random() * 1000.0;
+  }
+
+  function getOrdinaryLightningShakeOffset(nowMs)
+  {
+    if (ordinaryShakeStartTimeMs < 0 || SETUP_MODE)
+      return { x : 0, y : 0 };
+    const elapsedSec = (nowMs - ordinaryShakeStartTimeMs) * 0.001;
+    if (elapsedSec < 0 || elapsedSec >= 0.45) {
+      ordinaryShakeStartTimeMs = -1;
+      return { x : 0, y : 0 };
+    }
+    const phase = elapsedSec * 8.0;
+    const angle = hashShakeStep(ordinaryShakePhaseSeed, Math.floor(phase)) * Math.PI * 2.0;
+    const envelope = Math.exp(-10.0 * elapsedSec);
+    const amp = 0.008 * envelope * (0.45 + 0.55 * Math.abs(Math.sin(2.0 * Math.PI * phase)));
+    const denom = Math.max(canvas_aspect, 0.1) * Math.max(cam.curZoom, 0.5);
+    return {x: amp * Math.cos(angle) / denom, y: amp * Math.sin(angle) / denom};
   }
 
   function triggerSuperboltCameraShake()
@@ -12999,13 +13035,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // applied and any pending shake is forgotten, so it cannot flare back up
     // the moment the toggle is flipped back on.
     if (!guiControls || guiControls.cameraShakeEnabled === false) {
+      ordinaryShakeStartTimeMs = -1;
       superboltShakeStartTimeMs = -1;
       hyperboltShakeStartTimeMs = -1;
       return { x : 0, y : 0 };
     }
+    const ordinary = getOrdinaryLightningShakeOffset(nowMs);
     const superbolt = getSuperboltShakeOffset(nowMs);
     const hyperbolt = getHyperboltShakeOffset(nowMs);
-    return { x : superbolt.x + hyperbolt.x, y : superbolt.y + hyperbolt.y };
+    return { x : ordinary.x + superbolt.x + hyperbolt.x, y : ordinary.y + superbolt.y + hyperbolt.y };
   }
 
   // preload uniform locations for tiny performance gain
@@ -13648,6 +13686,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // acknowledgements have their own independent readback.
         const superboltCheckDue = guiControls.cameraShakeEnabled !== false && lightningReadbackTick;
         if (guiControls.cameraShakeEnabled === false) {
+          lastOrdinaryShakeIteration = iterNum;
           lastSuperboltShakeIteration = iterNum;
           lastHyperboltShakeIteration = iterNum;
         }
@@ -13673,11 +13712,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gpuProfiler.cpuEnd('lightning event query poll');
         if (lightningSoundDue || rodCaptureCheckDue || powerLineStrikeDue || superboltCheckDue) {
           gpuProfiler.cpuBegin('lightning event query request');
-          const lightningSuperboltOnly = !guiControls.sound && lightningRods.length === 0 && guiControls.cameraShakeEnabled !== false;
-          if (hasPowerLines)
-            lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, false);
-          else
-            lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, lightningSuperboltOnly);
+          // The same asynchronous event snapshot feeds ordinary, superbolt and
+          // hyperbolt camera impulses; never filter the GPU predicate to only
+          // exceptional strike classes or ordinary lightning has no shake.
+          lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, false);
           gpuProfiler.cpuEnd('lightning event query request');
         }
         if (!completedLightning && lightningEventReady &&
@@ -13698,6 +13736,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         }
         if (completedLightning) {
           if (completedLightning.superbolt) {
+            let newestOrdinaryIter = lastOrdinaryShakeIteration;
             let newestSuperboltIter = lastSuperboltShakeIteration;
             let newestHyperboltIter = lastHyperboltShakeIteration;
             for (let slot = 0; slot < numLightningSlots; slot++) {
@@ -13706,6 +13745,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                 continue;
               const metaOffset = (numLightningSlots + slot) * 4;
               const strikeClass = lightningDataValues[metaOffset + 3];
+              if (strikeClass < 0.5 && start > newestOrdinaryIter)
+                newestOrdinaryIter = start;
               if (strikeClass >= 1.5) {
                 if (start > newestHyperboltIter)
                   newestHyperboltIter = start;
@@ -13713,6 +13754,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                 if (start > newestSuperboltIter)
                   newestSuperboltIter = start;
               }
+            }
+            if (newestOrdinaryIter > lastOrdinaryShakeIteration) {
+              lastOrdinaryShakeIteration = newestOrdinaryIter;
+              triggerOrdinaryLightningCameraShake();
             }
             if (newestHyperboltIter > lastHyperboltShakeIteration) {
               lastHyperboltShakeIteration = newestHyperboltIter;
