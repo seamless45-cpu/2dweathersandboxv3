@@ -3,7 +3,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const s=fs.readFileSync('app.js','utf8');
 function extract(name){let a=s.indexOf('function '+name+'(');assert(a>=0,name);return s.slice(a,s.indexOf('\n}',a)+2)}
-const code=['frameRateFromIntervals','measureAnimationFrameCeiling','automaticSimulationIterations'].map(extract).join('\n');
+const code=['frameRateFromIntervals','measureAnimationFrameCeiling','maximumFrameRateValue','automaticSimulationIterations'].map(extract).join('\n');
 (async()=>{
  const context={document:{hidden:false},setTimeout,clearTimeout,Number,Math,Promise,Set};let timestamp=0,period=1000/60,seq=0,pending=new Map(),cancelled=0;
  context.requestAnimationFrame=cb=>{let id=++seq;pending.set(id,setImmediate(()=>{pending.delete(id);timestamp+=period;cb(timestamp)}));return id};
@@ -25,6 +25,15 @@ const code=['frameRateFromIntervals','measureAnimationFrameCeiling','automaticSi
  assert.equal(auto(10,29.97,'30',60),11); // explicit lower target respected
  assert(auto(10,35,'120',60)<10); // real overload backs off
  assert.equal(auto(10,60,'Unlocked',60),10);
+ assert.equal(context.maximumFrameRateValue('Display refresh'),null);
+ assert.equal(context.maximumFrameRateValue('60'),60);
+ assert.equal(auto(10,60,'120',240,60),11); // auto-step ceiling follows the render cap
+ assert(auto(10,30,'120',240,60)<10); // if GPU falls below cap, auto adjust backs off
+ assert.equal(auto(10,30,'120',240,30),11); // lower cap is treated as achievable target
+ assert.match(s,/function draw\(frameTimestamp\)/);
+ assert.match(s,/const renderCap = maximumFrameRateValue\(guiControls\.maxFrameRate\)/);
+ assert.match(s,/frameTimestamp \+ 0\.5 < nextRenderFrameAt/);
+ assert.match(s,/pollPendingGpuReadbacks\(\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*\/\/ Do not accumulate missed deadlines/);
  // A 60 Hz device with headroom recovers throughput but backs off once the
  // workload genuinely drops frames; it does not collapse merely due to 120.
  steps=1;for(let i=0;i<35;i++)steps=auto(steps,steps<=16?59.94:51,'120',60);assert(steps>=15 && steps<=17,`convergence ${steps}`);
