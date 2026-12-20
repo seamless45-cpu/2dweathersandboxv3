@@ -947,3 +947,33 @@ so that is where this round looked.
   `check-gpu-probe-budget.js` and `check-bloom-frame-state.js`. The same 10 pre-existing
   failures remain.
 - Build bumped `2026-12-20.55` → `2026-12-20.56` in all 20 references.
+
+## 2026-12-20 (round 14) — what "lower resolution did not help" means
+
+Answers that shaped this round: laggy **mostly from lightning**, on a **phone**, and **turning
+the HDR render scale down did not help**. A quality setting that changes nothing is not a slow
+device, it is a cost that never read the setting.
+
+- **Bloom was sized from the canvas, never from the render scale.** `createBloomFBOs()` used
+  `canvas.width * bloomRenderScale`, so `hdrQuality` had no effect on the biggest full-screen
+  effect in the frame (~2.7x base resolution, 22 draws, 16 B/px per level) - and lightning forces
+  it on every second frame of a flash. The pyramid now follows the smaller of Bloom Quality and
+  the HDR target actually allocated (including the ladder step-down), clamped to <= 1 so a
+  supersampled 150-200 % target does not coarsen the glow: 36 % of the pixels at HDR 60 %.
+  Reported as `bloomScale { qualityScale, baseScale, tracksHdr }` and shown in the readout as
+  `(base 60%)`.
+- **A strike could start an mp3 decode.** `soundThunder()` called `loadSound()` on a randomly
+  chosen variant from inside the strike; if that file had not been preloaded, the fetch and
+  `decodeAudioData` landed on the frame the bolt was drawn - tens of ms, main thread, and Safari
+  decodes on the main thread outright. Strikes now play only from a pool of decoded buffers,
+  picking any decoded variant of the right family and staying silent otherwise; the preloader is
+  the only loader.
+- **Harness (new, outside the repo at `/home/user/harness`):** Chromium + stub NSS libs gives
+  WebGL2/SwiftShader in the sandbox and the app boots - but ANGLE's translator refuses
+  `realisticDisplayShader.frag` (*"Too many temporary registers required to compile shader"*), so
+  `mainScript()` aborts and a headless profile of the scene pass is still impossible here.
+- **Checks:** `tests/check-bloom-follows-render-scale.js` (new, 6) and
+  `tests/check-thunder-never-decodes-on-strike.js` (new, 4); `check-lightning-strikes.js` keeps
+  its decode-time pin (the named `remainingDelay` is back). The same 10 pre-existing failures
+  remain.
+- Build bumped `2026-12-20.56` → `2026-12-20.57` in all 20 references.

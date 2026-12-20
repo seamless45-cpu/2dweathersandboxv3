@@ -305,6 +305,8 @@ node tests/check-lightning-strike-hitches.js # round 9: one post-processing prog
 node tests/check-frame-drops-and-zoom-detail.js # round 10: cap jitter allowance, no cap at or above the display rate, idle-time readout, close-up channel reconstruction that is fixed to the artwork
 node tests/check-bloom-frame-state.js # round 12: the gated bright pass clears every frame and is never scissored; bloom is only composited from a blurred pyramid; bloomGate reporting
 node tests/check-lightning-glow-latency.js # round 13: the two expensive-pass query answers are collected on a drained queue, and a finished bloom pyramid is reused for a bounded number of frames
+node tests/check-bloom-follows-render-scale.js # round 14: the bloom pyramid follows the smaller of Bloom Quality and the HDR target in use
+node tests/check-thunder-never-decodes-on-strike.js # round 14: a strike plays from the decoded pool and never starts an mp3 decode
 node tests/check-realtime-cycle-motion-blur.js # Real Time Cycle sun pacing and the post-pass motion blur shutter integral
 node tests/check-lightning-scale.js   # lightning variant sizes: resolution / sim-height invariance
 node tests/check-cc-jaggedness.js     # CC-family fractal jag on all lightning channels, amplitude bounds

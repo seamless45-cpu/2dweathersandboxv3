@@ -1208,6 +1208,9 @@ let emittedLightFBO;
 let ambientLightDirty = true;
 let hdrRenderScale = 1.0;
 let bloomRenderScale = 1.0;
+// The scale the bloom pyramid is actually built at this session: the smaller of the user's
+// Bloom Quality and the HDR render scale in use. See createBloomFBOs().
+let bloomBaseScale = 1.0;
 // Single source of truth for the HDR/bloom quality scales; the FBO creation
 // code needs it too when it degrades gracefully on small GPUs.
 const RENDER_QUALITY_SCALES = {'25%': 0.25, '35%': 0.35, '50%': 0.5, '60%': 0.6, '75%': 0.75, '85%': 0.85, '100%': 1.0, '150%': 1.5, '200%': 2.0};
@@ -2222,9 +2225,20 @@ function createBloomFBOs()
   bloomPyramidFrameNum = -1;
   lightningBloomCacheValid = false;
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  // Bloom is the biggest full-screen effect in the frame - about 2.7x its base resolution
+  // over twenty-two draws, at 16 bytes per pixel on every level - and lightning forces it on
+  // every second frame of a flash. It used to be sized from the canvas alone, so it ignored
+  // the HDR render scale completely: dropping HDR to 60 % on a phone changed nothing, which
+  // is exactly what a report of "lower resolution did not help" looks like. The pyramid now
+  // follows the smaller of the user's Bloom Quality and the HDR target actually in use
+  // (including the step-down the device forced), so lowering the render scale lowers the
+  // whole frame. Above 100 % HDR it stays at its own resolution: a supersampled scene does
+  // not need a coarser glow.
+  const hdrRatio = hdrFBO ? clamp(hdrFBO.width / Math.max(1, canvas.width), 0.25, 1.0) : 1.0;
+  bloomBaseScale = Math.min(bloomRenderScale, hdrRatio);
   let res = new Vec2D(
-    Math.max(1, Math.floor(canvas.width * bloomRenderScale)),
-    Math.max(1, Math.floor(canvas.height * bloomRenderScale))
+    Math.max(1, Math.floor(canvas.width * bloomBaseScale)),
+    Math.max(1, Math.floor(canvas.height * bloomBaseScale))
   );
 
   const candidate = [];
@@ -4341,6 +4355,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       (zoomHdrFBO && previousZoomSupersampleActive ? ' / Zoom 2x HDR' : '') +
       (guiControls.spatialUpscalingEnabled ? ' / Spatial Upscaling 67%' : '') +
       ' / Bloom ' + (guiControls.bloomEnabled ? guiControls.bloomQuality : 'Off') +
+      (guiControls.bloomEnabled && bloomBaseScale < bloomRenderScale ? ' (base ' + Math.round(bloomBaseScale * 100) + '%)' : '') +
       (guiControls.superSharpDetail ? ' / 2x Pixel Ratio' : '') +
       (guiControls.filmicToneMapping ? ' / ACES' : '') +
       (guiControls.fxaaEnabled ? ' / FXAA' : '') +
@@ -4783,6 +4798,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     jetEngineSound;
 
     #soundBufferPromises = new Map();
+    // Buffers that have finished decoding, keyed by file name. A strike reads this map and
+    // never starts a decode: see soundThunder.
+    #decodedBuffers = new Map();
     #ambientSoundLoads = new Set();
     #ambientSoundLevels = new Map();
     #ambientWallReadbackBuffer = null;
@@ -4830,7 +4848,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           if (!response.ok)
             throw new Error(`Sound request failed with HTTP ${response.status}: ${url}`);
           const arrayBuffer = await response.arrayBuffer();
-          return await this.audioCtx.decodeAudioData(arrayBuffer);
+          const buffer = await this.audioCtx.decodeAudioData(arrayBuffer);
+          if (buffer)
+            this.#decodedBuffers.set(url, buffer);
+          return buffer;
         })().catch(error => {
           console.error(`Unable to load sound "${url}".`, error);
           return null;
@@ -4899,13 +4920,35 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       const scheduledTime = this.audioCtx.currentTime + soundDelay;
       const soundType = intensity > 1.0 ? 'cg' : 'cc';
-      const soundNumber = Math.floor(Math.random() * 13) + 1;
-      this.loadSound(`${soundType}${soundNumber}.mp3`).then(buffer => {
-        if (buffer) {
-          const remainingDelay = Math.max(0, scheduledTime - this.audioCtx.currentTime);
-          this.playOnce(buffer, intensity / (distance * 0.001), leftRightBalance, remainingDelay);
-        }
-      });
+      // A strike must never start a decode. decoding an mp3 is tens of milliseconds on the
+      // main thread - Safari decodes audio on the main thread outright - and it used to be
+      // started by the strike itself when the randomly chosen variant had not been preloaded
+      // yet, i.e. it landed on the frame the bolt was drawn. That is a lightning-only hitch
+      // no render-quality setting can touch, on exactly the devices that feel it most.
+      // The preloader owns loading; a strike only plays what is already decoded, and picks
+      // any decoded variant of the right family when its first choice is not ready - the
+      // same thunder, one variant over.
+      const buffer = this.#decodedThunder(soundType);
+      if (!buffer)
+        return;
+      // The threshold was fixed when the strike was detected, and the buffer is already
+      // decoded, so nothing stacks onto the acoustic delay any more.
+      const remainingDelay = Math.max(0, scheduledTime - this.audioCtx.currentTime);
+      this.playOnce(buffer, intensity / (distance * 0.001), leftRightBalance, remainingDelay);
+    }
+
+    // Pick a decoded thunder buffer of the requested family (cg = cloud-to-ground,
+    // cc = cloud-to-cloud). Returns null when nothing of that family has decoded yet, which
+    // only happens in the first seconds of a session.
+    #decodedThunder(family)
+    {
+      const candidates = [];
+      for (const [url, buffer] of this.#decodedBuffers)
+        if (url.startsWith(family))
+          candidates.push(buffer);
+      if (!candidates.length)
+        return null;
+      return candidates[Math.floor(Math.random() * candidates.length)];
     }
 
     playOnce(buffer, volume = 1, leftRightBalance = 0, delay = 0)
@@ -6804,6 +6847,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // target is reused, the pyramid can be skipped, and lightning frames can reuse a
       // complete pyramid. These totals say which of those happened, so a report can tell
       // "the glow was skipped" from "the glow was built from a stale base".
+      // Bloom's own base resolution, and whether it is following a smaller HDR target.
+      bloomScale: {qualityScale : bloomRenderScale, baseScale : Math.round(bloomBaseScale * 100) / 100,
+                   tracksHdr : bloomBaseScale < bloomRenderScale},
       bloomGate: {forced : bloomGateFrames.forced, gated : bloomGateFrames.gated,
                   skippedNoBloom : bloomGateFrames.skippedNoBloom,
                   reusedPyramid : bloomGateFrames.reusedPyramid,
@@ -11097,8 +11143,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.56'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.56')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.57'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.57')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12299,7 +12345,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.56');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.57');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -16369,7 +16415,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.56');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.57');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
