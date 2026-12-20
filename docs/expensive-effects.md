@@ -1207,3 +1207,67 @@ by `loadSound`, that family selection is unchanged, and that the acoustic delay,
 correction and distance gain all survived. The same 10 pre-existing failures remain; the 40
 `tests/gpu-*` and `smoke-app-headless` need `playwright-core` and `@sparticuz/chromium`, which are
 installed here now but still cannot compile the display shader.
+
+## Round 15 — what the first report with GPU timers could and could not see (build 2026-12-20.58)
+
+Build `.57` came back from the phone as a real `weatherPerformanceReport()` capture: canvas
+360 x 769 portrait, HDR at 100 %, `gpuTimerSupported: true`, so this is the first capture where the
+GPU stages are **measured** rather than inferred. It says three things, and the third one is the
+whole problem.
+
+**Measured CPU timing:** `cpuFrame` median 1.6 ms (max 6). That is small beside the 67.2 ms
+rendered-frame interval, but does not by itself prove where the remaining time went.
+
+**Measured lightning timing:** `lightningStrikes.strikes` was 0 in the capture; the report's
+worst measured strike frame was 44.5 ms, and the lightning-slots and render-state stages each had a
+0.007 ms median. This particular sample does not support attributing its long frame intervals to
+lightning. It does not overturn the user's earlier observation that lag is mostly from lightning
+under other conditions; there were no strikes to profile in this window.
+
+**Measured:** the `frameInterval` median is 67.2 ms and the profiled GPU stage medians sum to
+about 25.1 ms. The individual medians are velocity 0.70, curl 0.41, vorticity 0.32, boundary 4.49,
+advection 3.23, pressure 0.70, lighting 1.70, precipitation 0.21, lightning slots 0.007,
+lightning render state 0.007, ambient blur 0.84, sky 0.72, scene 5.89 (max 50.34), bloom 0.36,
+and post 5.49 ms. The measured rendered rate was 11.03 fps against 90.24 animation-frame ticks a
+second; `frameCapGate` and `gpuWindow` reported 30 and 49 skips/s respectively. **That 42 ms
+subtraction is not a measured GPU cost:** `frameInterval` is time between rendered frames, while
+the stage values are asynchronous GPU timer results. The old report could not compare like with
+like, so it could not tell whether an untimed pass or GPU driver work accounted for the apparent
+gap, or whether the time was outside the GPU draw altogether.
+
+**Code-derived candidates, not findings from this capture:** a full-screen pass outside the timers;
+per-draw driver work and render-target transitions; or presentation/compositing outside the GL
+command stream. The frame query and command counters added below measure different parts of this
+question; they do not change rendering and need a fresh device report before any cost is attributed:
+
+- **Code-derived: `gpu.frame`** - one `TIME_ELAPSED` query around the draw command stream, sampled
+  on the frames the stage rotation does not use (`frame % 4 === 2`), and closed with
+  `gpuProfiler.finish()`. It measures GPU elapsed time for the draw, not display presentation. The
+  per-stage cadence is untouched.
+- **`gpuBudget`** - the report does the arithmetic a reader should not have to: `gpuFrameMs`, the sum
+  of the stage medians (`stageSumMs`, approximate because each median comes from a different frame),
+  `stagesMeasured` and `unaccountedMs`. A large `unaccountedMs` is the signal that something other
+  than the physics carries the frame.
+- **Code-derived: `precipitation display`** - the droplet-point pass (`gl.POINTS`, `NUM_DROPLETS`)
+  draws to the default framebuffer at canvas resolution and was outside every profiler scope.
+- **Code-derived: `gpuMissed`** - a selected stage that never reaches `begin()` (for example, if its
+  conditional pass is skipped) used to read as "no data", indistinguishable from "this pass is
+  free". A new capture can count those selections. The `.57` report predates this field, so it does
+  not tell us why `simulation batch` was null.
+- **Code-derived: `gpuCommands`** - per-frame counts of draws, framebuffer binds, framebuffer
+  *switches* (a bind of the object already bound is not a switch), program switches, texture binds,
+  `readPixels` and `getBufferSubData`, behind seven fixed-arity wrappers installed only while GPU
+  profiling is enabled. Counts are not timings; a future capture can show whether command volume
+  tracks any change in `gpu.frame`, but cannot assign milliseconds to individual calls.
+
+**Measured but unresolved:** the `.57` report has `gpuDownloads` `deferralsTotal: 24` and
+`forcedTotal: 1302`. Those counters alone do not show why downloads were forced or whether they
+caused frame delay; this build does not change the download policy. The next report should be read
+alongside its frame-level GPU time and command counts before drawing a conclusion.
+
+**Checks.** `tests/check-gpu-frame-budget.js` (new, 5 groups) drives the profiler the way `draw()`
+does and pins the frame span, the reconciliation arithmetic, the miss accounting and the no-timer
+case; `tests/check-gpu-command-counters.js` (new, 5 groups) pins argument and return-value
+forwarding, switch-versus-bind, per-frame reset, a context missing a method, and the opt-in wiring.
+The full current suite has the same 50 failing test files as the pre-change run; this includes the
+known baseline failures and GPU/headless checks blocked by the SwiftShader display-shader limit.
