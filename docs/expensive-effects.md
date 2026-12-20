@@ -1030,3 +1030,61 @@ allowance and the counted skip), and the three artwork-sampling pins in
 channel. What the next report should show: `frameCapGate.active` false at a target of 60 on
 a 60 Hz panel, `frameCapSkipsPerSecond` near zero when it is false, and the `frameDrops`
 counts below where `.51` sat at the same settings.
+
+## Round 12 — the bloom gate could carry a frame (build 2026-12-20.55)
+
+The report this round is about shape and timing, not cost: white squares that come and go so
+fast they cannot be photographed, first around a strike, then "everywhere" while dragging a
+flashlight back and forth. That timing is the diagnosis. A frame computed correctly on its
+own cannot need *motion* to reveal an error, so something was surviving between frames inside
+the one effect that keeps state.
+
+The gated bright pass was written as an optimisation, in three parts:
+
+* the bright-pass target was cleared only when a flag (`bloomBufferZeroed`) said it needed to
+  be, not every frame;
+* the shader it used is compiled with `BLOOM_DISCARD_DARK`, so every pixel below the
+  brightness threshold *discards* instead of writing zero;
+* and the draw was scissored to the simulation band on screen.
+
+Discard plus a conditional clear means the target is the union of every bright thing drawn
+since it was last cleared; a scissor means the target is zero outside the band, so the bloom
+of anything near a band edge is sliced off along a straight line. Each of those is a
+hard-edged white rectangle in a glow - and each appears and disappears with whatever is
+moving through it, which is exactly the reported behaviour.
+
+Both are gone. The gated path now clears its whole target on every frame it runs and draws
+unscissored, so the bright pass always describes the current frame and nothing else; the
+forced path already wrote every pixel and still pays for no clear. The pass also disables the
+scissor test outright on entry rather than trusting the scene pass to have undone its own
+band scissor - a leak there would have clipped bloom to the band silently, with no error and
+nothing in any report. The occlusion query keeps
+the discard variant - that is what makes `ANY_SAMPLES_PASSED` answer "something is *bright*"
+rather than "something is on screen" - and the pyramid is still skipped when nothing is, so
+the saving this optimisation was after (twenty draws) is untouched. What it cost instead is
+a quarter-screen of half-resolution fill on gated frames, which the clear it replaces was
+already paying for.
+
+**Measured, in the model the check carries.** A bright source one row inside a band, put
+through the same box-downsample / cross-upsample chain: the scissored pass produces a jump of
+>2x the smooth gradient at the band edge, and the discontinuity lands on the boundary row;
+the unscissored pass fades through it. `tests/check-bloom-frame-state.js` asserts both, plus
+that nothing in the app still consults `bloomBufferZeroed`, that the bright pass contains no
+scissor, that bloom is never composited from a base that was not blurred, and that the
+occlusion query still wraps only the gated draw.
+
+**`bloomGate` in the report.** `weatherPerformanceReport()` now carries
+`bloomGate { forced, gated, skippedNoBloom, reusedPyramid }`: which bright-pass path each
+frame took, how often the pyramid was skipped because nothing was bright, and how often a
+lightning frame reused a complete pyramid instead of rebuilding it. The gate is the only piece
+of bloom state that survives a frame, and until now no report could say what it did.
+
+**Caveat.** This removes a *class* of brief, hard-edged bloom artifacts - both of the cuts
+above are provable in the code and in the model - but it is not a screenshot of the reported
+one, and if the squares survive this build they are not in the bright pass at all: the next
+target would be the scene's multi-attachment resolve (`lightningCoverageTex` /
+`lightningBackgroundTex`), which is the other place a single frame's content is assembled from
+previous buffers. The way to catch it: cap the frame rate at 15 Hz (Performance → Max Frame
+Rate) and drag the flashlight fast, which makes each frame last 66 ms and gives the artifact
+long enough to be recorded with a screen recorder; a phone at 30-60 Hz cannot show it for long
+enough to hit a screenshot.

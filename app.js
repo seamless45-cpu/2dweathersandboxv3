@@ -2170,8 +2170,12 @@ function ensureLightningBloomTarget(enabled)
 
 const clearLightningBloom = new Float32Array([0, 0, 0, 0]);
 const clearDisplayBackground = new Float32Array([0, 0, 0, 1]);
-let bloomBufferZeroed = false;
 let bloomDetectedBright = false;
+// Which bright-pass path each frame took, and whether the pyramid ran at all. The gate is
+// the one piece of bloom state that survives between frames, so a report has to be able to
+// say what it did: forced frames always rebuild, gated frames rebuild only when the
+// occlusion query says something is bright, and skipped frames draw no bloom.
+const bloomGateFrames = {forced : 0, gated : 0, skippedNoBloom : 0, reusedPyramid : 0};
 let lightningBloomCacheValid = false;
 
 // Preserve the full Niels747 lightning emission in the shared bright-pass/bloom
@@ -2200,7 +2204,6 @@ function realisticBandDefs(f)
 
 function createBloomFBOs()
 {
-  bloomBufferZeroed = false;
   bloomDetectedBright = false;
   lightningBloomCacheValid = false;
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
@@ -6782,6 +6785,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       renderedFramesPerSecond: FPS,
       frameCapGate: {active : frameCappingActive, skipsPerSecond : frameCapSkipsLastSecond,
                      skipsTotal : frameCapSkipsTotal},
+      // Bloom is the one effect here with state that survives a frame: the bright-pass
+      // target is reused, the pyramid can be skipped, and lightning frames can reuse a
+      // complete pyramid. These totals say which of those happened, so a report can tell
+      // "the glow was skipped" from "the glow was built from a stale base".
+      bloomGate: {forced : bloomGateFrames.forced, gated : bloomGateFrames.gated,
+                  skippedNoBloom : bloomGateFrames.skippedNoBloom,
+                  reusedPyramid : bloomGateFrames.reusedPyramid},
       gpuWindow: {limit : gpuFrameWindow, skipsPerSecond : gpuWindowSkipsLastSecond,
                   skipsTotal : gpuFrameWindowSkipsTotal,
                   min : MAX_IN_FLIGHT_GPU_FRAMES, max : MAX_IN_FLIGHT_GPU_FRAMES_CEILING},
@@ -11063,8 +11073,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.54'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.54')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.55'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.55')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11737,7 +11747,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningActiveDetected = false;
     lightningCoverageHold = 0;
     bloomDetectedBright = false;
-    bloomBufferZeroed = false;
     lightningBloomCacheValid = false;
     precipFeedbackActiveDetected = true;
   }
@@ -11770,7 +11779,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     fireOrBuiltTransient = false;
     hasUrbanIndusWalls = false;
     hasRunwayWalls = false;
-    bloomBufferZeroed = false;
     bloomDetectedBright = false;
     if (typeof resetDrawGateQueries === 'function') resetDrawGateQueries();
     if (initialWallTex != null) {
@@ -12265,7 +12273,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.54');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.55');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -15144,6 +15152,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // bloom completely there so stored lightning/light-buffer data cannot
       // leave colored halos on the terrain or force a full blur pyramid.
       const skipLightningBloomFrame = lightningActiveForFrame && (frameNum % 2 === 1) && lightningBloomCacheValid;
+      if (skipLightningBloomFrame) bloomGateFrames.reusedPyramid++;
       // Keep lightning bloom visible even when the general bloom toggle was
       // saved off; alternate cached frames halve the expensive blur pyramid cost.
       if (!SETUP_MODE && (guiControls.bloomEnabled || lightningActiveForFrame) && !skipLightningBloomFrame) {
@@ -15178,20 +15187,35 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningBackgroundTexture : sceneHdrFBO.texture);
         gl.activeTexture(gl.TEXTURE0);
 
-        if (!bloomForcedActive) {
-          if (!bloomBufferZeroed || bloomFullNeeded) {
-            gl.clearBufferfv(gl.COLOR, 0, clearLightningBloom);
-            bloomBufferZeroed = !bloomFullNeeded;
-          }
-          const bloomScissor = hasValidBand && simBottomPx <= bandTopPx;
-          if (bloomScissor) {
-            const bBottom = Math.max(0, Math.floor((simBottomPx - 1) * bloomFBOs[0].height / sceneHdrFBO.height));
-            const bTop = Math.min(bloomFBOs[0].height, Math.ceil(bandTopPx * bloomFBOs[0].height / sceneHdrFBO.height));
-            if (bTop > bBottom) {
-              gl.enable(gl.SCISSOR_TEST);
-              gl.scissor(0, bBottom, bloomFBOs[0].width, bTop - bBottom);
-            }
-          }
+        // The scene pass scissors itself to the simulation band; bloom must not inherit
+        // that. A scissored bright pass leaves zero outside the band, which cuts a straight
+        // line through the glow of anything near the edge.
+        gl.disable(gl.SCISSOR_TEST);
+        // The bright pass always defines the WHOLE target, every frame it runs, and it
+        // always runs unscissored. It used to be an optimisation - clear only
+        // occasionally, then discard the dark pixels and write only the simulation band -
+        // and the two cuts could be seen on screen: the base outside the band was zero,
+        // so the bloom of anything near a band edge was sliced off along a straight line,
+        // and a target that was not cleared kept bright texels from earlier frames. Both
+        // read as hard-edged white rectangles that came and went with a moving light.
+        // The saving that matters is skipping the pyramid below, not shaving this pass:
+        // the band scissor and the "already zeroed?" bookkeeping bought a quarter-screen
+        // of half-resolution fill and cost correctness in exchange.
+        if (bloomForcedActive) {
+          bloomGateFrames.forced++;
+          // The forced path writes every pixel, so it needs no clear.
+          gl.useProgram(isolateBrightPartsProgram);
+          gl.uniform1f(getUniformLoc(isolateBrightPartsProgram, 'lightningBloomScale'), bloomLightningScale);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // render bright parts to seperate texture
+        } else {
+          bloomGateFrames.gated++;
+          // The gated path discards its dark pixels, so every pixel it does not write has
+          // to be zeroed here - every frame, not once. A clear is a fast clear of a
+          // half-resolution 16F target, which is cheaper than the extra fill it replaces.
+          gl.clearBufferfv(gl.COLOR, 0, clearLightningBloom);
+          // The discard variant is still what makes the occlusion query mean "something
+          // on screen is bright" rather than "something is on screen": dark fragments are
+          // discarded before they reach the query.
           gl.useProgram(isolateBrightPartsGateProgram);
           gl.uniform1f(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBloomScale'), bloomLightningScale);
           if (drawGateQuerySupported && !bloomQueryPending && !bloomQuery)
@@ -15203,17 +15227,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             gl.endQuery(gl.ANY_SAMPLES_PASSED);
             bloomQueryPending = true;
           }
-          if (bloomScissor)
-            gl.disable(gl.SCISSOR_TEST);
-        } else {
-          bloomBufferZeroed = false;
-          gl.useProgram(isolateBrightPartsProgram);
-          gl.uniform1f(getUniformLoc(isolateBrightPartsProgram, 'lightningBloomScale'), bloomLightningScale);
-          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // render bright parts to seperate texture
         }
 
         if (!bloomFullNeeded) {
           bloomActiveThisFrame = false;
+          bloomGateFrames.skippedNoBloom++;
           gpuProfiler.end('bloom');
         } else {
           bloomActiveThisFrame = true;
@@ -16291,7 +16309,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.54');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.55');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

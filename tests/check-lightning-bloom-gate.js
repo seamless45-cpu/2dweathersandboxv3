@@ -12,7 +12,8 @@ assert.match(forced, /airplaneMode/, 'airplane mode still forces bloom');
 // actually applying; see tests/check-tool-drag-and-strike-spikes.js.
 assert.doesNotMatch(forced, /\|\| cursorType !== 0 \|\|/, 'a merely selected tool must not force the full pyramid');
 assert.match(forced, /brushApplyingNow/, 'an applying brush still forces bloom');
-assert.match(app, /if \(guiControls\.bloomEnabled \|\| lightningActiveForFrame\)/, 'lightning always gets bloom even if general bloom is toggled off');
+assert.match(app, /if \(!SETUP_MODE && \(guiControls\.bloomEnabled \|\| lightningActiveForFrame\) && !skipLightningBloomFrame\)/,
+  'lightning always gets bloom even if general bloom is toggled off');
 assert.match(app, /const bloomFullNeeded = bloomForcedActive \|\| bloomDetectedBright;/, 'bright strikes still run the shared pyramid');
 assert.match(app, /const bloomLightningScale = hasLightningCoverage \? LIGHTNING_BLOOM_SCALE : 1\.0;/, 'lightning bloom is not disabled during a strike');
 assert.doesNotMatch(app, /lightningBloomCooldownFrames|suppressForStrike/, 'no strike-time bloom or supersampling suppression remains');
