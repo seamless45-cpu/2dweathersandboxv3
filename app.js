@@ -1060,6 +1060,24 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
   const cpuSections = {};
   const cpuStarts = {};
   const append = (array, value) => { array.push(value); if (array.length > 60) array.shift(); };
+  // How often the loop actually missed, not only how bad the worst frame was:
+  // a median of 18 ms with forty 40-ms frames is a different problem from a
+  // steady 18 ms with one 40-ms frame, and the old report could not tell them
+  // apart. Counted against the window's own median so it survives any refresh
+  // rate (60, 90, 120 Hz, or a display that is itself the bottleneck).
+  function frameDropSummary(intervals) {
+    if (intervals.length < 4) return null;
+    const sorted = [...intervals].sort((a, b) => a - b);
+    const medianMs = sorted[Math.floor(sorted.length / 2)];
+    if (!(medianMs > 0)) return null;
+    let over2x = 0, over3x = 0;
+    for (const ms of intervals) {
+      if (ms > medianMs * 2) over2x++;
+      if (ms > medianMs * 3) over3x++;
+    }
+    return {frames: intervals.length, medianMs, over2xMedian: over2x, over3xMedian: over3x,
+            worstMs: sorted[sorted.length - 1]};
+  }
   function poll() {
     if (!pending || !gl.getQueryParameter(pending.query, gl.QUERY_RESULT_AVAILABLE)) return;
     const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
@@ -1114,7 +1132,8 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
         return {samples: sorted.length, medianMs: sorted[Math.floor(sorted.length / 2)], maxMs: sorted[sorted.length - 1]};
       };
       return {gpuTimerSupported: !!ext, gpuDisjointSamples: disjointSamples,
-              frameInterval: summarize(frameIntervals), cpuFrame: summarize(cpuFrames),
+              frameInterval: summarize(frameIntervals), frameDrops: frameDropSummary(frameIntervals),
+              cpuFrame: summarize(cpuFrames),
               cpuSections: Object.fromEntries(Object.entries(cpuSections).map(([name, samples]) => [name, summarize(samples)])),
               gpu: Object.fromEntries(resultNames.map(name => [name, summarize(results[name])]))};
     }
@@ -4170,6 +4189,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // same hidden/class state sixty times a second. 'hidden' is the default mode
   // (DISP_REAL), so a steady frame now touches no DOM here at all.
   let lastDiagnosticLegendKey = null;
+  // Tracked from the canvas enter/leave events. matches(':hover') resolves style
+  // in the animation frame, and it was asked on every frame of the one display
+  // mode (CAPE) where a user is actively moving the pointer around.
+  let pointerOverCanvas = false;
 
   function hideCapeHoverTooltip()
   {
@@ -4202,9 +4225,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const canvasBounds = getCanvasDisplayRect(); // cached rect: no forced layout
     const displayWidth = Math.max(1, canvasBounds.width);
     const displayHeight = Math.max(1, canvasBounds.height);
-    const pointerOverCanvas = canvas.matches(':hover') && mouseX >= 0 && mouseX <= displayWidth &&
+    const pointerInside = pointerOverCanvas && mouseX >= 0 && mouseX <= displayWidth &&
       mouseY >= 0 && mouseY <= displayHeight;
-    if (!pointerOverCanvas) {
+    if (!pointerInside) {
       hideCapeHoverTooltip();
       return;
     }
@@ -8419,6 +8442,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   });
 
   canvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
+  canvas.addEventListener('mouseenter', function() { pointerOverCanvas = true; });
+  canvas.addEventListener('mouseleave', function() { pointerOverCanvas = false; });
   canvas.addEventListener('contextmenu', function(e) {
     if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR' || guiControls.tool == 'TOOL_TORNADO')
       e.preventDefault();
@@ -10733,8 +10758,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.43'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.43')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.44'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.44')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11862,7 +11887,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.43');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.44');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12114,7 +12139,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   }
   function pumpLazyFragmentVariants()
   {
-    for (const entry of [...lazyFragmentVariants.values()])
+    // No [...values()] snapshot: this runs on every frame and the copy was
+    // pure garbage. A Map iterator tolerates the deletions commitLazyVariant
+    // makes; nothing in the pump adds an entry (committing a variant only
+    // removes it), so the live iteration visits exactly the same entries.
+    for (const entry of lazyFragmentVariants.values())
       commitLazyVariant(entry);
   }
   function pendingLazyFragmentVariantCount()
@@ -15792,7 +15821,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.43');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.44');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

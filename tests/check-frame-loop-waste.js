@@ -410,5 +410,129 @@ check('ambient-sound sample application accumulates without allocating vectors',
   assert(/distVolumeMult \* 0\.15/.test(body), 'the forest gain weight must stay at 0.15 of the distance volume');
 });
 
+/* ------------------------------------------ CAPE hover without :hover */
+
+check('the CAPE tooltip never asks the selector engine per frame', () => {
+  assert(!/canvas\.matches\(':hover'\)/.test(app), "matches(':hover') is still evaluated in the frame path");
+  assert(/let pointerOverCanvas = false;/.test(app), 'the tracked hover flag is missing');
+  assert(/canvas\.addEventListener\('mouseenter', function\(\) \{ pointerOverCanvas = true; \}\);/.test(app) &&
+         /canvas\.addEventListener\('mouseleave', function\(\) \{ pointerOverCanvas = false; \}\);/.test(app),
+    'the enter/leave listeners are missing');
+  assert(/const pointerInside = pointerOverCanvas && mouseX >= 0/.test(app), 'the tooltip must use the tracked flag');
+});
+
+check('legend and tooltip: CAPE mode with the pointer away writes nothing', () => {
+  const hideSrc = sliceBlock(app, 'function hideCapeHoverTooltip()', 'hideCapeHoverTooltip');
+  const overlaySrc = sliceBlock(app, 'function updateDiagnosticOverlays()', 'updateDiagnosticOverlays');
+  const legend = makeNode();
+  const tooltip = makeNode();
+  tooltip.hidden = true;
+  tooltip.writes = 0;
+  const sandbox = {
+    diagnosticLegend: legend,
+    capeHoverTooltip: tooltip,
+    guiControls: { displayMode: 'DISP_CAPE', wrapHorizontally: true },
+    SETUP_MODE: false,
+    mouseXinSim: 0.5,
+    mouseYinSim: 0.5,
+    mouseX: 100,
+    mouseY: 100,
+    pointerOverCanvas: false,
+    canvas: { matches: () => { throw new Error("matches(':hover') must not be called from the frame loop"); } },
+    sim_res_x: 100,
+    sim_res_y: 50,
+    lastCapeHoverUpdateTime: 0,
+    capeHoverReadback: { batch: null, column: 0, syncCapable: true },
+    capeHoverValues: [0, 0, 0, 0],
+    lastCapeHoverKey: null,
+    lastCapeHoverLeft: null,
+    lastCapeHoverTop: null,
+    pollCapeHoverReadback: () => {},
+    requestCapeHoverReadback: () => true,
+    getCanvasDisplayRect: () => ({ left: 0, top: 0, width: 800, height: 400 }),
+    console,
+    Math,
+    performance,
+    window: { innerWidth: 1024, innerHeight: 768 }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext('let lastDiagnosticLegendKey = null;\nlet pointerOverCanvas = false;\n' + hideSrc + '\n' + overlaySrc +
+    '\nthis.updateDiagnosticOverlays = updateDiagnosticOverlays;', sandbox);
+  sandbox.updateDiagnosticOverlays();
+  assert.strictEqual(tooltip.hidden, true, 'the tooltip must stay hidden with the pointer away');
+  assert.strictEqual(tooltip.writes, 0, 'the hidden tooltip must not be rewritten');
+});
+
+/* ------------------------------------- variant pump without a snapshot */
+
+check('the per-frame variant pump does not copy the map', () => {
+  assert(!/\[\.\.\.lazyFragmentVariants\.values\(\)\]/.test(app), 'the per-frame snapshot is still there');
+  const pumpSrc = sliceBlock(app, 'function pumpLazyFragmentVariants()', 'pumpLazyFragmentVariants');
+  const seen = [];
+  const entries = new Map();
+  for (let i = 0; i < 3; i++)
+    entries.set('v' + i, { id: 'v' + i });
+  const sandbox = {
+    lazyFragmentVariants: entries,
+    commitLazyVariant: entry => {
+      seen.push(entry.id);
+      entries.delete(entry.id);  // the real commit removes the entry when it links
+      return entry;
+    }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(pumpSrc + '\nthis.pumpLazyFragmentVariants = pumpLazyFragmentVariants;', sandbox);
+  sandbox.pumpLazyFragmentVariants();
+  assert.deepStrictEqual(seen, ['v0', 'v1', 'v2'],
+    'every pending variant must be visited once, in order, while entries delete themselves');
+  assert.strictEqual(entries.size, 0);
+});
+
+/* ----------------------------------------------- frame-drop accounting */
+
+check('the performance report counts dropped frames against its own median', () => {
+  const profilerSrc = app.slice(app.indexOf('function createGpuPerformanceProfiler('),
+    app.indexOf('// global framebuffers for measurements'));
+  assert(/frameDrops: frameDropSummary\(frameIntervals\)/.test(profilerSrc),
+    'the report does not expose frameDrops');
+  const gl = {
+    QUERY_RESULT_AVAILABLE: 3, QUERY_RESULT: 4,
+    getExtension: () => null,     // no timer queries: this is about the interval accounting
+    getParameter: () => 0
+  };
+  let now = 0;
+  const sandbox = {performance: {now: () => now}, Object, Number, Math};
+  vm.createContext(sandbox);
+  vm.runInContext(profilerSrc + '\nthis.createGpuPerformanceProfiler = createGpuPerformanceProfiler;', sandbox);
+  const profiler = sandbox.createGpuPerformanceProfiler(gl, true);
+
+  // Seven intervals: six at 16 ms and one 352 ms hitch.
+  const frames = [0, 16, 32, 48, 400, 416, 432, 448];
+  for (const t of frames) {
+    now = t;
+    profiler.frame(0);
+    profiler.finish();
+  }
+  const report = profiler.report();
+  assert(report.frameDrops, 'frameDrops is missing from the report');
+  assert.strictEqual(report.frameDrops.frames, 7, 'every interval after the first frame must be counted');
+  assert.strictEqual(report.frameDrops.medianMs, 16, 'the median interval is the steady 16 ms');
+  assert.strictEqual(report.frameDrops.over2xMedian, 1, 'exactly one frame was more than twice the median');
+  assert.strictEqual(report.frameDrops.over3xMedian, 1, 'the 352 ms hitch is also more than three times it');
+  assert.strictEqual(report.frameDrops.worstMs, 352, 'the worst interval must be reported');
+
+  // A steady 120 Hz run reports no drops.
+  const steady = sandbox.createGpuPerformanceProfiler(gl, true);
+  now = 0;
+  for (let i = 0; i < 12; i++) {
+    now = i * 8.3333;
+    steady.frame(0);
+    steady.finish();
+  }
+  const steadyReport = steady.report();
+  assert.strictEqual(steadyReport.frameDrops.over2xMedian, 0, 'a steady run must not report drops');
+  assert.strictEqual(steadyReport.frameDrops.worstMs < 9, true, 'a steady 120 Hz run stays under 9 ms');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exitCode = 1;

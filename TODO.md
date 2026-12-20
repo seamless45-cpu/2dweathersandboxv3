@@ -423,3 +423,40 @@ factory default, or any saved setting.
   are unchanged by this round — the new `tests/check-frame-loop-waste.js` passes
   8/8.
 - Build bumped `2026-12-19.42` → `2026-12-20.43` in all 20 references.
+
+## December 20, 2026 (round 2: hover tracking, variant pump, frame-drop accounting, build .44)
+
+Second pass on the same brief ("hunt all lagging and lag spikes and frame drops
+as much as possible"). Three more frame-loop items and one piece of
+instrumentation, so the next device report says *how often* it dropped, not only
+how bad the worst frame was.
+
+- **The CAPE tooltip asked the selector engine every frame.** `canvas.matches(':hover')`
+  resolves style from inside the animation frame, and it ran on every frame of
+  the one display mode where the user is actively moving the pointer (CAPE). The
+  state is now tracked from the canvas `mouseenter`/`mouseleave` events and the
+  frame only reads a boolean — same behaviour (a pointer over a dat.gui panel or
+  any other overlay still counts as away, because leaving the canvas fires the
+  event), no style resolution in the frame loop.
+- **The per-frame variant pump copied the map.** `pumpLazyFragmentVariants()` ran
+  `[...lazyFragmentVariants.values()]` on every frame to avoid mutating during
+  iteration. A Map iterator tolerates the deletions `commitLazyVariant` makes and
+  nothing in the pump adds an entry, so it now iterates the live map — verified by
+  a test that deletes each entry as it is visited and still sees every variant.
+- **Frame-drop accounting in the performance report.** `report()` now carries
+  `frameDrops: {frames, medianMs, over2xMedian, over3xMedian, worstMs}`, counted
+  against the report window's own median interval. A median of 18 ms with forty
+  40-ms frames is a different problem from a steady 18 ms with one 40-ms frame;
+  the old report (median + max) could not tell them apart. Works on any refresh
+  rate and on a display that is itself the bottleneck.
+- **Checks:** `tests/check-frame-loop-waste.js` is now 12 checks (added the
+  selector-free tooltip path, the delete-during-iteration pump, and a profiler run
+  with a synthetic 352 ms hitch between 16 ms frames: median 16, one frame over
+  2x and over 3x, worst 352; plus a steady 120 Hz run reporting zero drops). The
+  12 pre-existing `check-*` failures on `main` are unchanged and unrelated
+  (`check-shaders` wants glslang; the profiler/wall-pingpong/render-resilience
+  pins predate later changes).
+- **Caveats:** no GPU/browser here, so no FPS claim. The frame-drop numbers come
+  from the app's own `performance.now()` deltas in the same 60-sample window as
+  the existing `frameInterval` summary; they are as good as that clock.
+- Build bumped `2026-12-20.43` → `2026-12-20.44` in all 20 references.
