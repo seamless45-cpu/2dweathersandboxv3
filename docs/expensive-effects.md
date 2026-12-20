@@ -81,7 +81,7 @@ down-sampled by halving until <2 px (~10 levels on 1280×800), then up-sampled a
 **additive-blended** back over the same pyramid — ~17 draws per frame plus the
 bright-pass threshold. Cost is roughly 2× the bloom-resolution framebuffer pixels.
 At 100% that is ≈ 1280×800 × 1.33 (down+up) ≈ 1.4 Mpixel-pairs of FP16 traffic;
-at 25% (Performance preset) it is ≈ 1/16th of that. Disabling bloom drops all of it.
+at 25% it is ≈ 1/16th of that. Disabling bloom drops all of it.
 
 ### Post-processing — `postProcessingShader.frag` (canvas pixels)
 One `mappedColor()` = 1 HDR sample (+1 bloom sample when bloom on) + gamma/ACES
@@ -142,9 +142,9 @@ the same per pixel at 1x and at 2x, HDR or not. Zoomed-in "lag" is the
 always-on baseline (rows 1 and 5–9 above) exceeding what the GPU can hold —
 the same frames are simply always rendered. Zoom interaction makes it obvious
 because there is no resident headroom to absorb a dip; nothing caches. The
-honest fixes are the baseline levers below (Performance preset, Auto FPS
-Target 60, HDR Render Scale, bloom off); the half-rate ambient cadence (row 4)
-is one free win. If zooming *specifically* drops frames on a fast GPU, capture
+honest fixes are the baseline levers below (HDR Render Scale, Bloom Quality or
+bloom off, Auto FPS Target 60); the half-rate ambient cadence (row 4) is one
+free win. If zooming *specifically* drops frames on a fast GPU, capture
 `?gpuProfile=1` stage timings at both zoom levels and compare `scene` — the
 report includes `zoom: cam.curZoom`.
 
@@ -156,16 +156,17 @@ report includes `zoom: cam.curZoom`.
 - The 1×1 lightning-active flag skipping per-pixel slot scans on clear sky.
 - Fenced, batched readbacks (stations, precipitation count, manual strikes, tornado formation scan and steering wind).
 - The out-of-the-box default is full quality: 100% HDR / 100% bloom, Bloom
-  Effects on ("Custom" preset) — restored 2026-12 by explicit user decision.
-  Fresh installs now do maximum display work, which is why the Balanced and
-  Quality presets (weaker GPUs) are kept one click away, and saved settings
-  are never overridden.
+  Effects on — restored 2026-12 by explicit user decision. Fresh installs do
+  maximum display work, which is why the HDR Render Scale and Bloom Quality
+  controls are one slider away for a weaker GPU, and saved settings are never
+  overridden. There is no quality preset bundle (removed 2026-12-20 on request):
+  nothing in the app rewrites those controls behind the user.
 - Volumetric cloud lighting is **no longer present** (removed this branch); the
-  default quality preset no longer carries it.
+  default settings no longer carry it.
 
 ## Turning the cost down, in order of value
 
-1. **Performance preset** (50% HDR / 25% bloom / bloom off) or Balanced (75/50).
+1. **HDR Render Scale 75%** (or 50%) together with **Bloom Quality 50%** (or Bloom Effects off).
 2. **Lower Auto FPS Target** (e.g. 60) — cuts `IterPerFrame`, the dominant lever.
 3. **Bloom Effects off** — removes the whole pyramid (~17 draws + bright pass).
 4. **HDR Render Scale 50%** — display-side pixels quarter.
@@ -181,7 +182,7 @@ report includes `zoom: cam.curZoom`.
 - **Volumetric Cloud Lighting** (this branch): a 6-step ray-march per shaded cloud
   pixel (6 extra `waterTex` reads, `exp()`, 4 neighbour opacity taps, rim-light
   blend) plus an extra twilight atmosphere gradient in the sky pass — gone
-  entirely from shader, uniform, preset and settings paths.
+  entirely from shader, uniform and settings paths.
 
 ## Update 2026-12-11 — frame-cost audit rounds (v2026-12-11.18/.19 territory)
 
@@ -218,7 +219,7 @@ report includes `zoom: cam.curZoom`.
   pack buffers/fences cannot allocate.
 - Unchanged on purpose: the tornado zero-funnel upload skip
   (v2026-12-11.18), the software-WebGL detection banner, the ambient-pyramid
-  half-rate cadence, the panel stacking, all quality defaults (Custom preset,
+  half-rate cadence, the panel stacking, all quality defaults (100% HDR,
   100% HDR / 100% bloom, Bloom Effects on, 2000×300 grid, Auto FPS 120; the FPS default moved to 60 on 2026-12-13).
 
 ## Update 2026-12-08 — what changed since the first audit pass
@@ -311,7 +312,7 @@ cost lives; "canvas-pixel scaled" entries are the ones that grow with
 landscape width/height on a phone. No GPU/browser exists in this environment —
 none of this has been measured on a device; `?gpuProfile=1` +
 `weatherPerformanceReport()` is the arbiter. Factory default is unchanged by
-user decision (Custom preset, 100% HDR / 100% bloom, Bloom Effects on).
+user decision (100% HDR / 100% bloom, Bloom Effects on).
 
 *Display-side fill (canvas-pixel scaled):*
 1. Realistic scene pass at the selected HDR scale (default 100%) —
@@ -385,7 +386,7 @@ user decision (Custom preset, 100% HDR / 100% bloom, Bloom Effects on).
     HDR target and the whole bloom pyramid every resize (a one-frame hitch per
     rotation, more if the rotation is scrubbed). Nothing in this repo can or
     should "detect landscape"; the levers are the same as any fill-bound
-    device: Balanced/Performance preset, HDR Render Scale, Bloom Effects off,
+    device: HDR Render Scale, Bloom Quality, Bloom Effects off,
     Auto FPS Target 60. The software-renderer banner
     (SwiftShader/llvmpipe detection) remains the one cause that lags equally
     everywhere — check for it first.
@@ -468,7 +469,7 @@ scene, ~30 s capture, 60 frame samples). Device class: **phone in portrait** —
 canvas 360×769, zoomed 1.0001, 2000×300-class setups were already abandoned for
 400×300, and `IterPerFrame` had auto-ratcheted to the floor (1). Settings in
 effect: Full Quality defaults (HDR 100%, Bloom 100%, Bloom Effects on, "Custom"
-preset), no zoom supersample, no spatial upscaling, Super Sharp off, FXAA/TAA/motion
+no zoom supersample, no spatial upscaling, Super Sharp off, FXAA/TAA/motion
 blur off, precipitation on, sound on, no stations, no rods, charge separation off
 (`charge separation: null`).
 
@@ -509,11 +510,11 @@ device-stated by the app itself (EXT_disjoint_timer_query_webgl2 present, zero
 disjoint samples) so the stage medians are as trustworthy as that API gets.
 
 **Levers, in order of value for this device (factory defaults unchanged per user
-decision; saved settings always win over presets):**
+decision; saved settings always win over the sliders):**
 1. **HDR Render Scale 100% → 75%** (scene pass pixels ×0.56; the HDR chain and
    bloom FBO sizing follow) or **→ 50%** (×0.25). This is the single biggest lever;
    the scene target scales with it.
-2. **Balanced preset** (75% HDR / 50% bloom) — covers #1 and scales the pyramid.
+2. **Bloom Quality 50%** — scales the pyramid with #1.
 3. **Bloom Quality 100% → 50% / 25%**, or Bloom Effects off — removes the ~20-draw
    pyramid entirely (~1.9 ms → ~0.5 ms) and its FP16 traffic.
 4. **Spatial Upscaling 67%** — source at 2/3 scale (scene pass ×0.44), but the post
@@ -526,9 +527,10 @@ decision; saved settings always win over presets):**
 
 The earlier "zoomed-out is the lag" finding stands: this capture is at zoom 1.0001
 and still display-bound, so the diagnosis is not zoom-specific — Full Quality on a
-phone portrait panel is simply beyond the fill rate, exactly what the Balanced/
-Performance presets exist for. Factory Full Quality remains the default by explicit
-user decision; these levers remain one click away in the Performance folder.
+phone portrait panel is simply beyond the fill rate, exactly what the HDR Render
+Scale and Bloom Quality controls exist for. Factory Full Quality remains the
+default by explicit user decision; these levers remain one slider away in the
+Performance folder.
 
 **2026-12-13 follow-up (this session): no shader or JS changes.** The scene pass
 is intentionally dense (lightning bolt evaluation, canopy, surface shading) and
@@ -569,7 +571,7 @@ Nothing in this round touches a shader, a render target format, the simulation
 loop, any factory default or any saved setting, so no visual or GPU-time change is
 claimed for it. `tests/check-frame-loop-waste.js` executes the label, legend,
 shake and resize paths against counting fakes (8 checks) rather than grepping for
-them. The device levers listed above (HDR render scale, Balanced preset, bloom
+them. The device levers listed above (HDR render scale, bloom quality, bloom
 quality, Auto FPS Target) remain the answer for a display-fill-bound phone, and a
 real-GPU `?gpuProfile=1` report is still what an absolute frame-rate claim would
 need.
@@ -588,7 +590,7 @@ need.
   earlier lag reports ambiguous: `frameInterval.maxMs` alone cannot distinguish a
   single hitch from a run of half-rate frames. If a future `?gpuProfile=1` report
   shows a high `over2xMedian`, the device is sustained-dropping (fill-bound —
-  reach for HDR render scale / Balanced / bloom quality); a high `worstMs` with a
+  reach for HDR render scale / bloom quality); a high `worstMs` with a
   low `over2xMedian` is a one-off (first-frame compile, driver readback flush).
 
 ### Update 2026-12-20 (round 3) — the cap was quantising the frame rate, and the scene now fits itself to the device
@@ -613,27 +615,16 @@ rate = the cap) and restarts from *now* when it is more than an interval late, s
 hitch still cannot trigger a catch-up burst. `tests/check-frame-pacing.js` drives the
 shipped function over synthetic rAF grids.
 
-**2. Adaptive render scale.** This scene is fill-bound: the cost that scales with the
-canvas is the realistic display pass shading every pixel of the HDR target. A device
-that cannot fill the canvas inside the frame budget is permanently slow, and the only
-lever that helps is fewer pixels — which is what *Spatial Upscaling 67%* does (scene
-pass ×0.44, plus the bounded 5-tap reconstruction in post). It was opt-in because
-softening the image by default is a taste decision. It no longer has to be a guess:
+**2. Adaptive render scale — added, then removed on request.** This section used to
+describe a guard that switched the scene to the 67% HDR target by itself when the
+measured frame rate stayed under budget, and the Quality Preset dropdown it interacted
+with. Both are **gone** (2026-12-20): the app no longer changes a rendering-quality
+setting on its own, and there is no Quality Preset bundle to rewrite the HDR/bloom
+controls. The display scale is only ever what the HDR Render Scale, Bloom Quality and
+Spatial Upscaling controls say it is. The frame-cap pacing fix above is unaffected and
+still shipped.
 
-- three consecutive one-second FPS samples below 72% of the budget engage it,
-  where budget = min(render cap, measured refresh ceiling, **60**);
-- ten samples at 97% of budget release it, and each release doubles the retry interval
-  (5 s → 60 s), so a marginal device sits on the cheap target instead of flapping;
-- inert for the first 10 s of a run, and whenever the user has opted into sharper
-  modes (2x pixel ratio, zoomed-out 2x HDR, HDR scale below 75%) or set Spatial
-  Upscaling themselves;
-- the HDR target is rebuilt from the one-second `calcFps` timer, never inside a frame,
-  and the temporal/motion-blur histories are invalidated with it.
-
-Performance folder → **Auto Render Scale** switches it off. The readout shows
-`Spatial Upscaling 67% (auto)` while the guard owns the setting, so a setting that
-changed itself is never silent.
-
-Note for future profiles: an `over2xMedian` that is high *and* a readout showing
-`(auto)` means the device is already on the 67% target and still under budget — the next
-levers are Bloom Quality and HDR scale 50%, not the guard.
+Note for future profiles: a high `over2xMedian` on a device that is already at HDR
+Render Scale 75% or lower means the display side is still over budget — the remaining
+levers are Bloom Quality/Bloom Effects, Spatial Upscaling 67%, then the simulation
+settings (Iterations per Frame, Auto FPS Target).

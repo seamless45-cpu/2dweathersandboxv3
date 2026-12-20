@@ -9,7 +9,8 @@
 //     never bloom),
 //   - the default HDR render scale is 150% (fresh setups; saved configs keep
 //     their own valid value),
-//   - the Extreme preset renders HDR at 150% out of the box,
+//   - there is no Quality Preset bundle to second-guess it (removed on request):
+//     the HDR scale is only ever changed by the HDR Render Scale control,
 //   - the Performance folder dropdown exposes both supersampling options,
 //   - createHdrFBO sizes the target from canvas * scale (the existing
 //     mechanism, unchanged),
@@ -44,10 +45,10 @@ check('shared render-quality map exposes 150% and 200% HDR supersampling',
   /const RENDER_QUALITY_SCALES = \{[^}]*'150%': 1\.5, '200%': 2\.0\}/.test(appSource));
 
 check('fresh default keeps native HDR and bloom quality (100% / 100%, Bloom Effects on)',
-  /hdrQuality : '100%',/.test(appSource) && /bloomQuality : '100%',/.test(appSource) && /performancePreset : 'Custom',/.test(appSource) && /bloomEnabled : true,/.test(appSource));
+  /hdrQuality : '100%',/.test(appSource) && /bloomQuality : '100%',/.test(appSource) && /bloomEnabled : true,/.test(appSource));
 
-check('Extreme preset renders HDR at 150% out of the box',
-  /Extreme: \{\s*\n\s*hdrQuality: '150%',/.test(appSource));
+check('the Quality Preset bundle is gone, so nothing rewrites the quality controls behind the user',
+  !/performancePresets|performancePreset|Quality Preset|updateRenderPresetLabel/.test(appSource.replace("delete parsedGuiControls.performancePreset; // the Quality Preset feature is gone", '')));
 
 check('Performance folder exposes both supersampling options for HDR',
   /performanceFolder\.add\(guiControls, 'hdrQuality', \['25%', '35%', '50%', '60%', '75%', '85%', '100%', '150%', '200%'\]\)/.test(appSource));
