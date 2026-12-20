@@ -27,8 +27,14 @@ assert.match(app, /function selectSkyBackgroundDisplayProgram\(/);
 assert.match(app, /const realisticDisplayVariantsByKey = new Map\(\);/);
 assert.match(app, /const subsurfaceDisplayProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY'\], true\);/); // startup program: compiled before the first frame
 assert.match(app, /const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY'\], true\);/);
-assert.match(app, /const postProcessingVariants = new Array\(128\)\.fill\(null\);/);
-assert.match(app, /if \(!hasBloom\) defs\.push\('#define DISABLE_BLOOM_POST'\);/);
+// Round 9: the post pass is a single program (every optional path is a runtime uniform),
+// so no frame can compile a post-processing shader - see tests/check-lightning-strike-hitches.js.
+assert.doesNotMatch(app, /postProcessingVariants/);
+// Round 9: bloom and lightning coverage are runtime uniforms in the post pass, not
+// compile-time keys - coverage flips around every strike, and a key that flips is a
+// program (and, if unbuilt, a synchronous compile) at the start of a strike.
+assert.doesNotMatch(app, /DISABLE_BLOOM_POST/);
+assert.doesNotMatch(app, /DISABLE_LIGHTNING_COVERAGE_POST/);
 
 // GPU occlusion gates & resets
 assert.match(app, /const isolateBrightPartsGateProgram = compileFragmentVariant\(/);
@@ -75,7 +81,8 @@ assert.match(realistic, /#ifdef DISABLE_SUBSURFACE_DISPLAY/);
 assert.match(realistic, /#ifdef DISABLE_ABOVE_SKY_DISPLAY/);
 assert.match(realistic, /#ifndef DISABLE_URBAN_INDUS_DISPLAY/);
 assert.match(realistic, /#ifndef DISABLE_RUNWAY_DISPLAY/);
-assert.match(post, /#ifndef DISABLE_BLOOM_POST/);
+assert.doesNotMatch(post, /#ifndef DISABLE_BLOOM_POST/);
+assert.match(post, /if \(bloomEnabled\) \{/);
 assert.match(iso, /#ifdef BLOOM_DISCARD_DARK/);
 assert.match(lightActive, /#ifdef DISCARD_QUIET/);
 

@@ -3533,15 +3533,20 @@ let frameIntervalCount = 0;
 let frameIntervalNext = 0;
 let previousFrameTimestamp = -1;
 
+// The interval the last recorded frame actually took, so the frame itself can tell whether
+// it was one of the slow ones (the strike accounting in draw() reads this).
+let lastRecordedFrameIntervalMs = 0;
 function recordFrameInterval(frameTimestamp)
 {
   const previous = previousFrameTimestamp;
   previousFrameTimestamp = frameTimestamp;
+  lastRecordedFrameIntervalMs = 0;
   if (previous < 0 || !Number.isFinite(frameTimestamp))
     return;
   const interval = frameTimestamp - previous;
   if (!(interval > 0) || interval > FRAME_INTERVAL_IGNORE_MS)
     return;
+  lastRecordedFrameIntervalMs = interval;
   frameIntervals[frameIntervalNext] = interval;
   frameIntervalNext = (frameIntervalNext + 1) % FRAME_INTERVAL_SAMPLES;
   if (frameIntervalCount < FRAME_INTERVAL_SAMPLES)
@@ -6753,7 +6758,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // forcedTotal the number that had to let one through anyway (see the starve guard).
       gpuDownloads: {deferralsTotal : gpuDownloadDeferralsTotal,
                      forcedTotal : gpuDownloadForcedTotal,
-                     starveFrames : GPU_DOWNLOAD_STARVE_FRAMES}});
+                     starveFrames : GPU_DOWNLOAD_STARVE_FRAMES},
+      // Lightning gets its own accounting, because "a strike freezes for a moment" is a
+      // single 250 ms frame in a session average and is invisible in one:
+      //   worstStrikeFrameMs      - the slowest presented frame within 10 frames of a strike
+      //   coverageTransitions     - 1-in and 1-out per strike is unavoidable; more is flapping
+      //   coverageAllocMs         - time in the coverage-target bookkeeping (allocation is
+      //                             done with the HDR target, so this should stay near zero)
+      lightningStrikes: {strikes : strikeFrameStats.strikes,
+                         strikeFramesMeasured : strikeFrameStats.frames,
+                         worstStrikeFrameMs : Math.round(strikeFrameStats.frameIntervalMaxMs * 10) / 10,
+                         coverageTransitions : strikeFrameStats.coverageTransitions,
+                         coverageAllocMs : Math.round(strikeFrameStats.coverageAllocMs * 10) / 10,
+                         coverageHoldFrames : LIGHTNING_COVERAGE_HOLD_FRAMES}});
     // A text report works on phones too, where browser developer tools are
     // often unavailable. No clipboard permission or server upload is needed.
     const diagnosticButton = document.createElement('button');
@@ -11013,8 +11030,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.50'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.50')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.51'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.51')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11651,6 +11668,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let lightActQuery = null;
   let lightActQueryPending = false;
   let lightningActiveDetected = false;
+  // The lightning-active probe answers once every four frames (gpuProbeDue slot 1), and a
+  // flash's own return strokes make it flicker. Each answer used to be applied literally,
+  // which flipped the scene pass between one and four colour attachments several times
+  // *inside one strike*: every flip is a draw-buffer/attachment change, i.e. a new driver
+  // pipeline configuration for the whole-scene pass, and those reconfigurations are the
+  // expensive part of a strike that no per-pass GPU timer shows. The state is held for a
+  // few frames past the last active answer instead, so one strike costs one transition in
+  // and one out.
+  const LIGHTNING_COVERAGE_HOLD_FRAMES = 8;
+  let lightningCoverageHold = 0;
+  let lightningCoverageOn = false;
+  const strikeFrameStats = {
+    strikes : 0,
+    frames : 0,
+    frameIntervalMaxMs : 0,
+    coverageTransitions : 0,
+    coverageAllocMs : 0
+  };
+  let lastStrikeFrameNum = -1;
+  const STRIKE_FRAME_WINDOW = 10;
   let precipQuery = null;
   let precipQueryPending = false;
   let precipFeedbackActiveDetected = true;
@@ -11665,6 +11702,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightActQueryPending = false;
     precipQueryPending = false;
     lightningActiveDetected = false;
+    lightningCoverageHold = 0;
     bloomDetectedBright = false;
     bloomBufferZeroed = false;
     lightningBloomCacheValid = false;
@@ -12194,7 +12232,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.50');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.51');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12903,6 +12941,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         loadPrecompileQueue.push(() => getRealisticDisplayVariant(realisticBandDefs({
           singleMrt, lightning: !singleMrt, rods: true, cursor: true, power: true, canSplit, disableAboveSky
         }), true));
+  // The eight blocking layouts above assume rods and power lines are present. A fresh scene
+  // has neither, so the key a frame actually requests there is a different one - and on a
+  // driver without KHR_parallel_shader_compile an unbuilt key is a *synchronous* compile on
+  // the frame that first needs it, which for the lightning-active key is the frame a strike
+  // begins. These are queued on the lazy path instead of blocking here (they are additional
+  // keys, not the fallback layouts), and the loader drains them before play starts.
+  for (const lightning of [false, true])
+    for (const cursor of [false, true])
+      for (const canSplit of (cursor ? [false] : [true, false]))
+        for (const disableAboveSky of [true, false])
+          loadPrecompileQueue.push(() => queueRealisticBuild(realisticBandDefs({
+            singleMrt : !lightning, lightning, rods : false, cursor, power : false, canSplit, disableAboveSky
+          }), false));
   // One load-time precompile per frame (see the boundary note above).
   function pumpLoadPrecompile()
   {
@@ -12914,11 +12965,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   async function drainLoadPrecompile(bar)
   {
     const total = loadPrecompileQueue.length;
-    while (loadPrecompileQueue.length) {
+    let rounds = 0;
+    // Drain the queued display builds too, not just the blocking jobs: those are the keys a
+    // frame will ask for in the first second of play (and the ones a strike asks for), and a
+    // driver without KHR_parallel_shader_compile would otherwise compile them inside a frame.
+    while (loadPrecompileQueue.length || realisticBuildQueue.length || pendingLazyFragmentVariantCount() > 0) {
       pumpLoadPrecompile();
+      pumpRealisticBuildQueue();
+      pumpLazyFragmentVariants();
       if (bar && bar.set && total > 0)
         await bar.set(94 + Math.round(5 * (total - loadPrecompileQueue.length) / total), 'Preparing shaders');
       await Promise.race([new Promise(r => requestAnimationFrame(r)), new Promise(r => setTimeout(r, 250))]);
+      // A variant that never links must not hang the loader forever (a timer-driven loop in a
+      // background tab still gets here, and 4096 rounds is minutes of frames).
+      if (++rounds > 4096)
+        break;
     }
   }
   // The 48 keys a frame can request are queued and started two per frame, not all at load.
@@ -13142,7 +13203,22 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(capeColumnProgram, 'waterTex'), 1);
   gl.uniform1i(gl.getUniformLocation(capeColumnProgram, 'wallTex'), 2);
 
-  const postProcessingVariants = new Array(128).fill(null);
+  // One post-processing program, for the whole session.
+  //
+  // It used to be a family of #define variants keyed on the frame's flags - including
+  // lightning coverage and bloom, which flip around *every strike*, and the zoom
+  // supersample, which is deliberately held back during a flash. So the frame a strike
+  // began could select a program that did not exist yet and compile it inline:
+  // gl.compileShader, getShaderParameter(COMPILE_STATUS), linkProgram - all of which block
+  // until the driver is done, hundreds of milliseconds on a phone, entirely between two
+  // GPU-profiled passes and therefore invisible to the profiler. It also handed the driver
+  // a new pipeline mid-strike.
+  //
+  // Every optional path in postProcessingShader.frag is a `uniform bool` now (coverage,
+  // bloom, zoom supersample, spatial upscaling, FXAA, TAA, motion blur), which the GPU
+  // executes as a coherent branch for essentially nothing, so no frame can compile a
+  // post-processing shader at all. That also removes the post-pass hitch on the frame a
+  // graphics setting changes.
   const postExposureCache = new WeakMap();
   function initPostProcessingProgram(program)
   {
@@ -13158,50 +13234,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(getUniformLoc(program, 'exposure'), guiControls.exposure);
     postExposureCache.set(program, guiControls.exposure);
   }
-  function selectPostProcessingProgram(hasCoverage, hasSpatial, hasZoom, hasFxaa, hasTaa, hasMotionBlur, hasBloom = true)
-  {
-    const key = (hasCoverage ? 1 : 0) | (hasSpatial ? 2 : 0) | (hasZoom ? 4 : 0) |
-                (hasFxaa ? 8 : 0) | (hasTaa ? 16 : 0) | (hasMotionBlur ? 32 : 0) | (hasBloom ? 64 : 0);
-    let program = postProcessingVariants[key];
-    if (!program) {
-      if (key === 127) {
-        postProcessingVariants[127] = postProcessingProgram;
-        return postProcessingProgram;
-      }
-      const defs = [];
-      if (!hasCoverage) defs.push('#define DISABLE_LIGHTNING_COVERAGE_POST');
-      if (!hasSpatial) defs.push('#define DISABLE_SPATIAL_UPSCALING_POST');
-      if (!hasZoom) defs.push('#define DISABLE_ZOOM_SUPERSAMPLE_POST');
-      if (!hasFxaa) defs.push('#define DISABLE_FXAA_POST');
-      if (!hasTaa) defs.push('#define DISABLE_TAA_POST');
-      if (!hasMotionBlur) defs.push('#define DISABLE_MOTION_BLUR_POST');
-      if (!hasBloom) defs.push('#define DISABLE_BLOOM_POST');
-      const src = postProcessingShaderSource.replace('#version 300 es\n', '#version 300 es\n' + defs.join('\n') + '\n');
-      const fragShader = gl.createShader(gl.FRAGMENT_SHADER);
-      if (!fragShader)
-        throw new Error('Unable to allocate shader variant: postProcessingShader.frag');
-      gl.shaderSource(fragShader, src);
-      gl.compileShader(fragShader);
-      if (!gl.getShaderParameter(fragShader, gl.COMPILE_STATUS)) {
-        const error = new Error('shaders/fragment/postProcessingShader.frag COMPILATION ' + gl.getShaderInfoLog(fragShader));
-        gl.deleteShader(fragShader);
-        throw error;
-      }
-      program = createProgram(postProcessingVertexShader, fragShader);
-      gl.deleteShader(fragShader);
-      initPostProcessingProgram(program);
-      postProcessingVariants[key] = program;
-    }
-    return program;
-  }
   initPostProcessingProgram(postProcessingProgram);
   gl.uniform1i(getUniformLoc(postProcessingProgram, 'velocityTex'), 3);
   gl.uniform2f(getUniformLoc(postProcessingProgram, 'motionBlurResolution'), sim_res_x, sim_res_y);
-  postProcessingVariants[127] = postProcessingProgram;
-  // Precompile the fast default variants (optional post filters off, bloom/coverage on/off).
-  selectPostProcessingProgram(false, false, false, false, false, false, false);
-  selectPostProcessingProgram(false, false, false, false, false, false, true);
-  selectPostProcessingProgram(true, false, false, false, false, false, true);
 
 
   gl.useProgram(isolateBrightPartsProgram);
@@ -13777,6 +13812,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // skipped by the cap or the fence gate are not recorded, which is the point: the
     // ring measures presented frames, not animation-frame callbacks.
     recordFrameInterval(frameTimestamp);
+    // Frames this close to a detected strike are the ones the report must judge separately:
+    // an average over a whole session hides a 250 ms frame that happens once per flash.
+    if (lastRecordedFrameIntervalMs > 0 && frameNum - lastStrikeFrameNum <= STRIKE_FRAME_WINDOW) {
+      strikeFrameStats.frames++;
+      if (lastRecordedFrameIntervalMs > strikeFrameStats.frameIntervalMaxMs)
+        strikeFrameStats.frameIntervalMaxMs = lastRecordedFrameIntervalMs;
+    }
 
     gpuProfiler.frame(frameNum);
     try {
@@ -13797,6 +13839,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       precipQueryPending = false;
     }
     const lightningActiveForFrame = !SETUP_MODE && (iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending || lightningActiveDetected);
+    if (lightningActiveForFrame)
+      lightningCoverageHold = LIGHTNING_COVERAGE_HOLD_FRAMES;
+    else if (lightningCoverageHold > 0)
+      lightningCoverageHold--;
     if (lightningActiveForFrame)
       fireOrBuiltTransient = true;
     gpuProfiler.cpuBegin('manual lightning readback poll');
@@ -14407,6 +14453,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           }
         }
         if (completedLightning) {
+          strikeFrameStats.strikes++;
+          lastStrikeFrameNum = frameNum;
           if (completedLightning.superbolt) {
             let newestOrdinaryIter = lastOrdinaryShakeIteration;
             let newestSuperboltIter = lastSuperboltShakeIteration;
@@ -14706,7 +14754,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     previousZoomSupersampleActive = zoomSupersampleActive;
     if (guiControls.displayMode == 'DISP_REAL') {
-      const lightningStateNeeded = !SETUP_MODE && lightningActiveForFrame;
+      // Held, not literal: see LIGHTNING_COVERAGE_HOLD_FRAMES.
+      const lightningStateNeeded = !SETUP_MODE && (lightningActiveForFrame || lightningCoverageHold > 0);
       if (!SETUP_MODE && (lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048 || !lightningRenderStateCleared)) {
         // Only 24 fragments compute strike age, lifetime, flicker, intensity
         // and variant curves; scene pixels consume the resulting state directly.
@@ -14816,7 +14865,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // Niels747 bloom reads the shared HDR scene directly, without a separate
       // lightning attachment or contact halo. Saved bloom settings are untouched.
       const hasLightningBloom = ensureLightningBloomTarget(false);
+      const coverageStartMs = performance.now();
       const hasLightningCoverage = lightningStateNeeded && ensureLightningCoverageTarget(sceneHdrFBO);
+      if (hasLightningCoverage !== lightningCoverageOn) {
+        // One of these per strike is unavoidable (the scene pass needs three attachments
+        // while a bolt is on screen). More than that is the flapping this round removed.
+        lightningCoverageOn = hasLightningCoverage;
+        strikeFrameStats.coverageTransitions++;
+      }
+      strikeFrameStats.coverageAllocMs += performance.now() - coverageStartMs;
       const skyCoversViewport = displayMeshCoversViewport(renderViewX, renderViewY, cam.curZoom,
         horizontalDisplayMult, 45.0, sim_aspect, canvas_aspect);
       if (!skyCoversViewport) {
@@ -15176,16 +15233,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       if ((guiControls.temporalAAEnabled || guiControls.motionBlurEnabled) && !temporalHistoryTexture)
         createTemporalHistoryTexture();
-      const postSpatialUpscaling = guiControls.spatialUpscalingEnabled && (sceneHdrFBO.width < canvas.width || sceneHdrFBO.height < canvas.height);
-      const postProcessingProgram = selectPostProcessingProgram(
-        hasLightningCoverage,
-        postSpatialUpscaling,
-        zoomSupersampleActive,
-        guiControls.fxaaEnabled,
-        guiControls.temporalAAEnabled,
-        guiControls.motionBlurEnabled,
-        bloomActiveThisFrame
-      );
+      // One program for every frame: coverage, bloom, zoom supersample, spatial upscaling,
+      // FXAA, TAA and motion blur are all runtime uniforms (see initPostProcessingProgram),
+      // so a strike - or a settings change - can never trigger a compile here.
       const targetPostExposure = SETUP_MODE ? SETUP_POST_EXPOSURE : ((cursorType != 0 && cursorType < 4.0 && !sunIsUp) ? 2.0 : guiControls.exposure);
       gl.useProgram(postProcessingProgram);
       if (postExposureCache.get(postProcessingProgram) !== targetPostExposure) {
@@ -16197,7 +16247,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.50');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.51');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
