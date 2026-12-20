@@ -133,9 +133,9 @@ check('tornadoGateShader.frag checks cloud >= 0.48 up to maxScanRow and is preca
 
 /* --------------------- 5. Tornado <-> waterspout shoreline transitions */
 
-check('boundaryShader.frag follows VERT_DISTANCE on sloped shoreline pixels',
-  /if \(rootWall\[DISTANCE\] != 0 && rootWall\[VERT_DISTANCE\] > 0\)/.test(boundaryFrag) &&
-  /root\.y = clamp\(root\.y - rootWall\[VERT_DISTANCE\], 0, int\(resolution\.y\) - 1\);/.test(boundaryFrag));
+check('wind-only tornado forcing no longer surface-samples particle emission roots',
+  !/rootWall\[VERT_DISTANCE\]/.test(boundaryFrag) &&
+  !/waterspoutMistRate|debrisSmokeCap/.test(boundaryFrag));
 
 check('app.js handles tornado <-> waterspout transitions, shoreline rechecks, and landfall dissipation',
   /originWasLand:\s*!\(surfaceType === 2 \|\| surfaceType === 7\)/.test(app) &&

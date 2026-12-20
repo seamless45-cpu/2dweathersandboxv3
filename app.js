@@ -6768,7 +6768,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const tornadoInput = tornadoController.domElement.querySelector('input');
     if (tornadoInput) {
       tornadoInput.readOnly = true;
-      tornadoInput.title = 'Funnel width and EF wind rating vary independently: narrow funnels can spin up to high wind speeds while wide wedges often have slower (or occasionally even faster) winds. Place one on land for a tornado or water for a waterspout; the latter throws up mist instead of dust. Shift-click or right-click removes it.';
+      tornadoInput.title = 'Funnel width and EF wind rating vary independently: narrow funnels can spin up to high wind speeds while wide wedges often have slower (or occasionally even faster) winds. Place one on land for a tornado or water for a waterspout. Both create a broad, smoothly fading wind field without emitting dust, smoke, or spray. Shift-click or right-click removes it.';
     }
     UI_folder.add({ clearTornadoes : function() {
                       tornadoes = [];
@@ -14316,7 +14316,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                                   airplaneMode || cursorType !== 0 || hasFireOrBuiltWalls || fireOrBuiltThisFrame;
         // Rods and power lines do not force the full pyramid either: the same gate
         // catches their strikes and arcs, and an idle rod or line leaves it skipped.
-        const bloomFullNeeded = bloomForcedActive || bloomDetectedBright;
+        // Other bright scene sources must still bloom during a strike. The
+        // bolt itself is removed from bloom extraction below when its separate
+        // background target is available; for the fallback path, avoid letting
+        // the bolt force the full pyramid while it is visible.
+        const bloomFullNeeded = bloomForcedActive || (bloomDetectedBright && !lightningActiveForFrame);
         gpuProfiler.begin('bloom');
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, sceneHdrFBO.texture);
@@ -14324,7 +14328,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.viewport(0, 0, bloomFBOs[0].width, bloomFBOs[0].height);
         gl.drawBuffers([ gl.COLOR_ATTACHMENT0 ]);
         // Bolt-free background on unit 1 (the scene itself when no coverage target exists).
-        const bloomLightningScale = hasLightningCoverage ? LIGHTNING_BLOOM_SCALE : 1.0;
+        const bloomLightningScale = hasLightningCoverage
+          ? (lightningActiveForFrame ? 0.0 : LIGHTNING_BLOOM_SCALE)
+          : 1.0;
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningBackgroundTexture : sceneHdrFBO.texture);
         gl.activeTexture(gl.TEXTURE0);

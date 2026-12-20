@@ -505,10 +505,6 @@ void main()
       const float inflowGain = 0.018;      // horizontal convergence per iteration (kept measured so continuity lift doesn't form curl eddies)
       const float updraftGain = 0.008;     // core updraft per iteration (kept controlled to avoid excessive lifting & curl roll-up)
       const float cycloGain = 0.014;       // cyclostrophic (v²/r) inward acceleration
-      const float debrisRate = 0.120;      // smoke injected at the tip (dust whirl, visible from range)
-      const float debrisSmokeCap = 2.4;    // dust ceiling; >4 reads as fire in the display shader
-      const float waterspoutMistRate = 0.1125; // 2.5x spray mist rate (was 0.045) so waterspout mist is clearly visible
-      const float waterspoutMistCap = 3.0;     // 2.5x mist ceiling (was 1.2)
       const float swirlGain = 0.006;       // gentle base swirl without injecting strong vertical-plane curl
       const float condenseRate = 0.004;    // vortex pressure-deficit condensation per iteration (well under the 0.010 of the last cut, and far under the old 0.030 — a quarter of the background over-saturation weight; the funnel feeds the cloud, it does not pump it)
       for (int i = 0; i < tornadoCount; i++) {
@@ -560,11 +556,14 @@ void main()
         float influenceCells = (funnelSizeParam > 0.0
           ? mix(6.5, 15.0, growth)
           : mix(5.2, 11.3, growth)) * funnelSizeScale;
-        // Lift and inflow reach 2.75x the influence radius, inside the gust area (3.75x), so the
-        // wind is drawn in from the rotation toward the funnel over a wider area.
-        if (rCells > influenceCells * 2.75)
+        // The damaging wind footprint is wider than the condensation funnel.
+        // Fade smoothly through an outer skirt instead of cutting off at a flat
+        // radius; wind remains the only tornado-generated surface effect.
+        float gustRadius = influenceCells * 3.75;
+        if (rCells > gustRadius)
           continue;
-        float effectiveStrength = strength * vortStrengthMult;
+        float gustFalloff = 1.0 - smoothstep(influenceCells * 2.35, gustRadius, rCells);
+        float effectiveStrength = strength * vortStrengthMult * gustFalloff;
         // Rankine vortex tangential profile: v = Vmax * r/Rc inside the core,
         // Vmax * Rc/r in the skirt
         float vTan = effectiveStrength * (rCells < coreRadius
@@ -579,7 +578,7 @@ void main()
         // (a) radial inflow: convergence into the axis
         base[VX] -= swirlSign * vTan * inflowGain * inflowH;
         // (c) cyclostrophic suction: v²/r toward the axis; entrains air even
-        // above the surface layer, which is what drags debris cloud inward
+        // above the surface layer, widening the inward gust footprint
         float cyclo = vTan * vTan / max(rCells, 0.8) * cycloGain * violentBoost * (0.35 + 0.65 * inflowH);
         base[VX] -= swirlSign * min(cyclo, 0.06);
         // (b) core updraft: ∂w/∂z > 0 through the lowest ~60% of the column
@@ -600,10 +599,9 @@ void main()
                           max(violentUpdraftTarget - base[VY], 0.0));
         }
         // (e) localized swirl: a screen-plane vortex rooted at the base of the
-        // column — the dust dance at a tornado's base. Tangential velocity
-        // perpendicular to the radius vector (CCW, cyclonic), Rankine magnitude
-        // from above, fading with height so the dust orbits low around the
-        // axis.
+        // column — a near-surface tangential wind swirl. Velocity is
+        // perpendicular to the radius vector (CCW, cyclonic), with Rankine
+        // magnitude from above, smoothly fading upward from the surface.
         vec2 radial = vec2(dxCells, dyCells);
         float radLen = max(length(radial), 0.8);
         float swirlWeight = max(0.0, 1.0 - dyCells / max(columnCells * 0.45, 3.0));
@@ -637,45 +635,14 @@ void main()
         // 0.010 with a 30%-capacity ramp). Capped by the uncondensed water
         // actually present, exactly as before.
         float uncondensed = max(water[TOTAL] - water[CLOUD], 0.0);
-        float condense = min(strength * core * dryness * condenseRate, uncondensed);
+        float condense = min(effectiveStrength * core * dryness * condenseRate, uncondensed);
         water[CLOUD] += condense;
         if (vortStrengthMult > 1.0) {
           float extraVortCondense = condense * (vortStrengthMult - 1.0) * 0.65;
           water[CLOUD] += min(extraVortCondense, max(uncondensed - condense, 0.0));
         }
-        // (d) debris: dust lofted off the surface within the circulation,
-        // carried by the existing smoke field (advection, rain-out, lighting).
-        // Spread over the lowest ~22% of the column so the dust whirls visibly.
-        // A funnel is dust, not flame — but the display shader renders smoke
-        // above ~4 as fire, so the debris column is capped at the same 2.4 the
-        // wind-blown-dust path uses. The cap applies only to how much debris
-        // this pass adds, never to smoke the cell already holds: a real fire
-        // under the funnel is neither smothered nor amplified.
-        float debrisHeight = max(columnCells * 0.22, 3.0);
-        if (dyCells < debrisHeight) {
-          float groundFactor = clamp(1.0 - dyCells / debrisHeight, 0.0, 1.0);
-          float loft = vTan * (inflowH + swirlWeight * 0.6) + 0.30 * strength * groundFactor;
-          // Identify the surface directly under the vortex, not under each
-          // affected pixel: a spout crossing a shoreline stays coherent.
-          ivec2 root = ivec2(clamp(int(tornado.x * resolution.x), 0, int(resolution.x) - 1),
-                             clamp(int(floor(baseY * resolution.y + 0.5)) - 1, 0, int(resolution.y) - 1));
-          ivec4 rootWall = texelFetch(wallTex, root, 0);
-          if (rootWall[DISTANCE] != 0 && rootWall[VERT_DISTANCE] > 0) {
-            root.y = clamp(root.y - rootWall[VERT_DISTANCE], 0, int(resolution.y) - 1);
-            rootWall = texelFetch(wallTex, root, 0);
-          }
-          int surfaceType = rootWall[TYPE];
-          bool waterspout = surfaceType == WALLTYPE_WATER || surfaceType == WALLTYPE_SUPER_LAKE;
-          if (waterspout) {
-            // Spray is represented by the existing advected precipitation
-            // visualization field, never smoke/fire or a new full-screen pass.
-            float mistHeadroom = max(waterspoutMistCap - water[PRECIPITATION], 0.0);
-            water[PRECIPITATION] += min(strength * waterspoutMistRate * (0.35 + loft) * groundFactor, mistHeadroom);
-          } else {
-            float debrisHeadroom = max(debrisSmokeCap - water[SMOKE], 0.0);
-            water[SMOKE] += min(strength * debrisRate * (0.35 + loft) * groundFactor, debrisHeadroom);
-          }
-        }
+        // Tornadoes alter the wind and humidity fields only; they do not emit
+        // smoke, dust, or spray particles.
       }
     }
 #endif

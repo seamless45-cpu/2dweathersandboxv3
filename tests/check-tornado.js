@@ -3,10 +3,10 @@
 // Tornadoes share the rod-pipeline infrastructure on the GPU (a slot texture,
 // uploaded uniforms) but their physics lives in the boundary shader
 // (Rankine-vortex circulation: boundary-layer inflow, a stretched core
-// updraft, cyclostrophic suction, a screen-plane swirl at the base, bigger
-// debris at the tip, and pressure-deficit condensation of the local water
-// vapor — the funnel IS the condensed humidity, rendered by the ordinary
-// cloud path, there is no painted tube). The genesis path is a CPU scan over
+// updraft, cyclostrophic suction, a screen-plane swirl at the base, a broad
+// smooth wind-gust skirt, and pressure-deficit condensation of local water
+// vapor — tornadoes emit no dust, smoke, or spray, and the visible funnel is
+// condensed humidity on the ordinary cloud path, not a painted tube). Genesis scans
 // the whole world each interval: deep convection + boundary-layer wind shear
 // + low-level rotation, all three required, on a fixed bar (no sensitivity
 // knob). This suite pins both sides of that contract so a future refactor
@@ -147,7 +147,7 @@ check('the funnel is pressure-deficit condensation of the local water vapor',
   /float uncondensed = max\(water\[TOTAL\] - water\[CLOUD\], 0\.0\);/.test(boundaryShader) &&
   /float satCapacity = maxWater\(realTemp\);/.test(boundaryShader) &&
   /float dryness = clamp\(\(water\[TOTAL\] - 0\.90 \* satCapacity\) \/ max\(0\.60 \* satCapacity, 1e-3\), 0\.0, 1\.0\);/.test(boundaryShader) &&
-  /float condense = min\(strength \* core \* dryness \* condenseRate, uncondensed\);/.test(boundaryShader) &&
+  /float condense = min\(effectiveStrength \* core \* dryness \* condenseRate, uncondensed\);/.test(boundaryShader) &&
   /water\[CLOUD\] \+= condense;/.test(boundaryShader));
 check('the vortex condensation is a small fraction of the background over-saturation path (no cloud pump-up)',
   /const float condenseRate = 0\.004;/.test(boundaryShader) &&
@@ -163,13 +163,14 @@ check('the funnel actually swirls and expands from condensation + vorticity',
   /base\[VY\] \+= tangent\.y \* vTan \* swirlGain \* effectiveStrength \* swirlWeight;/.test(boundaryShader) &&
   /float condensationScale = 1\.0 \+ 0\.35 \* max\(dryness, smoothstep\(0\.45, 2\.2, water\[CLOUD\]\)\);/.test(boundaryShader) &&
   /float funnelSizeScale = vortSizeBoost \* condensationScale;/.test(boundaryShader));
-check('debris is injected at the tip into the existing smoke field, spread but never into fire territory',
-  /float debrisHeight = max\(columnCells \* 0\.22, 3\.0\);/.test(boundaryShader) &&
-  /const float debrisRate = 0\.120;/.test(boundaryShader) &&
-  /const float debrisSmokeCap = 2\.4;/.test(boundaryShader) &&
-  /float debrisHeadroom = max\(debrisSmokeCap - water\[SMOKE\], 0\.0\);/.test(boundaryShader) &&
-  /water\[SMOKE\] \+= min\(strength \* debrisRate \* \(0\.35 \+ loft\) \* groundFactor, debrisHeadroom\);/.test(boundaryShader) &&
-  !/water\[SMOKE\] = min\(water\[SMOKE\] \+ strength \* debrisRate/.test(boundaryShader));
+const tornadoForcing = boundaryShader.slice(boundaryShader.indexOf('if (tornadoCount > 0)'), boundaryShader.indexOf('if (nextToWall)', boundaryShader.indexOf('if (tornadoCount > 0)')));
+check('tornado gusts fade smoothly across a broad wind-only footprint without emitting smoke or spray',
+  /float gustRadius = influenceCells \* 3\.75;/.test(tornadoForcing) &&
+  /float gustFalloff = 1\.0 - smoothstep\(influenceCells \* 2\.35, gustRadius, rCells\);/.test(tornadoForcing) &&
+  /float effectiveStrength = strength \* vortStrengthMult \* gustFalloff;/.test(tornadoForcing) &&
+  /Tornadoes alter the wind and humidity fields only/.test(tornadoForcing) &&
+  !/water\[SMOKE\]\s*\+=/.test(tornadoForcing) &&
+  !/water\[PRECIPITATION\]\s*\+=/.test(tornadoForcing));
 check('a slot with zero strength injects nothing',
   /if \(strength < 0\.02\)\s*\n\s*continue;/.test(boundaryShader) &&
   /if \(tornadoCount > 0\) \{/.test(boundaryShader));
@@ -226,9 +227,9 @@ check('EF scale wind speed is decoupled from funnel width via tornadoFunnelSizes
   /gl\.uniform4fv\(locations\.sizes, tornadoFunnelSizeBuffer\);/.test(appSource) &&
   /const funnelSize = 0\.10 \+ Math\.random\(\) \* 0\.90;/.test(appSource) &&
   /\(t\.windScale \?\? 1\.0\)/.test(appSource));
-check('waterspout mist injection rate and cap are increased 2.5x',
-  /const float waterspoutMistRate = 0\.1125;/.test(boundaryShader) &&
-  /const float waterspoutMistCap = 3\.0;/.test(boundaryShader));
+check('waterspouts use the same wind-only footprint without particle mist injection',
+  /float gustRadius = influenceCells \* 3\.75;/.test(boundaryShader) &&
+  !/waterspoutMistRate|waterspoutMistCap/.test(boundaryShader));
 
 // --- Damage-based EF rating and tornado wind (see tornadoDamageShader.frag) ---
 const commonGlsl = read('shaders/common.glsl');
