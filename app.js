@@ -1854,11 +1854,6 @@ function createHdrFBO()
       if (hdrFBO)
         hdrFBO.dispose();
       hdrFBO = candidate;
-      // Allocate the optional full-resolution lightning coverage planes while
-      // creating the render target, not on the first strike frame. Lazy
-      // texImage2D allocation here caused a visible hitch exactly when a bolt
-      // appeared on devices using partial-pixel lightning resolve.
-      ensureLightningCoverageTarget(candidate);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       hdrRenderScale = preferred || hdrRenderScale;
       if (scale != requested && !(guiControls && guiControls.spatialUpscalingEnabled)) {
@@ -1886,7 +1881,7 @@ let zoomHdrFBO = null;
 let zoomHdrWanted = false;
 let zoomHdrFailedSize = '';
 let previousZoomSupersampleActive = false;
-function selectZoomHdrFBO(zoom, enabled)
+function selectZoomHdrFBO(zoom, enabled, suppressForStrike = false)
 {
   zoomHdrWanted = enabled && guiControls.zoomSupersampleEnabled && (zoomHdrWanted ? zoom < 0.85 : zoom < 0.75);
   const useExtra = zoomHdrWanted && hdrRenderScale < 2.0 && !guiControls.superSharpDetail;
@@ -1896,6 +1891,11 @@ function selectZoomHdrFBO(zoom, enabled)
     zoomHdrFailedSize = '';
     return hdrFBO;
   }
+  // Keep the expensive 2x target allocated, but draw strikes into the normal HDR
+  // target. Otherwise the strike frame pays for four times as many scene pixels
+  // plus the additional coverage resolve at the exact moment it is already busy.
+  if (suppressForStrike)
+    return hdrFBO;
   const width = canvas.width * 2, height = canvas.height * 2;
   const sizeKey = `${width}x${height}`;
   if (zoomHdrFBO && (zoomHdrFBO.width !== width || zoomHdrFBO.height !== height)) {
@@ -1920,8 +1920,6 @@ function selectZoomHdrFBO(zoom, enabled)
     console.warn('Zoomed-out supersampling is unavailable; using the selected HDR scale.');
     return hdrFBO;
   }
-  // Keep the first distant-lightning frame allocation-free as well.
-  ensureLightningCoverageTarget(candidate);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   zoomHdrFBO = candidate;
   return zoomHdrFBO;
@@ -2105,6 +2103,7 @@ const clearLightningBloom = new Float32Array([0, 0, 0, 0]);
 const clearDisplayBackground = new Float32Array([0, 0, 0, 1]);
 let bloomBufferZeroed = false;
 let bloomDetectedBright = false;
+let lightningBloomCooldownFrames = 0;
 
 // Share of the lightning emission that reaches the bloom pyramid (see isolateBrightPartsShader.frag).
 // The bolt HDR is shouldered at 24,000 before this scale, so the bloom input peaks near
@@ -7230,7 +7229,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       .onChange(() => { temporalHistoryValid = false; motionBlurHistoryValid = false; });
     const zoomSupersampleToggleElement = zoomSupersampleController.domElement;
     if (zoomSupersampleToggleElement)
-      zoomSupersampleToggleElement.title = 'Render the scene at 2x canvas size (4x the pixels, plus a 2x lightning-coverage re-render) whenever the camera is zoomed out below ~0.75. Sharper distant lightning, but a large GPU load — this was the main cause of zoomed-out lag. Off by default.';
+      zoomSupersampleToggleElement.title = 'Render the scene at 2x canvas size (4x the pixels) when zoomed out below ~0.75, except during active lightning, when the regular HDR scale is used to avoid strike-time lag. Sharper distant lightning, but a large GPU load. Off by default.';
     performanceFolder.add(guiControls, 'anisotropicFiltering')
       .name('Anisotropic Filtering (4x)')
       .onChange(() => applyAnisotropicFiltering())
@@ -13102,6 +13101,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       precipQueryPending = null;
     }
     const lightningActiveForFrame = iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending || lightningActiveDetected;
+    // Let any already-issued asynchronous bright-pass query drain before bloom
+    // resumes; otherwise its one-frame-late result can recreate a spike just
+    // after the bolt disappears.
+    lightningBloomCooldownFrames = lightningActiveForFrame ? 3 : Math.max(0, lightningBloomCooldownFrames - 1);
     if (lightningActiveForFrame)
       fireOrBuiltTransient = true;
     gpuProfiler.cpuBegin('manual lightning readback poll');
@@ -13966,7 +13969,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     temporalPreviousView = currentTemporalView;
     temporalPreviousDisplayMode = guiControls.displayMode;
 
-    const sceneHdrFBO = selectZoomHdrFBO(cam.curZoom, guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE);
+    const sceneHdrFBO = selectZoomHdrFBO(cam.curZoom, guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE, lightningActiveForFrame);
     // Resolve every actual 2x HDR target in display space, including the user-selected
     // HDR scale. Averaging bright HDR samples before clipping makes thin channels
     // fill a whole output pixel, regardless of the extra source resolution.
@@ -14085,7 +14088,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // Niels747 bloom reads the shared HDR scene directly, without a separate
       // lightning attachment or contact halo. Saved bloom settings are untouched.
       const hasLightningBloom = ensureLightningBloomTarget(false);
-      const hasLightningCoverage = lightningStateNeeded && ensureLightningCoverageTarget(sceneHdrFBO);
+      // Skip auxiliary full-resolution coverage/background attachments during
+      // the strike itself. At that instant, saving two MRT writes and the extra
+      // post-resolve texture reads matters more than subpixel edge reconstruction.
+      const hasLightningCoverage = false; // strike-time coverage MRTs are deliberately disabled for frame time
       const skyCoversViewport = displayMeshCoversViewport(renderViewX, renderViewY, cam.curZoom,
         horizontalDisplayMult, 45.0, sim_aspect, canvas_aspect);
       if (!skyCoversViewport) {
@@ -14320,7 +14326,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // bolt itself is removed from bloom extraction below when its separate
         // background target is available; for the fallback path, avoid letting
         // the bolt force the full pyramid while it is visible.
-        const bloomFullNeeded = bloomForcedActive || (bloomDetectedBright && !lightningActiveForFrame);
+        const bloomFullNeeded = lightningBloomCooldownFrames === 0 &&
+                                (bloomForcedActive || bloomDetectedBright);
         gpuProfiler.begin('bloom');
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, sceneHdrFBO.texture);
