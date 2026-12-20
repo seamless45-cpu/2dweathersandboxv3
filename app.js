@@ -3410,8 +3410,49 @@ let tornadoMaxSurfaceRow = -1;
 let tornadoScanPool = null;
 let tornadoSteerPool = null;
 let stationReadbackPool = null;
+// How many frames may be in flight before the loop stops submitting.
+//
+// Two is the floor: a bounded backlog of one frame plus the frame being built. The
+// ceiling exists because of what a measured profile showed on a phone (2026-12-20):
+// 43.2 ms between *rendered* frames with 1.7 ms of CPU and 16.3 ms of GPU work in
+// them, i.e. frames the app itself declined to render. The only thing that declines
+// is this gate, and it declines whenever the oldest fence has not signalled yet - so
+// on a device whose GPU pipeline takes longer than two display intervals (which is
+// what a compositor sharing the GPU does) a hard two-frame window throws away display
+// ticks nobody asked it to throw away.
+//
+// So the window is a window and not a constant: it widens a step each time the loop
+// has to skip for want of a fence, and narrows a step for every second in which it
+// did not have to. Backlog stays bounded (four frames at the very most, ~67 ms at
+// 60 Hz) and the skip only happens when the GPU really is behind.
 const MAX_IN_FLIGHT_GPU_FRAMES = 2;
+const MAX_IN_FLIGHT_GPU_FRAMES_CEILING = 4;
+let gpuFrameWindow = MAX_IN_FLIGHT_GPU_FRAMES;
+let gpuFrameWindowSkips = 0;        // this second
+let gpuFrameWindowSkipsTotal = 0;
 let gpuFrameFences = [];
+// Delivered animation-frame callbacks, counted where they arrive (the top of draw())
+// so a report can compare the tick rate the browser delivers with the rate the app
+// actually renders. A gap between the two is the app's own doing; ticks below 60 mean
+// the display or the browser is the limit.
+let rafTickCount = 0;
+let lastRafTickCount = 0;
+let rafTicksPerSecond = 0;
+let gpuWindowSkipsLastSecond = 0;
+
+function widenGpuFrameWindow()
+{
+  if (gpuFrameWindow < MAX_IN_FLIGHT_GPU_FRAMES_CEILING)
+    gpuFrameWindow++;
+  gpuFrameWindowSkips++;
+  gpuFrameWindowSkipsTotal++;
+}
+
+function narrowGpuFrameWindow()
+{
+  if (gpuFrameWindow > MAX_IN_FLIGHT_GPU_FRAMES)
+    gpuFrameWindow--;
+}
 
 // Every WebGL query and fence status is answered synchronously through the GPU
 // process, and each of those round trips can stall for milliseconds exactly when the
@@ -6640,7 +6681,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       motionBlurStrength: guiControls.motionBlurIntensity, fxaa: guiControls.fxaaEnabled, taa: guiControls.temporalAAEnabled,
       bloom: guiControls.bloomEnabled, bloomQuality: guiControls.bloomQuality,
       precipitation: guiControls.enablePrecipitation, sound: guiControls.sound,
-      stationCount: weatherStations.length, rodCount: lightningRods.length, paused: guiControls.paused});
+      stationCount: weatherStations.length, rodCount: lightningRods.length, paused: guiControls.paused,
+      // Where the missing frames are. A report with frameInterval median 43 ms, cpuFrame
+      // 1.7 ms and GPU stages totalling 16 ms could not say which side was dropping the
+      // difference; these fields do: `rafTicksPerSecond` is what the browser delivered,
+      // `renderedFramesPerSecond` what the app drew, `gpuWindow.skipsPerSecond` how many
+      // ticks the fence gate declined, and `frameRateCap` what the cap allowed.
+      frameRateCap: guiControls.maxFrameRate,
+      animationFrameCeiling,
+      rafTicksPerSecond,
+      renderedFramesPerSecond: FPS,
+      gpuWindow: {limit : gpuFrameWindow, skipsPerSecond : gpuWindowSkipsLastSecond,
+                  skipsTotal : gpuFrameWindowSkipsTotal,
+                  min : MAX_IN_FLIGHT_GPU_FRAMES, max : MAX_IN_FLIGHT_GPU_FRAMES_CEILING}});
     // A text report works on phones too, where browser developer tools are
     // often unavailable. No clipboard permission or server upload is needed.
     const diagnosticButton = document.createElement('button');
@@ -10807,8 +10860,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.47'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.47')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.48'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.48')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11936,7 +11989,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.47');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.48');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13442,19 +13495,32 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // must never stop the loop. A stopped loop is a permanently black canvas
     // with no visible symptom, which is exactly the failure this guards.
     requestAnimationFrame(draw);
+    rafTickCount++;
 
-    // Non-blocking GPU queue pacing: keep at most MAX_IN_FLIGHT_GPU_FRAMES
-    // unfinished frames in Chromium's command queue so a high-Hz display never
-    // builds a multi-hundred-millisecond backlog on slower GPUs.
-    while (gpuFrameFences.length > 0) {
-      const status = gl.clientWaitSync(gpuFrameFences[0], 0, 0);
-      if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
-        gl.deleteSync(gpuFrameFences.shift());
-      } else if (status === gl.WAIT_FAILED) {
-        clearGpuFrameFences();
-        break;
-      } else {
-        break;
+    // Non-blocking GPU queue pacing: keep the unfinished frames in Chromium's command
+    // queue within gpuFrameWindow so a slow GPU never builds a multi-hundred-millisecond
+    // backlog. The window widens when a fence is not ready in time and narrows again
+    // while frames complete promptly (see widenGpuFrameWindow), because a fixed
+    // two-frame window costs real display ticks on any device whose GPU pipeline is
+    // longer than that.
+    //
+    // Each pass of this loop is a synchronous round trip to the GPU process, so it runs
+    // every other frame while the queue is within its window (half the round trips, at
+    // most one extra frame of latency on the fence bookkeeping) and always when the
+    // queue has reached the window, because that is the answer the gate below needs.
+    if (gpuFrameFences.length > 0 && (rafTickCount % 2 === 0 || gpuFrameFences.length >= gpuFrameWindow)) {
+      // Drain every fence that has already signalled, not just the oldest: a fence left
+      // in the list would push the gate over its window and cost a frame that was free.
+      while (gpuFrameFences.length > 0) {
+        const status = gl.clientWaitSync(gpuFrameFences[0], 0, 0);
+        if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+          gl.deleteSync(gpuFrameFences.shift());
+        } else if (status === gl.WAIT_FAILED) {
+          clearGpuFrameFences();
+          break;
+        } else {
+          break;
+        }
       }
     }
     pollWeatherBalloonReadback();
@@ -13467,7 +13533,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       }
       nextRenderFrameAt = decision.deadline;
     }
-    if (gpuFrameFences.length >= MAX_IN_FLIGHT_GPU_FRAMES) {
+    if (gpuFrameFences.length >= gpuFrameWindow) {
+      // The GPU is genuinely behind: this display tick cannot be used. Widen the window
+      // one step so the next tick is not lost to the same backlog (and count it, so a
+      // report can say whether this gate is what is costing frames).
+      widenGpuFrameWindow();
       pollPendingGpuReadbacks();
       return;
     }
@@ -15879,7 +15949,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.47');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.48');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
@@ -15948,6 +16018,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       lastFpsSampleTime = now;
       FPS = (frameNum - lastFrameNum) / elapsed;
       lastFrameNum = frameNum;
+      // Delivered ticks vs rendered frames: when the first is much higher than the
+      // second, this loop is the thing declining to render, not the display.
+      rafTicksPerSecond = (rafTickCount - lastRafTickCount) / elapsed;
+      lastRafTickCount = rafTickCount;
+      // No frame was skipped for want of a fence this second: give the window a step back.
+      if (gpuFrameWindowSkips === 0)
+        narrowGpuFrameWindow();
+      gpuWindowSkipsLastSecond = gpuFrameWindowSkips;
+      gpuFrameWindowSkips = 0;
       measuredSimulationStepsPerSecond = Math.round((iterNum - lastPerformanceIterationNum) / elapsed);
       lastPerformanceIterationNum = iterNum;
       updateCurrentPerformanceDisplay();

@@ -78,7 +78,14 @@ check('post pass guards the bloom sampler binding against an empty pyramid',
 
 check('draw loop re-queues the next frame before doing any work',
   (() => {
-    const body = appSource.slice(appSource.indexOf('function draw()'), appSource.indexOf('updateDiagnosticOverlays();'));
+    // The draw loop takes the animation-frame timestamp as its argument; the older
+    // selector ('function draw()') matched nothing, which made this check compare -1
+    // against -1 and quietly pass for the wrong reason until it started failing.
+    const start = appSource.indexOf('function draw(frameTimestamp)');
+    const end = appSource.indexOf('updateDiagnosticOverlays();', start);
+    if (start < 0 || end < 0)
+      return false;
+    const body = appSource.slice(start, end);
     const rafAt = body.indexOf('requestAnimationFrame(draw);');
     const tryAt = body.indexOf('try {');
     return rafAt > 0 && tryAt > rafAt;

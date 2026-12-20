@@ -675,3 +675,88 @@ The row is colour-coded: green for none, amber for any 2× frame, red once a fra
 
 This is measurement, not a fix: it is what makes the next report actionable, and it costs
 one `performance.now()` subtraction and a 60-slot typed array per frame.
+
+### Update 2026-12-20 (round 6): the frame gate was eating the frames
+
+Round 5's hypothesis — that the four per-frame GPU status round trips were the hitch —
+was refuted by the first profile taken after it shipped. That profile is worth recording
+in full, because it moved the problem somewhere no earlier round had looked:
+
+| reading | value |
+| --- | --- |
+| frame interval | **median 43.2 ms**, max 112.7 ms, 2 frames over 2× median, 0 over 3× |
+| CPU per frame | median **1.7 ms**, max 7.7 ms |
+| GPU per frame | boundary 4.29, scene 2.97, advection 2.77, lighting 1.90, velocity 0.72, sky 0.73, ambient blur 0.71, pressure 0.69, curl 0.44, post 0.43, vorticity 0.31, bloom 0.13 → **≈16 ms** |
+| `gpuDisjointSamples` | 0 (no context loss, no timer resets) |
+| canvas | 360×769, supersampling off; sim 400×300, 1 iteration per frame |
+
+43.2 ms per rendered frame, 1.7 ms of CPU and 16 ms of GPU in it. So ~26 ms of every
+frame was spent neither building the frame nor waiting inside a stage. The frame-interval
+ring also showed the shape had changed: the median *was* the problem (a steady ~23 fps),
+not a few spikes on top of a good median, and 43 ms is not a missed vsync (one dropped
+60 Hz tick reads ~33 ms; two read ~50 ms).
+
+The only code in the loop that declines a delivered animation-frame tick is the fence
+gate. Frames pushed a `fenceSync` and the loop refused to draw whenever
+`gpuFrameFences.length >= MAX_IN_FLIGHT_GPU_FRAMES` — a **fixed** limit of two. On a
+desktop GPU that is invisible. On a phone, where the compositor shares the same GPU, a
+frame's pipeline is routinely longer than two display intervals, so the gate fired most
+frames and threw away ticks nobody had asked it to throw away. The `boundary` pass being
+the largest *single* cost (4.29 ms at 400×300) was also a red herring: at 36 ns per cell
+it is a normal fragment shader over 120k cells, and the 400×300 grid at one iteration per
+frame is already the cheap end of the simulation.
+
+**The limit is now a window.** `gpuFrameWindow` starts at 2, widens one step every time
+the gate has to skip for want of a fence, and narrows one step after each full second in
+which it did not have to skip, clamped to `MAX_IN_FLIGHT_GPU_FRAMES_CEILING = 4`:
+
+```js
+if (gpuFrameFences.length >= gpuFrameWindow) {
+  widenGpuFrameWindow();     // a skipped tick is evidence the window is too tight
+  pollPendingGpuReadbacks(); // never starve the async readbacks on a gated frame
+  return;
+}
+```
+
+Backlog stays bounded (four frames ≈ 67 ms at 60 Hz worst case) and the gate now only
+fires when the GPU is genuinely behind, in which case widening is exactly right. Recovery
+is deliberately slower than the response — one step per quiet second — so the window
+settles instead of oscillating.
+
+**Fence status on alternate ticks.** Each `clientWaitSync` is a synchronous round trip to
+the GPU process, and most ticks are thrown away by the gate anyway. The sweep now runs
+every other animation frame while the queue is inside its window, and on every tick once
+it has reached the window (that answer is what the gate needs). A frame of extra latency
+on a fence that has already signalled changes nothing.
+
+**The report can now say where the frames went.** A frame interval alone cannot separate
+"the display delivered 23 ticks" from "we drew 23 of 60 ticks", so `weatherPerformanceReport`
+now carries the numbers that can:
+
+```js
+frameRateCap, animationFrameCeiling,
+rafTicksPerSecond,            // ticks the browser actually delivered
+renderedFramesPerSecond,      // frames the loop actually drew
+gpuWindow: { limit, skipsPerSecond, skipsTotal, min, max }
+```
+
+Read together: `rafTicksPerSecond ≈ 60` with `renderedFramesPerSecond ≈ 23` and non-zero
+`gpuWindow.skipsPerSecond` means this gate was the limiter (and the widening is the fix);
+both rates low means the display or the compositor is the limit and there is nothing in
+this loop to fix; skips at zero with low rendered FPS means the frame-rate cap did it, and
+`frameRateCap` says so.
+
+**Checks.** `tests/check-gpu-frame-window.js` (new, 12 checks) pins the floor/ceiling,
+that a skip widens and counts, that widening stops at the ceiling, that narrowing is one
+step per quiet second and never below the floor, that the gate compares against the window
+and still polls readbacks, that the sweep keeps its alternate-tick guard and still handles
+`WAIT_FAILED`, that narrowing only happens after a skip-free second, and that the report
+carries all six new fields. `tests/check-lag-spike-fixes.js` was updated for the window and
+now checks the gate's *shape* rather than the old constant.
+`tests/check-render-resilience.js` had been silently selecting `'function draw()'`, which
+matched nothing (the loop is `draw(frameTimestamp)`), so its "re-queue before any work"
+check was comparing -1 with -1; it now selects the real loop and passes 11/11.
+
+**Caveat.** No browser or GPU in this environment, so none of this is a measured FPS
+claim: the frame interval, the skip counts and the widening are all now visible in the
+report, which is the only way to confirm on the device that produced the table above.

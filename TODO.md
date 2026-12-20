@@ -623,3 +623,33 @@ that makes the next report answerable.
   call graph, not a measured FPS win; whether it removes *the* spikes on a given device is
   what Slow Frames will now say.
 - Build bumped `2026-12-20.46` → `2026-12-20.47` in all 20 references.
+
+## 2026-12-20 (round 6) — the in-flight frame window was the frame limit
+
+The `.47` profile (43.2 ms median frame interval, 1.7 ms CPU, ~16 ms GPU, no disjoint
+samples, steady ~23 fps rather than spikes) said the loop was declining ticks it had been
+handed. It was: the fence gate used a fixed two-frame limit, which fires on any device
+whose GPU pipeline is longer than two display intervals.
+
+- **Adaptive window.** `gpuFrameWindow` starts at 2 (`MAX_IN_FLIGHT_GPU_FRAMES`), widens
+  one step per gated frame, narrows one step per skip-free second, clamped to
+  `MAX_IN_FLIGHT_GPU_FRAMES_CEILING = 4`. Backlog stays bounded at ~67 ms worst case; the
+  gate now only fires when the GPU really is behind. A gated frame still calls
+  `pollPendingGpuReadbacks()` so no async readback is starved.
+- **Fence sweep on alternate ticks** while the queue is inside its window (every tick once
+  it reaches the window). Each `clientWaitSync` is a synchronous round trip to the GPU
+  process, and on gated ticks it was pure loss.
+- **Report fields** that separate the two rates and name the limiter: `frameRateCap`,
+  `animationFrameCeiling`, `rafTicksPerSecond`, `renderedFramesPerSecond`, and
+  `gpuWindow { limit, skipsPerSecond, skipsTotal, min, max }`. `rafTickCount` is
+  incremented at the top of `draw()` where the ticks arrive.
+- **Checks:** `tests/check-gpu-frame-window.js` (new, 12 checks) for the window contract,
+  the gate shape, the sweep guard and the report fields; `tests/check-lag-spike-fixes.js`
+  updated (23/23) for the window; `tests/check-render-resilience.js` repaired (11/11 — it
+  had been matching `'function draw()'`, which does not exist, so that check had been
+  vacuous). Remaining `check-*` failures are the same 11 pre-existing ones on `main`.
+- **Caveats:** no GPU or browser here, so nothing in this round is a measured FPS claim.
+  `boundary` at 4.29 ms / 400×300 is 36 ns per cell, i.e. a normal pass, not a defect; the
+  next useful data is a `.48` report showing `rafTicksPerSecond` vs
+  `renderedFramesPerSecond` and `gpuWindow.skipsPerSecond`.
+- Build bumped `2026-12-20.47` → `2026-12-20.48`.
