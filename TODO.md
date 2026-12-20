@@ -460,3 +460,77 @@ how bad the worst frame was.
   from the app's own `performance.now()` deltas in the same 60-sample window as
   the existing `frameInterval` summary; they are as good as that clock.
 - Build bumped `2026-12-20.43` → `2026-12-20.44` in all 20 references.
+
+## December 20, 2026 (round 3: refresh-grid pacing, adaptive render scale, build .45)
+
+Third pass on the same brief ("hunt all lagging and lag spikes and frame drops
+as much as possible"), this time for a report that lag was *constant* rather
+than spiky. That changed the search: a spike is one event, a constant lag is a
+rate that is permanently wrong, so the first thing audited was the frame-rate
+cap rather than the frame loop.
+
+- **The render cap quantised the frame rate to the display grid.** The
+  `Maximum frame rate` gate (default 60) re-anchored its deadline to the
+  timestamp of the frame that had just rendered:
+  `nextRenderFrameAt = frameTimestamp + frameIntervalMs`. Re-anchoring throws
+  away the fractional part of the interval the frame "used", so a cap can only
+  be hit when the refresh rate is an exact multiple of it. Driven through a
+  synthetic animation-frame grid, the shipped rule produced:
+
+  | display | 60 | 75 | 90 | 100 | 120 | 144 | 165 | 240 |
+  |---|---|---|---|---|---|---|---|---|
+  | old rule | 60 | **37.5** | **45** | **50** | 60 | **48** | **55** | 60 |
+  | fixed rule | 60 | 60 | 60 | 60 | 60 | 60 | 60 | 60 |
+
+  A 144 Hz laptop was running this app at 48 fps with the default settings, and
+  a 75 Hz panel at 37.5 — a permanent frame-rate loss whose only symptom is "it
+  lags everywhere", and which no amount of frame-loop tuning can recover. The
+  gate is now `scheduleCappedFrame(previousDeadline, frameTimestamp, frameIntervalMs)`
+  (app.js, next to `automaticSimulationIterations`): the deadline advances by
+  whole intervals from the previous deadline, so the average rate is exactly the
+  cap; when the loop is more than a whole interval late the deadline restarts
+  from now instead of replaying the missed frames, so a hitch still cannot cause
+  a burst of catch-up work.
+- **Adaptive render scale.** The per-frame cost of this app is dominated by the
+  realistic scene pass, which is *fill-bound*: every displayed frame shades
+  every pixel of the HDR target. On a weak iGPU, a phone, or a machine falling
+  back to a software rasterizer that is 20–40 ms a frame at native size, and a
+  fixed quality default is either blurry for nothing or far too heavy — the
+  device cannot be identified up front. What the app can measure is whether it
+  holds its budget, so it now does: three consecutive one-second FPS samples
+  under 72% of the budget (budget = the render cap, at most 60) engage the same
+  67% HDR target the opt-in *Spatial Upscaling* setting uses, which cuts the
+  scene's pixel count to 44%; the target goes back to full size only after ten
+  samples at 97% of budget, and every attempt to go back doubles the interval
+  before the next attempt (5 s → 60 s). So lag is recovered within three
+  seconds, a device that cannot hold full resolution ends up on the cheap target
+  nearly all of the time, and a device with headroom never sees a difference.
+  It is inert for the first ten seconds of a run (shader warm-up and artwork
+  uploads are not the device's steady state), never overrides a Spatial
+  Upscaling the user turned on, and stays out of the way of the sharper opt-in
+  modes (2x pixel ratio, zoomed-out 2x HDR) and of HDR scales below 75%, where
+  there is nothing left to give. The switch lives in Performance →
+  *Auto Render Scale*, the readout says `Spatial Upscaling 67% (auto)` while the
+  guard is the one holding it down, and each change logs one console line. The
+  HDR target is rebuilt from `calcFps` (the one-second timer), never from inside
+  a frame, and the temporal/motion-blur histories are dropped because they were
+  captured at the old resolution.
+- **Checks:** `tests/check-frame-pacing.js` (new, 15 checks) drives the shipped
+  scheduler over synthetic rAF grids and holds the rate on 60/75/90/100/120/144/165/240 Hz,
+  including a test that the *old* rule really does give 45 fps at 90 Hz and 48
+  at 144 Hz, so it cannot pass for the wrong reason, plus hitch-no-burst, no
+  invented frames, zero allocation per frame, and deadline reset on a cap
+  change. `tests/check-adaptive-render-scale.js` (new, 20 checks) holds the
+  policy: one dip never engages, three in a row do, a marginal device is not
+  released into flapping, retries decay to once a minute, the guard is inert
+  when disallowed or in its first ten seconds, invalid samples are ignored, and
+  the wiring keeps the HDR rebuild out of `draw()`.
+  `tests/check-auto-simulation-throughput.js` pinned the old cap expression and
+  was updated to the new one. The 12 pre-existing `check-*` failures on `main`
+  are unchanged and unrelated (`check-shaders` wants glslang; the
+  profiler/wall-pingpong/render-resilience pins predate later changes).
+- **Caveats:** still no GPU or browser here, so the numbers above are
+  contract-level (achieved frames per second on a synthetic grid, target scale
+  selection over synthetic FPS samples), not measured FPS. The adaptive switch
+  exercises the same FBO rebuild path as the shipped Spatial Upscaling checkbox.
+- Build bumped `2026-12-20.44` → `2026-12-20.45` in all 20 references.
