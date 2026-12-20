@@ -537,3 +537,39 @@ driver-side; remaining cuts either change factory defaults (user decision) or
 saved settings (not ours to flip). The only code change shipped this session is the
 temporal-history ghost fix merged as PR #202 (v2026-12-12.27). This section records
 the device evidence for the next round.
+
+## Update 2026-12-20 — frame-loop CPU/DOM waste and the resize burst
+
+The GPU side of this app is documented above and is where the milliseconds are on
+a real device. This round went after the other half: work the frame loop did every
+frame that only a *change* justifies, and one allocation storm on mobile.
+
+| what | before | after |
+|---|---|---|
+| storm/tornado label DOM | up to 12 nodes × (display + class + 2 text + transform) per frame; hidden layer's `display` rewritten every frame | 0 writes on a steady frame, 1 (transform) when the camera moves, 0 while hidden |
+| diagnostic legend | `hidden` + 2 `classList.toggle` per frame in every mode | written only when the display mode changes |
+| CAPE tooltip | re-hidden every frame | written only when its state changes |
+| camera shake | 4–7 `{x, y}` objects per frame | 0 (shared scratch objects) |
+| temporal-view compare | 1 array + 1 closure per frame | 0 (field comparison, updated in place) |
+| ambient sound sample | up to 400 `Vec2D` per 500 ms sample | 0 (plain number sums) |
+| resize burst (URL bar, rotation) | full HDR + bloom + lightning-coverage reallocation **per event frame** | one reallocation, 120 ms after the size settles |
+
+The resize one is the only true *spike* in the list: three listeners
+(`window resize`, `visualViewport resize`, canvas `ResizeObserver`) plus the
+fullscreen change each call `scheduleCanvasResize()`, and a phone toolbar
+animation fires them on consecutive frames. `resizeSimulationCanvases()` allocates
+a new RGBA16F HDR target, the full-res lightning coverage planes and a ~20-level
+bloom pyramid, and runs a completeness check on each level — a few tens of
+megabytes of texture creation per frame of the burst. Coalescing it to the end of
+the burst turns that into one allocation. While it is pending, the canvas keeps
+its previous backing size and the browser scales it into the new CSS box, which is
+what every other canvas app does during a toolbar move.
+
+Nothing in this round touches a shader, a render target format, the simulation
+loop, any factory default or any saved setting, so no visual or GPU-time change is
+claimed for it. `tests/check-frame-loop-waste.js` executes the label, legend,
+shake and resize paths against counting fakes (8 checks) rather than grepping for
+them. The device levers listed above (HDR render scale, Balanced preset, bloom
+quality, Auto FPS Target) remain the answer for a display-fill-bound phone, and a
+real-GPU `?gpuProfile=1` report is still what an absolute frame-rate claim would
+need.

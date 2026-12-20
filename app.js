@@ -3869,6 +3869,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   let stormLabelsLayer = null;
   let stormLabelNodes = [];
+  // The frame loop calls renderStormLabels() every frame. Touching the DOM is
+  // only necessary when something a label shows actually changed: writing the
+  // same style.display / className / textContent back invalidated style for the
+  // whole overlay on every frame of every funnel, and the hidden case rewrote
+  // the layer's display every frame even with nothing to show. These flags and
+  // per-node keys make a steady frame a pure read.
+  let stormLabelsShown = false;
+  let stormLabelsShownCount = 0;
 
   function getStormLabelsLayer()
   {
@@ -3892,8 +3900,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (!visible && !(guiControls && guiControls.showTornadoLabels)) {
       if (stormLabelsLayer)
         stormLabelsLayer.style.display = 'none';
-      for (const node of stormLabelNodes)
+      for (const node of stormLabelNodes) {
         node.style.display = 'none';
+        node.__labelShown = false;
+      }
+      stormLabelsShown = false;
+      stormLabelsShownCount = 0;
     }
     if (stormLabelsVisibilityController)
       stormLabelsVisibilityController.updateDisplay();
@@ -3934,12 +3946,22 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                     ((showStorms && (activeStormCells.length > 0 || activeMicrobursts.length > 0)) ||
                      (showTornadoes && tornadoes.length > 0));
     if (!visible) {
-      if (stormLabelsLayer)
+      if (stormLabelsShown && stormLabelsLayer) {
         stormLabelsLayer.style.display = 'none';
+        for (let i = 0; i < stormLabelsShownCount; i++) {
+          stormLabelNodes[i].style.display = 'none';
+          stormLabelNodes[i].__labelShown = false;
+        }
+        stormLabelsShown = false;
+        stormLabelsShownCount = 0;
+      }
       return;
     }
     const layer = getStormLabelsLayer();
-    layer.style.display = '';
+    if (!stormLabelsShown) {
+      layer.style.display = '';
+      stormLabelsShown = true;
+    }
     const labels = [];
     if (showStorms) {
       for (const cell of activeStormCells) {
@@ -4013,15 +4035,32 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         layer.appendChild(node);
         stormLabelNodes.push(node);
       }
-      node.style.display = '';
-      node.className = 'storm-cell-label ' + item.badgeClass;
-      node.firstChild.textContent = item.title;
-      node.lastChild.textContent = item.meta ? ' · ' + item.meta : '';
-      node.style.transform = 'translate(' + Math.round(screenX) + 'px,' + Math.round(screenY) + 'px) translate(-50%,-100%)';
+      if (node.__labelShown !== true) {
+        node.__labelShown = true;
+        node.style.display = '';
+      }
+      // Two keys: the readable content (class + title + meta) changes on the
+      // seconds timescale, the transform follows the camera every frame. Only
+      // the part that changed is written.
+      const contentKey = item.badgeClass + '|' + item.title + '|' + (item.meta || '');
+      if (node.__labelContentKey !== contentKey) {
+        node.__labelContentKey = contentKey;
+        node.className = 'storm-cell-label ' + item.badgeClass;
+        node.firstChild.textContent = item.title;
+        node.lastChild.textContent = item.meta ? ' · ' + item.meta : '';
+      }
+      const transform = 'translate(' + Math.round(screenX) + 'px,' + Math.round(screenY) + 'px) translate(-50%,-100%)';
+      if (node.__labelTransform !== transform) {
+        node.__labelTransform = transform;
+        node.style.transform = transform;
+      }
       idx++;
     }
-    for (; idx < stormLabelNodes.length; idx++)
+    for (; idx < stormLabelsShownCount; idx++) {
       stormLabelNodes[idx].style.display = 'none';
+      stormLabelNodes[idx].__labelShown = false;
+    }
+    stormLabelsShownCount = positioned.length;
   }
 
   function updateCurrentPerformanceDisplay()
@@ -4127,6 +4166,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return true;
   }
 
+  // One key for what the legend shows, so the frame loop does not rewrite the
+  // same hidden/class state sixty times a second. 'hidden' is the default mode
+  // (DISP_REAL), so a steady frame now touches no DOM here at all.
+  let lastDiagnosticLegendKey = null;
+
+  function hideCapeHoverTooltip()
+  {
+    if (capeHoverTooltip && !capeHoverTooltip.hidden)
+      capeHoverTooltip.hidden = true;
+  }
+
   function updateDiagnosticOverlays()
   {
     if (!diagnosticLegend || !capeHoverTooltip)
@@ -4136,12 +4186,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     const capeMode = guiControls.displayMode == 'DISP_CAPE';
     const reflectivityMode = guiControls.displayMode == 'DISP_REFLECTIVITY';
-    diagnosticLegend.hidden = !capeMode && !reflectivityMode;
-    diagnosticLegend.classList.toggle('diagnostic-legend-cape', capeMode);
-    diagnosticLegend.classList.toggle('diagnostic-legend-reflectivity', reflectivityMode);
+    const legendKey = capeMode ? 'cape' : reflectivityMode ? 'reflectivity' : 'hidden';
+    if (legendKey !== lastDiagnosticLegendKey) {
+      lastDiagnosticLegendKey = legendKey;
+      diagnosticLegend.hidden = legendKey === 'hidden';
+      diagnosticLegend.classList.toggle('diagnostic-legend-cape', capeMode);
+      diagnosticLegend.classList.toggle('diagnostic-legend-reflectivity', reflectivityMode);
+    }
 
     if (!capeMode || mouseXinSim == null || mouseYinSim == null || SETUP_MODE) {
-      capeHoverTooltip.hidden = true;
+      hideCapeHoverTooltip();
       return;
     }
 
@@ -4151,7 +4205,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const pointerOverCanvas = canvas.matches(':hover') && mouseX >= 0 && mouseX <= displayWidth &&
       mouseY >= 0 && mouseY <= displayHeight;
     if (!pointerOverCanvas) {
-      capeHoverTooltip.hidden = true;
+      hideCapeHoverTooltip();
       return;
     }
 
@@ -4180,7 +4234,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (column < 0) {
       // No column sample has landed yet (first hover after load) — showing
       // placeholder zeros would be a lie, so stay hidden until one does.
-      capeHoverTooltip.hidden = true;
+      hideCapeHoverTooltip();
       return;
     }
 
@@ -4207,7 +4261,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       lastCapeHoverTop = tooltipTop;
       capeHoverTooltip.style.top = tooltipTop;
     }
-    capeHoverTooltip.hidden = false;
+    if (capeHoverTooltip.hidden)
+      capeHoverTooltip.hidden = false;
   }
 
   class Camera
@@ -4749,31 +4804,35 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         1.0 / (clamp(distanceToSurface, 1000, 5000) / 1000.0), 0.2, 1.0, 0.0, 1.0
       );
       const sampleWidth_3 = Math.floor(sampleWidth / 3);
-      const forest = new Vec2D();
-      const beach = new Vec2D();
-      const urban = new Vec2D();
+      // Left/right gain sums as plain numbers: this loop allocates up to two
+      // Vec2D objects per sampled column (400 at the widest sample) every time a
+      // sample lands, i.e. twice a second while the camera is low. The sums are
+      // the same to the last bit — Vec2D.mult/add only ever accumulated them.
+      let forestX = 0, forestY = 0, beachX = 0, beachY = 0, urbanX = 0, urbanY = 0;
+      const wallValues = this.#ambientReadbackWallValues;
 
       for (let i = 0; i < sampleWidth; i++) {
         const leftGain = clamp((sampleWidth_3 - Math.abs(i - sampleWidth_3)) / (sampleWidth_3 * sampleWidth_3), 0., 1.);
         const rightGain = clamp((sampleWidth_3 - Math.abs(i - sampleWidth_3 * 2)) / (sampleWidth_3 * sampleWidth_3), 0., 1.);
-        const gain = new Vec2D(leftGain, rightGain);
+        const wallType = wallValues[i * 4];
 
-        if (this.#ambientReadbackWallValues[i * 4] == 1) {
-          const vegetationNorm = this.#ambientReadbackWallValues[i * 4 + 3] / 127.0;
-          forest.add(gain.mult(vegetationNorm));
-        } else if (this.#ambientReadbackWallValues[i * 4] == 2) {
-          beach.add(gain);
-        } else if (this.#ambientReadbackWallValues[i * 4] == 4 || this.#ambientReadbackWallValues[i * 4] == 6) {
-          urban.add(gain);
+        if (wallType == 1) {
+          const vegetationNorm = wallValues[i * 4 + 3] / 127.0;
+          forestX += leftGain * vegetationNorm;
+          forestY += rightGain * vegetationNorm;
+        } else if (wallType == 2) {
+          beachX += leftGain;
+          beachY += rightGain;
+        } else if (wallType == 4 || wallType == 6) {
+          urbanX += leftGain;
+          urbanY += rightGain;
         }
       }
 
-      forest.mult(distVolumeMult * 0.15);
-      beach.mult(distVolumeMult);
-      urban.mult(distVolumeMult);
-      this.setAmbientSoundLeftRight('forest_sound', 'forest.mp3', forest.x, forest.y);
-      this.setAmbientSoundLeftRight('beach_sound', 'beach.mp3', beach.x, beach.y);
-      this.setAmbientSoundLeftRight('urban_sound', 'urban.mp3', urban.x, urban.y);
+      const forestMult = distVolumeMult * 0.15;
+      this.setAmbientSoundLeftRight('forest_sound', 'forest.mp3', forestX * forestMult, forestY * forestMult);
+      this.setAmbientSoundLeftRight('beach_sound', 'beach.mp3', beachX * distVolumeMult, beachY * distVolumeMult);
+      this.setAmbientSoundLeftRight('urban_sound', 'urban.mp3', urbanX * distVolumeMult, urbanY * distVolumeMult);
 
       const baseTextureValues = this.#ambientReadbackBaseValues;
       const windVolume = Math.abs(baseTextureValues[0]) * 10.0 * distVolumeMult;
@@ -8142,11 +8201,31 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     syncFullscreenControl();
   }
 
+  // A resize on a phone is not one event: a URL-bar collapse, an orientation
+  // change and the visual-viewport resize each fire on consecutive frames (three
+  // listeners feed this), and ResizeObserver adds its own. The old path
+  // reallocated the HDR target, the lightning coverage planes and the whole
+  // bloom pyramid on every one of those frames — tens of megabytes of texture
+  // churn per frame, which is the rotation / URL-bar stutter. The reallocation
+  // now runs once, RESIZE_SETTLE_MS after the size stops changing; until then
+  // the browser scales the last frame into the new CSS size, which is what the
+  // eye expects while the toolbar is still moving.
+  const RESIZE_SETTLE_MS = 120;
+  let resizeSettleTimer;
+
   function scheduleCanvasResize()
   {
     syncCanvasAspect();
     if (resizeAnimationFrame === undefined)
-      resizeAnimationFrame = requestAnimationFrame(() => resizeSimulationCanvases());
+      resizeAnimationFrame = requestAnimationFrame(() => {
+        resizeAnimationFrame = undefined;
+        if (resizeSettleTimer !== undefined)
+          clearTimeout(resizeSettleTimer);
+        resizeSettleTimer = setTimeout(() => {
+          resizeSettleTimer = undefined;
+          resizeSimulationCanvases();
+        }, RESIZE_SETTLE_MS);
+      });
   }
 
   applySuperSharpDetail = function() {
@@ -10654,8 +10733,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-19.42'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-19.42')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.43'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.43')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11783,7 +11862,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-19.42');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.43');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13130,21 +13209,33 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     ordinaryShakePhaseSeed = Math.random() * 1000.0;
   }
 
+  // Camera shake is evaluated every frame, and every one of these used to
+  // return a fresh {x, y} object (four or more per frame, ~250 an second). They
+  // write into shared scratch objects instead: same numbers, no garbage in the
+  // frame loop. Callers must consume the values before the next call.
+  const shakeOffsetZero = { x : 0, y : 0 };
+  const ordinaryShakeOffset = { x : 0, y : 0 };
+  const superboltShakeOffset = { x : 0, y : 0 };
+  const hyperboltShakeOffset = { x : 0, y : 0 };
+  const lightningShakeOffset = { x : 0, y : 0 };
+
   function getOrdinaryLightningShakeOffset(nowMs)
   {
     if (ordinaryShakeStartTimeMs < 0 || SETUP_MODE)
-      return { x : 0, y : 0 };
+      return shakeOffsetZero;
     const elapsedSec = (nowMs - ordinaryShakeStartTimeMs) * 0.001;
     if (elapsedSec < 0 || elapsedSec >= 0.45) {
       ordinaryShakeStartTimeMs = -1;
-      return { x : 0, y : 0 };
+      return shakeOffsetZero;
     }
     const phase = elapsedSec * 8.0;
     const angle = hashShakeStep(ordinaryShakePhaseSeed, Math.floor(phase)) * Math.PI * 2.0;
     const envelope = Math.exp(-10.0 * elapsedSec);
     const amp = 0.008 * envelope * (0.45 + 0.55 * Math.abs(Math.sin(2.0 * Math.PI * phase)));
     const denom = Math.max(canvas_aspect, 0.1) * Math.max(cam.curZoom, 0.5);
-    return {x: amp * Math.cos(angle) / denom, y: amp * Math.sin(angle) / denom};
+    ordinaryShakeOffset.x = amp * Math.cos(angle) / denom;
+    ordinaryShakeOffset.y = amp * Math.sin(angle) / denom;
+    return ordinaryShakeOffset;
   }
 
   function triggerSuperboltCameraShake()
@@ -13162,11 +13253,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getSuperboltShakeOffset(nowMs)
   {
     if (superboltShakeStartTimeMs < 0 || SETUP_MODE)
-      return { x : 0, y : 0 };
+      return shakeOffsetZero;
     const elapsedSec = (nowMs - superboltShakeStartTimeMs) * 0.001;
     if (elapsedSec < 0 || elapsedSec * 1000.0 >= SUPERBOLT_SHAKE_DURATION_MS) {
       superboltShakeStartTimeMs = -1;
-      return { x : 0, y : 0 };
+      return shakeOffsetZero;
     }
     const decay = Math.exp(-SUPERBOLT_SHAKE_DECAY_PER_SEC * elapsedSec);
     const phaseCycles = elapsedSec * SUPERBOLT_SHAKE_HZ;
@@ -13175,20 +13266,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const angle = hashShakeStep(superboltShakePhaseSeed, cycleIndex) * Math.PI * 2.0;
     const amp = SUPERBOLT_SHAKE_PEAK_AMP * decay * wave;
     const denom = Math.max(canvas_aspect, 0.1) * Math.max(cam.curZoom, 0.5);
-    return {
-      x : (amp * Math.cos(angle)) / denom,
-      y : (amp * Math.sin(angle)) / denom
-    };
+    superboltShakeOffset.x = (amp * Math.cos(angle)) / denom;
+    superboltShakeOffset.y = (amp * Math.sin(angle)) / denom;
+    return superboltShakeOffset;
   }
 
   function getHyperboltShakeOffset(nowMs)
   {
     if (hyperboltShakeStartTimeMs < 0 || SETUP_MODE)
-      return { x : 0, y : 0 };
+      return shakeOffsetZero;
     const elapsedSec = (nowMs - hyperboltShakeStartTimeMs) * 0.001;
     if (elapsedSec < 0 || elapsedSec * 1000.0 >= HYPERBOLT_SHAKE_DURATION_MS) {
       hyperboltShakeStartTimeMs = -1;
-      return { x : 0, y : 0 };
+      return shakeOffsetZero;
     }
     const decay = Math.exp(-HYPERBOLT_SHAKE_DECAY_PER_SEC * elapsedSec);
     const phaseCycles = elapsedSec * HYPERBOLT_SHAKE_HZ;
@@ -13197,10 +13287,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const angle = hashShakeStep(hyperboltShakePhaseSeed, cycleIndex) * Math.PI * 2.0;
     const amp = HYPERBOLT_SHAKE_PEAK_AMP * decay * wave;
     const denom = Math.max(canvas_aspect, 0.1) * Math.max(cam.curZoom, 0.5);
-    return {
-      x : (amp * Math.cos(angle)) / denom,
-      y : (amp * Math.sin(angle)) / denom
-    };
+    hyperboltShakeOffset.x = (amp * Math.cos(angle)) / denom;
+    hyperboltShakeOffset.y = (amp * Math.sin(angle)) / denom;
+    return hyperboltShakeOffset;
   }
 
   function getLightningShakeOffset(nowMs)
@@ -13212,12 +13301,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       ordinaryShakeStartTimeMs = -1;
       superboltShakeStartTimeMs = -1;
       hyperboltShakeStartTimeMs = -1;
-      return { x : 0, y : 0 };
+      return shakeOffsetZero;
     }
     const ordinary = getOrdinaryLightningShakeOffset(nowMs);
     const superbolt = getSuperboltShakeOffset(nowMs);
     const hyperbolt = getHyperboltShakeOffset(nowMs);
-    return { x : ordinary.x + superbolt.x + hyperbolt.x, y : ordinary.y + superbolt.y + hyperbolt.y };
+    lightningShakeOffset.x = ordinary.x + superbolt.x + hyperbolt.x;
+    lightningShakeOffset.y = ordinary.y + superbolt.y + hyperbolt.y;
+    return lightningShakeOffset;
   }
 
   // preload uniform locations for tiny performance gain
@@ -14183,11 +14274,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const renderViewX = cam.curXpos + shakeOffset.x;
     const renderViewY = cam.curYpos + shakeOffset.y;
 
-    const currentTemporalView = [renderViewX, renderViewY, cam.curZoom];
+    // The previous view is compared field by field and then overwritten in
+    // place: this used to allocate a fresh three-element array plus a closure
+    // for .some() on every frame, for a three-number comparison.
+    const previousTemporalView = temporalPreviousView;
     const postProcessingViewChanged = SETUP_MODE || guiControls.displayMode != 'DISP_REAL' ||
         temporalPreviousDisplayMode != guiControls.displayMode ||
-        !temporalPreviousView ||
-        currentTemporalView.some((value, index) => value != temporalPreviousView[index]);
+        !previousTemporalView ||
+        renderViewX != previousTemporalView[0] ||
+        renderViewY != previousTemporalView[1] ||
+        cam.curZoom != previousTemporalView[2];
     if (!guiControls.temporalAAEnabled || postProcessingViewChanged) {
       temporalHistoryValid = false;
     }
@@ -14198,7 +14294,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (!guiControls.motionBlurEnabled || motionBlurViewChanged) {
       motionBlurHistoryValid = false;
     }
-    temporalPreviousView = currentTemporalView;
+    if (previousTemporalView) {
+      previousTemporalView[0] = renderViewX;
+      previousTemporalView[1] = renderViewY;
+      previousTemporalView[2] = cam.curZoom;
+    } else {
+      temporalPreviousView = [renderViewX, renderViewY, cam.curZoom];
+    }
     temporalPreviousDisplayMode = guiControls.displayMode;
 
     const sceneHdrFBO = selectZoomHdrFBO(cam.curZoom, guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE);
@@ -15690,7 +15792,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-19.42');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.43');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

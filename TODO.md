@@ -362,3 +362,64 @@
 - Kept, not tornado physics: #236 (start-up no longer blocked if the tornado rating shader fails), #237 (super land; asynchronous tornado click placement, a lag fix), #238, #239, #242, #243, #244 (lag and placement fixes, vapour threshold A/B, precompile).
 - Known consequences: the tornado runaway fix (#240, unit 15 clobber) and the vapour-spread fix (#241) are reverted, so those bugs are back.
 - Checks: static `check-*` in the regression set pass (check-tornado includes the #236 start-up check). `gpu-tornado`, `gpu-tornado-damage`, `gpu-waterspout`, `gpu-vapor-generator` pass. `smoke-app-headless` exits 0 with 0 page errors. Tests added after #235 for the reverted PRs were removed by the reverts.
+
+## December 20, 2026 (frame-loop waste hunt, build .43)
+
+Request: "hunt all lagging and lag spikes and frame drops as much as possible."
+This round removes per-frame work that only a change justifies, plus one real
+mobile resize spike. Nothing here changes what the picture looks like, any
+factory default, or any saved setting.
+
+- **Storm/tornado labels wrote the DOM every frame.** `renderStormLabels()` runs
+  once per animation frame. With labels off (the default for storm cells) it
+  rewrote `stormLabelsLayer.style.display = 'none'` every frame; with a funnel on
+  screen (tornado labels are on by default) it rewrote `style.display`,
+  `className`, both spans' `textContent` and `style.transform` for up to twelve
+  nodes — 36+ style invalidations per frame for text that changes on the seconds
+  timescale. Now: the hidden case writes once and then is a pure read, and each
+  node keeps a content key (class + title + meta) and a transform key and only
+  writes the part that changed. `tests/check-frame-loop-waste.js` runs the real
+  function against a counting fake DOM: a steady frame performs **0 DOM writes**,
+  a camera move performs **1** (the transform), a hidden layer performs **0**.
+- **The diagnostic legend and CAPE tooltip were rewritten every frame.** The
+  legend's `hidden` flag and both mode classes were assigned on every frame in
+  every display mode (including the default `DISP_REAL`, where the legend is
+  hidden), and the tooltip was re-hidden every frame. Both are now gated on a
+  mode key / current state; a steady frame touches no DOM here at all.
+- **The camera-shake path allocated four objects per frame.** The four shake
+  getters each returned a fresh `{x, y}` (plus the combined offset) on every
+  frame, whether or not anything was shaking. They now write into shared scratch
+  objects — the same numbers, verified against the pinned superbolt curve in the
+  new test — and the master toggle still forgets pending shakes the same way.
+- **The temporal-view check allocated an array and a closure per frame** for a
+  three-number comparison (`.some((value, index) => …)`). It compares the three
+  fields directly and updates the previous view in place.
+- **Mobile resizes reallocated every render target on every event of the burst.**
+  A URL-bar collapse, an orientation change, the visual-viewport event and the
+  canvas `ResizeObserver` all feed `scheduleCanvasResize()` on consecutive
+  frames, and each pass ran `createHdrFBO()` + `createBloomFBOs()` +
+  `ensureLightningCoverageTarget()` — tens of megabytes of texture churn per
+  frame of the burst (this is the rotation / URL-bar stutter). The reallocation
+  is now coalesced: it runs once, 120 ms after the size stops changing, and the
+  browser scales the last frame into the new CSS size while the toolbar is still
+  moving. `applySuperSharpDetail` still takes the immediate path.
+- **The ambient-sound sample allocator.** `#applyAmbientSoundSample` built up to
+  two `Vec2D` objects per sampled column (400 at the widest sample) twice a
+  second while the camera is low, to accumulate three stereo gain sums. It now
+  accumulates plain numbers; the sums are bit-identical (Vec2D `add`/`mult` only
+  ever accumulated), pinned as such.
+- **Not touched, deliberately:** the lightning/variant/KTX paths, the HDR and
+  bloom scales (factory Full Quality stays by explicit user decision), the
+  fenced readback cadence (thunder and shake latency), and the per-frame
+  `drawBuffers([...])` array literals (~27 tiny arrays a frame — measured noise
+  next to the rest). The 2.6–3.1 s first-frame stall on SwiftShader recorded on
+  2026-12-18 is still uncharacterised and still needs a real-GPU profile.
+- **Honest caveats:** no GPU or browser exists in this environment. Everything
+  above is CPU/DOM/allocator work, executed by the suite against fake DOM/GL
+  harnesses — nothing here claims a measured FPS win, and no visual difference is
+  expected (none of these paths feeds a shader). The 12 pre-existing `check-*`
+  failures on `main` (`check-shaders` needs glslang under `node_modules`; the
+  profiler/wall-pingpong/render-resilience pins are stale against later changes)
+  are unchanged by this round — the new `tests/check-frame-loop-waste.js` passes
+  8/8.
+- Build bumped `2026-12-19.42` → `2026-12-20.43` in all 20 references.
