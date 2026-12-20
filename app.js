@@ -2431,12 +2431,96 @@ function readBalloonSample(x, y)
   return { vx: values[0], vy: values[1], temperature: values[3] };
 }
 
+let weatherBalloonReadbackPbo = null;
+let weatherBalloonReadbackSync = null;
+let weatherBalloonReadbackItems = null;
+let weatherBalloonReadbackCapacity = 0;
+let weatherBalloonReadbackValues = new Float32Array(0);
+
+// Balloon samples are infrequent but synchronously reading one pixel per
+// balloon drains the entire GPU queue in one burst. Batch every active balloon
+// into a single fenced PBO snapshot and consume it on a later animation frame.
 function updateWeatherBalloons()
 {
-  for (const balloon of weatherBalloons) {
-    if (balloon.alive)
-      balloon.step(readBalloonSample(balloon.x, balloon.y));
+  if (weatherBalloonReadbackSync)
+    return; // never overwrite an in-flight snapshot
+  const items = weatherBalloons.filter(balloon => balloon.alive).map(balloon => ({
+    balloon, x: clamp(Math.floor(balloon.x), 0, sim_res_x - 1),
+    y: clamp(Math.floor(balloon.y), 0, sim_res_y - 1)
+  }));
+  if (!items.length)
+    return;
+  const byteLength = items.length * 4 * Float32Array.BYTES_PER_ELEMENT;
+  if (!weatherBalloonReadbackPbo)
+    weatherBalloonReadbackPbo = gl.createBuffer();
+  if (!weatherBalloonReadbackPbo) {
+    for (const item of items)
+      item.balloon.step(readBalloonSample(item.x, item.y));
+    return;
   }
+  if (byteLength > weatherBalloonReadbackCapacity) {
+    weatherBalloonReadbackCapacity = byteLength;
+    weatherBalloonReadbackValues = new Float32Array(items.length * 4);
+  }
+  const oldFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  const oldReadBuffer = gl.getParameter(gl.READ_BUFFER);
+  const oldPackBuffer = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
+  gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, weatherBalloonReadbackPbo);
+  gl.bufferData(gl.PIXEL_PACK_BUFFER, weatherBalloonReadbackCapacity, gl.STREAM_READ);
+  items.forEach((item, index) => {
+    gl.readPixels(item.x, item.y, 1, 1, gl.RGBA, gl.FLOAT, index * 16);
+  });
+  weatherBalloonReadbackSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, oldPackBuffer);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, oldFramebuffer);
+  gl.readBuffer(oldReadBuffer);
+  if (!weatherBalloonReadbackSync) {
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, weatherBalloonReadbackPbo);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, weatherBalloonReadbackValues, 0, items.length * 4);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, oldPackBuffer);
+    items.forEach((item, index) => {
+      const offset = index * 4;
+      item.balloon.step({vx: weatherBalloonReadbackValues[offset], vy: weatherBalloonReadbackValues[offset + 1], temperature: weatherBalloonReadbackValues[offset + 3]});
+    });
+    return;
+  }
+  weatherBalloonReadbackItems = items;
+}
+
+function pollWeatherBalloonReadback()
+{
+  if (!weatherBalloonReadbackSync)
+    return;
+  const status = gl.clientWaitSync(weatherBalloonReadbackSync, 0, 0);
+  if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED && status !== gl.WAIT_FAILED)
+    return;
+  gl.deleteSync(weatherBalloonReadbackSync);
+  weatherBalloonReadbackSync = null;
+  const items = weatherBalloonReadbackItems || [];
+  weatherBalloonReadbackItems = null;
+  if (status === gl.WAIT_FAILED)
+    return;
+  const oldPackBuffer = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, weatherBalloonReadbackPbo);
+  gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, weatherBalloonReadbackValues, 0, items.length * 4);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, oldPackBuffer);
+  items.forEach((item, index) => {
+    if (!item.balloon.alive || !weatherBalloons.includes(item.balloon))
+      return;
+    const offset = index * 4;
+    item.balloon.step({vx: weatherBalloonReadbackValues[offset], vy: weatherBalloonReadbackValues[offset + 1], temperature: weatherBalloonReadbackValues[offset + 3]});
+  });
+}
+
+function resetWeatherBalloonReadback()
+{
+  weatherBalloonReadbackPbo = null;
+  weatherBalloonReadbackSync = null;
+  weatherBalloonReadbackItems = null;
+  weatherBalloonReadbackCapacity = 0;
+  weatherBalloonReadbackValues = new Float32Array(0);
 }
 
 function clearWeatherBalloons()
@@ -6369,6 +6453,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     graphicsContextLost = true;
     clearGpuFrameFences();
+    resetWeatherBalloonReadback();
     if (tornadoGate) tornadoGate.dispose();
     if (typeof resetTornadoScanPool === 'function') resetTornadoScanPool();
     if (typeof resetTornadoSteerPool === 'function') resetTornadoSteerPool();
@@ -13127,6 +13212,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         break;
       }
     }
+    pollWeatherBalloonReadback();
     if (gpuFrameFences.length >= MAX_IN_FLIGHT_GPU_FRAMES) {
       pollPendingGpuReadbacks();
       return;
@@ -13725,10 +13811,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gpuProfiler.cpuEnd('lightning event query poll');
         if (lightningSoundDue || rodCaptureCheckDue || powerLineStrikeDue || superboltCheckDue) {
           gpuProfiler.cpuBegin('lightning event query request');
-          // The same asynchronous event snapshot feeds ordinary, superbolt and
-          // hyperbolt camera impulses; never filter the GPU predicate to only
-          // exceptional strike classes or ordinary lightning has no shake.
-          lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, false);
+          // If this is the only consumer, query only the rare superbolt class;
+          // avoid routine lightning readbacks that add GPU stalls on mobile.
+          const lightningSuperboltOnly = !guiControls.sound && lightningRods.length === 0 && guiControls.cameraShakeEnabled !== false;
+          lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, lightningSuperboltOnly);
           gpuProfiler.cpuEnd('lightning event query request');
         }
         if (!completedLightning && lightningEventReady &&
