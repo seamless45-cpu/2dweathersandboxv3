@@ -1085,13 +1085,23 @@ function decodeFixedPrecipitationAccumulation(data, width, height, depositionSca
 function createGpuPerformanceProfiler(gl, enabled, focus)
 {
   const names = ['velocity', 'curl', 'vorticity', 'boundary', 'advection', 'pressure', 'lighting',
-                 'precipitation', 'lightning slots', 'lightning render state', 'ambient blur', 'sky', 'scene', 'bloom', 'post'];
+                 'precipitation', 'lightning slots', 'lightning render state', 'ambient blur', 'sky', 'scene', 'bloom',
+                 'post', 'precipitation display'];
   const ext = enabled && gl.getExtension('EXT_disjoint_timer_query_webgl2');
-  const resultNames = [...names, 'simulation batch'];
+  // 'frame' is the whole draw call's GPU span and 'simulation batch' wraps the sim passes.
+  // A per-stage breakdown can only be judged against a total: without one, work that no
+  // timer covers (presentation, blits, passes added later) is invisible, and the stages
+  // look like they add up when they do not.
+  const resultNames = [...names, 'simulation batch', 'frame'];
   const scheduledNames = focus === 'simulation' ? ['simulation batch'] : (focus && names.includes(focus) ? [focus] : names);
   let next = 0, selected = null, active = null, pending = null, timerQuery = null, cpuStart = 0, previousFrameStart = null;
   let disjointSamples = 0;
   const results = Object.fromEntries(resultNames.map(name => [name, []]));
+  // A selection whose begin() never arrived (the pass was skipped that frame: bloom off,
+  // simulation paused, droplets hidden) shows up as a null stage in the report. Counting
+  // them apart from measured samples says whether a null means "not submitted" or
+  // "the profiler never saw it", which are different bugs.
+  const missedSamples = {};
   const cpuFrames = [];
   const frameIntervals = [];
   const cpuSections = {};
@@ -1132,9 +1142,24 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
       if (previousFrameStart !== null) append(frameIntervals, cpuStart - previousFrameStart);
       previousFrameStart = cpuStart;
       if (ext) poll();
+      // A selection that never reached begin() would be lost silently; charge it to the
+      // stage so the report can show "selected but never submitted".
+      if (selected && !active && !pending)
+        missedSamples[selected] = (missedSamples[selected] || 0) + 1;
       // Rotate even when a stage is absent (paused simulation, disabled bloom).
       // At low FPS a 30-frame interval can take minutes to cover all stages.
-      selected = ext && !pending && frame % 4 === 0 ? scheduledNames[next++ % scheduledNames.length] : null;
+      //
+      // The whole-frame span takes the frames the stage rotation does not use, so the
+      // per-stage cadence is unchanged and the total is still sampled as often as any
+      // one stage. It matters because a 67 ms frame whose fifteen stages only account
+      // for 25 ms is a question about the total, not about one more stage.
+      selected = null;
+      if (ext && !pending) {
+        if (frame % 4 === 2)
+          selected = 'frame';
+        else if (frame % 4 === 0)
+          selected = scheduledNames[next++ % scheduledNames.length];
+      }
     },
     begin(name) {
       if (name !== selected || active || pending) return;
@@ -1168,11 +1193,110 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
         const sorted = [...samples].sort((a, b) => a - b);
         return {samples: sorted.length, medianMs: sorted[Math.floor(sorted.length / 2)], maxMs: sorted[sorted.length - 1]};
       };
+      const gpu = Object.fromEntries(resultNames.map(name => [name, summarize(results[name])]));
+      // The two sums a reader needs and should not have to do by hand. `stageSum` is the
+      // medians of the individual stages added up - approximate, because each median comes
+      // from a different frame - and `unaccounted` is what is left of the frame after it.
+      // A large `unaccounted` is the signal that an untimed pass, a driver stall or
+      // presentation is carrying the frame, not the physics.
+      let stageSum = 0, stageCount = 0;
+      for (const name of names) {
+        const stage = gpu[name];
+        if (stage) { stageSum += stage.medianMs; stageCount++; }
+      }
+      const frameMs = gpu.frame ? gpu.frame.medianMs : null;
+      const budget = frameMs === null && !stageCount ? null : {
+        gpuFrameMs : frameMs === null ? null : Math.round(frameMs * 100) / 100,
+        stageSumMs : Math.round(stageSum * 100) / 100,
+        stagesMeasured : stageCount,
+        unaccountedMs : frameMs === null ? null : Math.round((frameMs - stageSum) * 100) / 100
+      };
       return {gpuTimerSupported: !!ext, gpuDisjointSamples: disjointSamples,
               frameInterval: summarize(frameIntervals), frameDrops: frameDropSummary(frameIntervals),
               cpuFrame: summarize(cpuFrames),
               cpuSections: Object.fromEntries(Object.entries(cpuSections).map(([name, samples]) => [name, summarize(samples)])),
-              gpu: Object.fromEntries(resultNames.map(name => [name, summarize(results[name])]))};
+              gpu, gpuBudget: budget,
+              gpuMissed: Object.keys(missedSamples).length ? {...missedSamples} : null};
+    }
+  };
+}
+
+/*
+ * A GPU frame is not only its shaders. Every draw call, every framebuffer bind and every
+ * program switch is driver work, and on the tile-based GPUs phones have, each render-target
+ * switch also stores the tiles and reloads them for the next target. None of that shows up
+ * in a per-pass timer, which is why a report can read 25 ms of timed stages inside a 67 ms
+ * frame and not be able to say whether the missing 42 ms is presentation, a driver stall or
+ * simply fifty framebuffer switches.
+ *
+ * Counting the commands makes that comparison possible for almost nothing: seven wrappers,
+ * fixed arity (no per-call array allocation), and only while profiling is switched on with
+ * ?gpuProfile=1. The counts are per rendered frame, averaged over the session.
+ */
+function createGpuCommandCounters(gl)
+{
+  const counters = {draws : 0, fboBinds : 0, fboSwitches : 0, programSwitches : 0,
+                    textureBinds : 0, readPixels : 0, bufferDownloads : 0};
+  const totals = {...counters};
+  let frames = 0;
+  let lastFramebuffer = null, lastProgram = null;
+
+  const drawArrays = gl.drawArrays;
+  if (drawArrays) gl.drawArrays = function (mode, first, count) {
+    counters.draws++;
+    return drawArrays.call(gl, mode, first, count);
+  };
+  const drawElements = gl.drawElements;
+  if (drawElements) gl.drawElements = function (mode, count, type, offset) {
+    counters.draws++;
+    return drawElements.call(gl, mode, count, type, offset);
+  };
+  const bindFramebuffer = gl.bindFramebuffer;
+  if (bindFramebuffer) gl.bindFramebuffer = function (target, framebuffer) {
+    counters.fboBinds++;
+    const bound = framebuffer || null;
+    if (bound !== lastFramebuffer) { counters.fboSwitches++; lastFramebuffer = bound; }
+    return bindFramebuffer.call(gl, target, framebuffer);
+  };
+  const useProgram = gl.useProgram;
+  if (useProgram) gl.useProgram = function (program) {
+    const bound = program || null;
+    if (bound !== lastProgram) { counters.programSwitches++; lastProgram = bound; }
+    return useProgram.call(gl, program);
+  };
+  const bindTexture = gl.bindTexture;
+  if (bindTexture) gl.bindTexture = function (target, texture) {
+    counters.textureBinds++;
+    return bindTexture.call(gl, target, texture);
+  };
+  const readPixels = gl.readPixels;
+  if (readPixels) gl.readPixels = function (x, y, width, height, format, type, pixels) {
+    counters.readPixels++;
+    return readPixels.call(gl, x, y, width, height, format, type, pixels);
+  };
+  const getBufferSubData = gl.getBufferSubData;
+  if (getBufferSubData) gl.getBufferSubData = function (target, offset, destination, dstOffset, length) {
+    counters.bufferDownloads++;
+    return getBufferSubData.call(gl, target, offset, destination, dstOffset, length);
+  };
+
+  return {
+    // Discard shader/program/FBO setup commands from before the first rendered frame.
+    beginFrame() {
+      for (const key in counters)
+        counters[key] = 0;
+    },
+    // Called once per rendered frame, in the same place gpuProfiler.finish() runs.
+    frame() {
+      frames++;
+      for (const key in counters)
+        totals[key] += counters[key];
+    },
+    report() {
+      const perFrame = {};
+      for (const key in totals)
+        perFrame[key] = frames ? Math.round(totals[key] / frames * 10) / 10 : null;
+      return {frames, perFrame, total : {...totals}};
     }
   };
 }
@@ -6817,9 +6941,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                          new URLSearchParams(location.search).get('gpuProfile') : null;
   const gpuProfilerEnabled = ['1', 'scene', 'simulation'].includes(gpuProfileMode);
   const gpuProfiler = createGpuPerformanceProfiler(gl, gpuProfilerEnabled, gpuProfileMode === '1' ? null : gpuProfileMode);
+  // Command counts only while profiling: the wrappers are cheap, but they are not free,
+  // and nothing else reads them.
+  const gpuCommands = gpuProfilerEnabled ? createGpuCommandCounters(gl) : null;
   if (gpuProfilerEnabled) {
     sceneContrastProfiler = gpuProfiler;
     window.weatherPerformanceReport = () => ({...gpuProfiler.report(),
+      gpuCommands: gpuCommands ? gpuCommands.report() : null,
       build: APP_BUILD, simulation: [sim_res_x, sim_res_y], canvas: [canvas.width, canvas.height],
       wrapHorizontally: guiControls.wrapHorizontally,
       iterationsPerFrame: guiControls.IterPerFrame, zoom: cam.curZoom,
@@ -11143,8 +11271,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.57'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.57')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.58'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.58')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12345,7 +12473,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.57');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.58');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13944,7 +14072,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         strikeFrameStats.frameIntervalMaxMs = lastRecordedFrameIntervalMs;
     }
 
+    if (gpuCommands)
+      gpuCommands.beginFrame();
     gpuProfiler.frame(frameNum);
+    // The whole frame's GPU span, so the stage breakdown can be reconciled against a
+    // total instead of being read as if it were one (see createGpuPerformanceProfiler).
+    // begin() is a no-op unless the frame timer was the one selected this frame.
+    gpuProfiler.begin('frame');
     try {
 
     let motionBlurSimulationSteps = 0;
@@ -15522,6 +15656,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (guiControls.showDrops) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        // These droplets are drawn straight to the default framebuffer at canvas
+        // resolution and were the only full-screen pass outside every timer, so a
+        // profiled frame could not say whether they were cheap or half the frame.
+        gpuProfiler.begin('precipitation display');
         // draw drops over clouds
         // draw precipitation
         gl.useProgram(precipDisplayProgram);
@@ -15531,6 +15669,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.drawArrays(gl.POINTS, 0, NUM_DROPLETS);
         gl.bindVertexArray(fluidVao); // set screenfilling rect again
         gl.disable(gl.BLEND);
+        gpuProfiler.end('precipitation display');
       }
 
 
@@ -15742,6 +15881,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         showDrawLoopErrorOverlay();
     } finally {
       gpuProfiler.finish();
+      if (gpuCommands)
+        gpuCommands.frame();
     }
   }
 
@@ -16415,7 +16556,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.57');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.58');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

@@ -307,6 +307,8 @@ node tests/check-bloom-frame-state.js # round 12: the gated bright pass clears e
 node tests/check-lightning-glow-latency.js # round 13: the two expensive-pass query answers are collected on a drained queue, and a finished bloom pyramid is reused for a bounded number of frames
 node tests/check-bloom-follows-render-scale.js # round 14: the bloom pyramid follows the smaller of Bloom Quality and the HDR target in use
 node tests/check-thunder-never-decodes-on-strike.js # round 14: a strike plays from the decoded pool and never starts an mp3 decode
+node tests/check-gpu-frame-budget.js # round 15: the profiler times the whole frame, reports the unaccounted remainder, and names stages that never submit
+node tests/check-gpu-command-counters.js # round 15: opt-in per-frame draw / framebuffer-switch / program-switch / download counts
 node tests/check-realtime-cycle-motion-blur.js # Real Time Cycle sun pacing and the post-pass motion blur shutter integral
 node tests/check-lightning-scale.js   # lightning variant sizes: resolution / sim-height invariance
 node tests/check-cc-jaggedness.js     # CC-family fractal jag on all lightning channels, amplitude bounds

@@ -977,3 +977,31 @@ device, it is a cost that never read the setting.
   its decode-time pin (the named `remainingDelay` is back). The same 10 pre-existing failures
   remain.
 - Build bumped `2026-12-20.56` → `2026-12-20.57` in all 20 references.
+
+## 2026-12-20 (round 15) — measuring the 42 ms that no stage accounted for
+
+**Measured, build `.57`, phone (360 x 769, HDR 100 %, `gpuTimerSupported: true`):** `cpuFrame` 1.6 ms,
+profiled stage medians sum to ~25 ms, `frameInterval` median 67.2 ms, rendered 11.03 fps against
+90.24 rAF ticks; `lightningStrikes.strikes: 0`, worst strike frame 44.5 ms. The ~42 ms difference
+between the frame interval and stage medians is **not a GPU timing**: they measure different things.
+The report did not establish that the CPU, lightning, or GPU is responsible for that interval. Round
+15 adds GPU elapsed time for the draw command stream plus command counts to make the next capture
+more useful; no lag cause is claimed until then.
+
+- **Code-derived, `gpu.frame`**: a whole-draw-command-stream `TIME_ELAPSED` query on `frame % 4 === 2`,
+  so the total is sampled as often as any single stage and stage rotation keeps its old cadence. It
+  does not include display presentation.
+- **Code-derived, `gpuBudget`**: `gpuFrameMs`, `stageSumMs` (sum of medians, approximate),
+  `stagesMeasured`, `unaccountedMs` - compares GPU elapsed time with the sum of stage medians.
+- **Code-derived, `precipitation display`** is now a timed stage; the droplet-point pass (`NUM_DROPLETS`)
+  draws to the default framebuffer at canvas resolution and was outside every profiler scope.
+- **Code-derived, `gpuMissed`** distinguishes "selected but never submitted" from "cheap" for the
+  new report. The old `.57` `simulation batch: null` predates this counter and does not tell us why.
+- **Code-derived, `gpuCommands`** (opt-in with `?gpuProfile`): per-frame draws, framebuffer binds and
+  switches, program switches, texture binds, `readPixels`, `getBufferSubData`. Counts are not timings;
+  compare them with `gpu.frame` in a fresh capture, rather than attributing time to them.
+- **Measured but unresolved:** `gpuDownloads` was `deferrals 24 / forced 1302`; those counters alone
+  do not establish why downloads were forced or whether they delayed frames. No policy change.
+- **Checks:** `tests/check-gpu-frame-budget.js` (new), `tests/check-gpu-command-counters.js` (new).
+  The full suite has the same 50 failing test files as before these changes; no new failures.
+- Build bumped `2026-12-20.57` → `2026-12-20.58` in all 20 references.
