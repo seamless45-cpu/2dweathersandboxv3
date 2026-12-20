@@ -26,12 +26,49 @@ out vec4 fragmentColor;
 
 #include "commonDisplay.glsl"
 
+vec3 windHue(float hue)
+{
+  vec3 p = abs(fract(hue + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+  return clamp(p - 1.0, 0.0, 1.0) * 0.88 + 0.12;
+}
+
 void main()
 {
   vec4 cell = texture(anyTex, texCoord);
   ivec2 wall = texture(wallTex, texCoord).xy;
 
-  float val = cell[quantityIndex] * dispMultiplier * fixedPointScale;
+  // quantityIndex 4 is a derived wind-speed view from the horizontal/vertical
+  // velocity pair (baseTexture.xy), rather than a stored single channel.
+  float val = quantityIndex == 4
+    ? length(cell.xy) * dispMultiplier
+    : cell[quantityIndex] * dispMultiplier * fixedPointScale;
+  if (quantityIndex == 5) {
+    float directionHue = fract(atan(cell.y, cell.x) / 6.28318530718 + 1.0);
+    vec3 directionColor = windHue(directionHue);
+    if (length(cell.xy) < 1e-5)
+      directionColor = vec3(0.12, 0.14, 0.18);
+    fragmentColor = wall[1] == 0
+      ? (wall[0] == 2 ? vec4(0.0, 0.38, 0.7, 1.0) : vec4(0.09, 0.10, 0.13, 1.0))
+      : vec4(directionColor, 1.0);
+    drawCursor(cursor, view);
+    return;
+  }
+  if (quantityIndex == 4) {
+    float speed = clamp(val, 0.0, 1.0);
+    vec3 calm = vec3(0.025, 0.07, 0.22);
+    vec3 breeze = vec3(0.0, 0.78, 0.95);
+    vec3 gale = vec3(1.0, 0.82, 0.12);
+    vec3 extreme = vec3(1.0, 0.16, 0.32);
+    vec3 windColor = speed < 0.45
+      ? mix(calm, breeze, speed / 0.45)
+      : (speed < 0.78 ? mix(breeze, gale, (speed - 0.45) / 0.33)
+                      : mix(gale, extreme, (speed - 0.78) / 0.22));
+    fragmentColor = vec4(windColor, 1.0);
+    if (wall[1] == 0)
+      fragmentColor = wall[0] == 2 ? vec4(0.0, 0.38, 0.7, 1.0) : vec4(0.09, 0.10, 0.13, 1.0);
+    drawCursor(cursor, view);
+    return;
+  }
   if (precipFeedbackSigned > 0.5) {
     // UNORM tier: signed channels are split into non-negative halves that
     // additive blending can represent exactly. MASS rides in the deposition
