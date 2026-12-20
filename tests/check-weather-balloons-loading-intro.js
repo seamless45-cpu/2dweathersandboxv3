@@ -21,9 +21,14 @@ check('balloon ascent cannot retain a non-finite location or drift below its lau
 check('intro background has a slow multistage live transition and honors reduced motion',
   /@keyframes liveWeatherBackdrop/.test(html) && /animation: liveWeatherBackdrop 34s/.test(html) &&
   /prefers-reduced-motion: reduce/.test(html));
-check('loading overlay has accessible, animated custom progress with labeled task and retained intro underneath',
-  /role', 'progressbar'/.test(loader) && /loading-progress-fill/.test(loader) && /aria-valuenow/.test(loader) &&
-  !/getElementById\('IntroScreen'\)/.test(app.slice(app.indexOf('async function setLoadingBar'), app.indexOf('function ' , app.indexOf('async function setLoadingBar') + 30))));
-check('loading UI has responsive glass styling and error state',
-  /\.loading-card/.test(html) && /\.loading-progress-fill/.test(html) && /\.loading-screen\.has-error/.test(html));
+check('loading bar is restored to the simple green strip with black task caption',
+  /backgroundColor: 'green'/.test(loader) && /backgroundColor: 'black'/.test(loader) &&
+  /marginTop: '400px'/.test(loader) && /aria-valuenow/.test(loader));
+check('HUD panels and text receive animated rainbow glow, respecting reduced motion',
+  /@keyframes rainbowHudGlow/.test(html) && /@keyframes rainbowTextGlow/.test(html) &&
+  /\.simulation-clock/.test(html) && /prefers-reduced-motion: reduce/.test(html));
+check('shake oscillation avoids refresh-rate aliasing and render view consumes its offset',
+  /SUPERBOLT_SHAKE_HZ = 9\.0/.test(app) && /HYPERBOLT_SHAKE_HZ = 11\.0/.test(app) &&
+  /const shakeOffset = getLightningShakeOffset\(performance\.now\(\)\)/.test(app) &&
+  /cam\.curXpos \+ shakeOffset\.x/.test(app));
 process.exitCode = failed ? 1 : 0;

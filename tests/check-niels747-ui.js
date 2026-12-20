@@ -103,10 +103,10 @@ check('the simulation clock uses the original white monospace artwork',
   /\.simulation-clock\s*\{[^}]*font-size:\s*35px/.test(css) &&
   /\.simulation-clock\s*\{[^}]*color:\s*white/.test(css) &&
   !/\.simulation-clock\s*\{[^}]*(?:filter|background|shadow)/.test(css));
-check('the loading bar uses the accessible custom progress overlay',
+check('the loading bar is restored to the original green strip and black task caption',
   app.indexOf("this.#screen.id = 'loadingScreen'") > 0 &&
-  app.indexOf('loading-progress-fill') > 0 &&
-  /role', 'progressbar'/.test(app) && app.indexOf('aria-valuenow') > 0);
+  app.indexOf("backgroundColor: 'green'") > 0 && app.indexOf("backgroundColor: 'black'") > 0 &&
+  app.indexOf("marginTop: '400px'") > 0 && app.indexOf('aria-valuenow') > 0);
 check('the Exclusive Features folder and Weather LAN sharing are gone',
   !/addFolder\('Exclusive Features'\)/.test(app) &&
   !/shareWeatherDataToLan|publishWeatherDataIfEnabled|lan_weather_server/.test(app) &&

@@ -3536,9 +3536,7 @@ class LoadingBar
 {
   #screen;
   #bar;
-  #fill;
-  #percent;
-  #description;
+  #underBar;
 
   constructor(percentIn)
   {
@@ -3548,33 +3546,23 @@ class LoadingBar
     this.#screen = document.createElement('div');
     this.#screen.id = 'loadingScreen';
     this.#screen.className = 'loading-screen';
-    this.#screen.setAttribute('role', 'status');
+    this.#screen.setAttribute('role', 'progressbar');
     this.#screen.setAttribute('aria-live', 'polite');
-    this.#screen.setAttribute('aria-label', 'Preparing the weather simulation');
+    this.#screen.setAttribute('aria-label', 'Simulation loading progress');
+    this.#screen.setAttribute('aria-valuemin', '0');
+    this.#screen.setAttribute('aria-valuemax', '100');
 
-    const card = document.createElement('section');
-    card.className = 'loading-card';
-    const brand = document.createElement('div');
-    brand.className = 'loading-brand';
-    brand.textContent = '2D WEATHER SANDBOX';
-    this.#description = document.createElement('div');
-    this.#description.className = 'loading-description';
     this.#bar = document.createElement('div');
-    this.#bar.className = 'loading-progress';
-    this.#bar.setAttribute('role', 'progressbar');
-    this.#bar.setAttribute('aria-label', 'Simulation loading progress');
-    this.#bar.setAttribute('aria-valuemin', '0');
-    this.#bar.setAttribute('aria-valuemax', '100');
-    this.#fill = document.createElement('div');
-    this.#fill.className = 'loading-progress-fill';
-    this.#percent = document.createElement('span');
-    this.#percent.className = 'loading-percent';
-    this.#bar.append(this.#fill, this.#percent);
-    const note = document.createElement('div');
-    note.className = 'loading-note';
-    note.textContent = 'Preparing the atmosphere';
-    card.append(brand, this.#description, this.#bar, note);
-    this.#screen.appendChild(card);
+    this.#underBar = document.createElement('div');
+    this.#screen.appendChild(this.#bar);
+    this.#screen.appendChild(this.#underBar);
+    Object.assign(this.#screen.style, {
+      width: '100%', height: '100px', color: 'white', textAlign: 'center',
+      lineHeight: '50px', backgroundColor: 'gray', marginTop: '400px',
+      position: 'absolute', zIndex: '2',
+    });
+    Object.assign(this.#bar.style, {height: '50px', backgroundColor: 'green', fontSize: '20px'});
+    Object.assign(this.#underBar.style, {width: '100%', height: '50px', backgroundColor: 'black'});
     document.body.appendChild(this.#screen);
     this.#update();
   }
@@ -3593,7 +3581,7 @@ class LoadingBar
 
   async showError(error)
   {
-    this.#screen.classList.add('has-error');
+    this.#bar.style.backgroundColor = 'red';
     this.description = String(error || 'Unable to prepare the simulation');
     this.#update();
   }
@@ -3601,10 +3589,10 @@ class LoadingBar
   #update()
   {
     const percent = Math.round(this.percent);
-    this.#fill.style.width = percent + '%';
-    this.#percent.textContent = percent + '%';
-    this.#description.textContent = this.description || 'Preparing simulation';
-    this.#bar.setAttribute('aria-valuenow', String(percent));
+    this.#bar.style.width = percent + '%';
+    this.#bar.textContent = percent + ' %';
+    this.#underBar.textContent = this.description || '';
+    this.#screen.setAttribute('aria-valuenow', String(percent));
   }
 
   async remove(completed = false)
@@ -3623,8 +3611,12 @@ class LoadingBar
 async function setLoadingBar(task)
 {
   if (!loadingBar) {
-    document.body.classList.add('is-loading');
+    const intro = document.getElementById('IntroScreen');
+    if (intro?.parentNode)
+      intro.parentNode.removeChild(intro);
+    document.body.style.backgroundColor = 'black';
     loadingBar = new LoadingBar(0);
+    document.body.classList.add('is-loading');
   }
   if (task)
     await loadingBar.set(loadingBar.percent, task);
@@ -12862,7 +12854,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let lightningSoundFrame = 0;
   let lastRodCaptureCheckIteration = 0;
   let rodCaptureFrame = 0;
-  const SUPERBOLT_SHAKE_HZ = 40.0;
+  // Keep the shake well below display refresh to avoid 40 Hz aliasing that
+  // could look like a stationary frame on common 40/60/120 Hz displays.
+  const SUPERBOLT_SHAKE_HZ = 9.0;
   const SUPERBOLT_SHAKE_DECAY_PER_SEC = 7.5;
   const SUPERBOLT_SHAKE_DURATION_MS = 650.0;
   const SUPERBOLT_SHAKE_PEAK_AMP = 0.024;
@@ -12870,7 +12864,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // duration (450 on the 0-100 scale, 12.5 s), requested explicitly. The decay
   // is the original 2.2/s scaled by the same factor so the envelope still dies
   // out with the shake instead of going quiet halfway through it.
-  const HYPERBOLT_SHAKE_HZ = 40.0;
+  const HYPERBOLT_SHAKE_HZ = 11.0;
   const HYPERBOLT_SHAKE_DECAY_PER_SEC = 0.44; // 2.2 / 5: decays to ~nothing by the end of 12.5 s
   const HYPERBOLT_SHAKE_DURATION_MS = 12500.0;
   const HYPERBOLT_SHAKE_PEAK_AMP = 0.450; // intensity 450 / 1000 of the view height
