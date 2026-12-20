@@ -13148,9 +13148,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.disable(gl.BLEND);
       gl.viewport(0, 0, sim_res_x, sim_res_y);
       gl.useProgram(setupProgram);
-      gl.uniform1f(getUniformLoc(setupProgram, 'seed'), mouseXinSim);
+      const setupSeed = Number.isFinite(mouseXinSim) ? mouseXinSim : sim_res_x * 0.5;
+      gl.uniform1f(getUniformLoc(setupProgram, 'seed'), setupSeed);
       const displayHeight = getCanvasDisplayHeight();
-      gl.uniform1f(getUniformLoc(setupProgram, 'heightMult'), ((displayHeight - mouseY) / displayHeight) * 2.0);
+      const setupHeightMult = Number.isFinite(mouseY) && Number.isFinite(displayHeight) && displayHeight > 0
+        ? clamp(((displayHeight - mouseY) / displayHeight) * 2.0, 0.0, 2.0)
+        : 0.5;
+      gl.uniform1f(getUniformLoc(setupProgram, 'heightMult'), setupHeightMult);
       // Render to both framebuffers
       gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
       gl.drawBuffers([ gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2 ]);
