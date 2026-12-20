@@ -90,10 +90,11 @@ check('transcendental pow() replaced by exact algebraic forms in soil, deep rock
 
 /* ------------------------------------------- quality preserved */
 
-check('HDR and bloom defaults remain 100% full quality',
-  /hdrQuality\s*:\s*'100%'/.test(appSource) &&
+check('fresh sessions use the lower-cost balanced HDR/bloom defaults',
+  /performancePreset\s*:\s*'Balanced'/.test(appSource) &&
+  /hdrQuality\s*:\s*'75%'/.test(appSource) &&
   /bloomEnabled\s*:\s*true/.test(appSource) &&
-  /bloomQuality\s*:\s*'100%'/.test(appSource));
+  /bloomQuality\s*:\s*'50%'/.test(appSource));
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exitCode = 1;

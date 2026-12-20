@@ -262,12 +262,20 @@ function automaticSimulationIterations(current, fps, requestedTarget, frameCeili
   if (!Number.isFinite(requested) || requested <= 0 || !Number.isFinite(fps) || fps < 0) return current;
   const ceilings = [requested];
   if (Number.isFinite(frameCeiling) && frameCeiling > 0) ceilings.push(frameCeiling);
-  if (Number.isFinite(maxFrameRate) && maxFrameRate > 0) ceilings.push(maxFrameRate);
+  if (Number.isFinite(maxFrameRate) && maxFrameRate > 0) ceilings.push(maxFrameRate * 0.9);
   const target = Math.min(...ceilings);
-  // Frame counters and 59.94 Hz displays fluctuate by a fraction of a frame.
-  // Probe for extra throughput near the achievable target, rather than only
-  // on an exact integer match; reduce the workload when it falls behind.
-  const adjustment = fps >= target - Math.max(1.5, target * 0.025) ? 1 : (fps / target - 1.0) * 5.0;
+  let adjustment;
+  if (Number.isFinite(maxFrameRate) && maxFrameRate > 0) {
+    // Leave roughly 10% headroom below an explicit render cap instead of
+    // pushing simulation work until every frame hits the GPU deadline. Use a
+    // dead band and faster backoff than ramp-up to prevent oscillating drops.
+    const error = fps - target;
+    adjustment = error > 4 ? 1 : error < -2 ? -Math.max(1, Math.floor(-error / 4)) : 0;
+  } else {
+    // Legacy path when rendering is uncapped: maintain the requested target.
+    const adjustmentLegacy = fps >= target - Math.max(1.5, target * 0.025) ? 1 : (fps / target - 1.0) * 5.0;
+    adjustment = adjustmentLegacy;
+  }
   return Math.round(Math.min(50, Math.max(1, current + adjustment)));
 }
 
@@ -687,7 +695,7 @@ const guiControls_default = {
   enablePrecipitation : true,
   showDrops : false,
   paused : false,
-  IterPerFrame : 10,
+  IterPerFrame : 6,
   auto_IterPerFrame : true,
   // Factory Auto FPS Target is 60 (was 120): a 120 target made the sim ramp
   // toward maximum GPU load on 120 Hz+ displays for no visible gain there, and
@@ -695,9 +703,9 @@ const guiControls_default = {
   // settings are never overridden; only the out-of-the-box default moved.
   autoFpsTarget : '60',
   maxFrameRate : '60', // cap rendered frames to limit heat and keep mobile GPUs responsive
-  // Preserve native-resolution defaults and any explicitly saved settings.
-  performancePreset : 'Custom',
-  hdrQuality : '100%',
+  // Keep sim-grid resolution intact while starting with lower-cost render targets.
+  performancePreset : 'Balanced',
+  hdrQuality : '75%',
   spatialUpscalingEnabled : false, // explicit opt-in to a lower HDR render resolution
   // Zoomed-out 2x HDR renders the scene at 2x canvas size below ~0.75 zoom (4x the scene
   // pixels, plus a 2x coverage re-render — the lightning looks sharper but the fill cost
@@ -707,7 +715,7 @@ const guiControls_default = {
   // textures (the lightning bolt tiles and the noise texture). Off by default;
   // off falls back to the plain trilinear path. Bounded either way.
   anisotropicFiltering : false,
-  bloomQuality : '100%',
+  bloomQuality : '50%',
   bloomEnabled : true,
   filmicToneMapping : false,
   fxaaEnabled : false,
