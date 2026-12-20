@@ -897,3 +897,62 @@ are unchanged, verified against a worktree at the base commit.
 **Caveats.** No browser or GPU here: this is structure, not measured FPS. The expected
 signature in the next report is `gpuDownloads.deferralsTotal` above zero with the lightning
 slot download no longer spiking into the tens of milliseconds.
+
+## Round 9 — the strike freeze was a shader compile between the passes (build 2026-12-20.51)
+
+Round 8 removed the GPU→CPU downloads from busy frames. The strike still froze, which is
+consistent with the `.49` profile: CPU 7.7 ms max, every GPU stage timed, and a 256 ms frame
+that belonged to neither. That signature is work that happens *between* timed passes — a
+compile, a link, an allocation, a driver pipeline change — and a strike was full of it.
+
+**A post-processing program per set of flags, including flags that flip per strike.**
+`selectPostProcessingProgram` keyed on seven booleans: coverage, spatial upscaling, zoom
+supersample, FXAA, TAA, motion blur and bloom. Two of them change around every strike
+(coverage appears for the flash, and bloom is forced on for it), and the zoom supersample is
+deliberately held back during a flash, so for anyone with that opt-in toggle it changed too.
+An unbuilt key was compiled **inside the frame**, synchronously: `gl.compileShader`,
+`getShaderParameter(COMPILE_STATUS)` and `linkProgram` all block until the driver is done —
+hundreds of milliseconds on a phone — and the frame then drew with a pipeline the driver had
+just built for a different attachment configuration.
+
+Every one of those seven paths was already a `uniform bool` branch in the shader
+(`if (bloomEnabled)`, `if (lightningCoverageEnabled)`, `if (zoomSupersampleEnabled)`,
+`if (!spatialUpscalingEnabled) return center;`, `if (fxaaEnabled)`,
+`if (motionBlurEnabled && motionBlurHistoryValid)`), so the defines only removed coherent
+branches — which cost essentially nothing. The post pass is now a single program for the
+whole session, the variant family and all seven `DISABLE_*_POST` defines are gone, and no
+frame can compile a post-processing shader at all. A graphics-setting change no longer
+hitches either.
+
+**The attachment set flapped.** The 1×1 `ANY_SAMPLES_PASSED` lightning probe is answered
+once every four frames, and a flash's return strokes make it flicker, so the scene pass could
+switch between one and four colour attachments several times inside a single strike. Each
+switch is a draw-buffer and pipeline-configuration change for the entire scene pass — the
+expensive part of a strike that no per-pass GPU timer can show. The state is now held for
+`LIGHTNING_COVERAGE_HOLD_FRAMES = 8` frames past the last active answer: one transition in,
+one out, per strike.
+
+**The display precompiles did not cover a fresh scene.** The eight blocking load-time
+layouts all assume rods and power lines are present. A new scene has neither, so the key a
+strike requests is a different one — and on a driver without `KHR_parallel_shader_compile`
+an unbuilt key is a synchronous compile on the frame that first needs it, which is the frame
+the strike begins. Those keys are now queued on the lazy path and the loader drains
+`realisticBuildQueue` and the lazy variants to empty (bounded at 4096 rounds) before play.
+
+**The strike now has its own numbers.** `lightningStrikes { strikes, strikeFramesMeasured,
+worstStrikeFrameMs, coverageTransitions, coverageAllocMs, coverageHoldFrames }` reports the
+slowest presented frame within ten frames of a strike, which a session average cannot show.
+Read it against `cpuFrame.maxMs` and the GPU stage maxima: slow frame with low CPU and low
+GPU stages means the driver, and the remaining candidate is the 3-attachment coverage
+configuration itself (the one strike cost this round did not remove).
+
+**Checks.** `tests/check-lightning-strike-hitches.js` (13 checks) pins the single program, the
+absence of `DISABLE_*_POST` defines and of conditional compilation in the shader, the runtime
+guards, the hold window, the drained loader, the queued strike keys and the new report
+fields, and re-asserts the round-8 contracts. `check-lightning-setup-performance.js` and
+`check-render-fastpaths-and-variants.js` were updated where the decision changed. The 11
+pre-existing failures on `main` are unchanged.
+
+**Caveat.** No browser or GPU here: structure, not measured FPS. The expected signature in
+the next report is `coverageTransitions` ≈ 2 per strike and `worstStrikeFrameMs` falling back
+to the ordinary worst frame.
