@@ -8,6 +8,6 @@ assert.match(bright,/\(excess \/ peak\) \* 0\.02/);
 assert.doesNotMatch(bright,/1\.0 \+ excess \/ 240\.0/);
 assert.doesNotMatch(bright,/lightningBloomGain|brightSample/);
 const map=post.slice(post.indexOf('vec3 sourceMappedColor(vec2 uv)'),post.indexOf('\nvoid main()'));
-assert.match(map,/bloom = safeSample\(texture\(bloomTex, uv\)\.rgb\) \* 0\.990/);
+assert.match(map,/bloom = min\(safeSample\(texture\(bloomTex, uv\)\.rgb\) \* 0\.990, vec3\(BLOOM_COMPOSITE_CEILING\)\)/);
 assert.match(map,/mapRadiance\(scene \+ bloom\)/);
 console.log('Linear thresholded 2.5% HDR bloom and 0.990 composite checks passed');
