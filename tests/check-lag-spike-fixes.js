@@ -47,7 +47,19 @@ for (const [label, start, end] of readbackSlices) {
   check(label + ' contains no mid-frame gl.flush()', !/gl\.flush\s*\(/.test(app.slice(start, end)));
 }
 
-/* ------------------------------- 2. GPU frame-in-flight pacing (max 2) */
+/* -------------------------- 2. Tool placement never blocks on GPU readback */
+
+const surfaceToolSlice = app.slice(app.indexOf('function requestSurfaceCellAtClientPoint('), app.indexOf('function placeWeatherBalloonAtClientPoint('));
+const stationToolSlice = app.slice(app.indexOf('function placeWeatherStationAtClientPoint('), app.indexOf('function placeWeatherBalloonAtClientPoint('));
+const balloonToolSlice = app.slice(app.indexOf('function placeWeatherBalloonAtClientPoint('), app.indexOf('function tryEnqueueWeatherStationReadback('));
+check('station and balloon placement use fenced terrain reads instead of synchronous column readPixels',
+  surfaceToolSlice.includes('requestTerrainColumn(simXpos') &&
+  stationToolSlice.includes('requestSurfaceCellAtClientPoint') &&
+  balloonToolSlice.includes('requestSurfaceCellAtClientPoint') &&
+  !/findSimYposAboveSurfaceAt\(/.test(surfaceToolSlice + stationToolSlice + balloonToolSlice) &&
+  !/readBalloonSample\(/.test(balloonToolSlice));
+
+/* ------------------------------- 3. GPU frame-in-flight pacing (max 2) */
 
 check('MAX_IN_FLIGHT_GPU_FRAMES is 2 and draw() skips frame submission when >= 2 fences are pending',
   /const MAX_IN_FLIGHT_GPU_FRAMES = 2;/.test(app) &&
