@@ -123,8 +123,8 @@ check('artificial Hyperbolt variant (index 12, 720,000 K positive CG) dispatches
 
 /* ------------------------------------------------------------- camera shake */
 
-check('hyperbolt camera shake: intensity 450 (0.450 view height at 40 Hz), 12.5 s duration, decay scaled 1/5',
-  /const HYPERBOLT_SHAKE_HZ = 40\.0;/.test(appSource) &&
+check('hyperbolt camera shake: intensity 450 (0.450 view height at 11 Hz), 12.5 s duration, decay scaled 1/5',
+  /const HYPERBOLT_SHAKE_HZ = 11\.0;/.test(appSource) &&
   /const HYPERBOLT_SHAKE_DURATION_MS = 12500\.0;/.test(appSource) &&
   /const HYPERBOLT_SHAKE_PEAK_AMP = 0\.450;/.test(appSource) &&
   /const HYPERBOLT_SHAKE_DECAY_PER_SEC = 0\.44;/.test(appSource));

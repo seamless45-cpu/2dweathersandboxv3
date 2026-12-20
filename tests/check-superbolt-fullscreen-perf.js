@@ -132,8 +132,10 @@ check('superbolts keep their brightness and lifetime while using upstream color'
   /lightningTime >= repeatPeriod \* flickers \+ \(2\.924 - strokeDurationShorten\)/.test(displayShader) &&
   /if \(isSuperbolt\)\s*\n\s*lightningOnLight \*= strokeBrightnessMult;/.test(displayShader));
 
-check('app.js implements 40 Hz decaying random-axis camera shake triggered by superbolts and hyperbolts (even when sound is off)',
-  /const SUPERBOLT_SHAKE_HZ = 40\.0;/.test(appSource) &&
+check('app.js implements visible low-frequency camera shake triggered by all lightning classes (even when sound is off)',
+  /const SUPERBOLT_SHAKE_HZ = 9\.0;/.test(appSource) &&
+  /triggerOrdinaryLightningCameraShake\(\)/.test(appSource) &&
+  /lightningEventGate\.request\(lightningDataTextures\[lightningDataSrc\], iterNum, lightningReadbackGeneration, false\)/.test(appSource) &&
   appSource.indexOf('let superboltShakeStartTimeMs = -1;') < appSource.indexOf('async function setupTextures()') &&
   /const superboltCheckDue = guiControls\.cameraShakeEnabled !== false && lightningReadbackTick;/.test(appSource) &&
   /const strikeClass = lightningDataValues\[metaOffset \+ 3\];/.test(appSource) &&

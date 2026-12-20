@@ -676,34 +676,41 @@
         /* Rainbow neon accents are decorative only: keep the original loading
            strip intact while animating the HUD/chrome and its readable text. */
         @keyframes rainbowHudGlow {
-            0%, 100% { filter: drop-shadow(0 0 4px rgba(255, 55, 130, .72)) drop-shadow(0 0 12px rgba(255, 55, 130, .25)); }
-            25% { filter: drop-shadow(0 0 6px rgba(255, 194, 55, .75)) drop-shadow(0 0 14px rgba(255, 194, 55, .3)); }
-            50% { filter: drop-shadow(0 0 6px rgba(55, 245, 220, .78)) drop-shadow(0 0 14px rgba(55, 245, 220, .3)); }
-            75% { filter: drop-shadow(0 0 6px rgba(112, 100, 255, .78)) drop-shadow(0 0 14px rgba(112, 100, 255, .3)); }
+            0%, 100% { box-shadow: 0 0 0 1px rgba(255, 55, 130, .38), 0 0 8px rgba(255, 55, 130, .18); }
+            25% { box-shadow: 0 0 0 1px rgba(255, 194, 55, .42), 0 0 8px rgba(255, 194, 55, .2); }
+            50% { box-shadow: 0 0 0 1px rgba(55, 245, 220, .42), 0 0 8px rgba(55, 245, 220, .2); }
+            75% { box-shadow: 0 0 0 1px rgba(112, 100, 255, .42), 0 0 8px rgba(112, 100, 255, .2); }
         }
         @keyframes rainbowTextGlow {
-            0%, 100% { color: #fff0f7; text-shadow: 0 0 5px #ff3782, 0 0 13px rgba(255,55,130,.65); }
-            25% { color: #fff8dc; text-shadow: 0 0 5px #ffc237, 0 0 13px rgba(255,194,55,.65); }
-            50% { color: #e2fffb; text-shadow: 0 0 5px #37f5dc, 0 0 13px rgba(55,245,220,.65); }
-            75% { color: #eceaff; text-shadow: 0 0 5px #7064ff, 0 0 13px rgba(112,100,255,.65); }
+            0%, 100% { text-shadow: 0 0 3px rgba(255,55,130,.48); }
+            25% { text-shadow: 0 0 3px rgba(255,194,55,.5); }
+            50% { text-shadow: 0 0 3px rgba(55,245,220,.5); }
+            75% { text-shadow: 0 0 3px rgba(112,100,255,.5); }
         }
-        @keyframes hudPulse {
-            0%, 100% { transform: translateY(0) scale(1); }
-            50% { transform: translateY(-1px) scale(1.012); }
+        @keyframes loadingRainbow {
+            to { background-position: 200% 50%; }
         }
-        .main-nav, .simulation-clock, .diagnostic-legend,
-        #weatherStationLayer .weather-station-display,
-        #stormLabelsLayer, .dg.ac {
-            animation: rainbowHudGlow 7s ease-in-out infinite;
+        /* Keep continuously animated effects off the full-frame/station-label
+           layers; small HUD elements animate shadows only (no filter repaint). */
+        .main-nav, .simulation-clock, .diagnostic-legend {
+            animation: rainbowHudGlow 8s linear infinite;
         }
-        .main-nav h1, .simulation-clock, .diagnostic-legend,
-        #stormLabelsLayer, .dg.ac .property-name {
-            animation: rainbowTextGlow 7s ease-in-out infinite;
+        .main-nav h1, .simulation-clock, .diagnostic-legend {
+            animation: rainbowTextGlow 8s linear infinite;
         }
+        #loadingScreen > div:first-child {
+            background: linear-gradient(100deg, #ff3b86, #ffbf3b, #55e7d0, #7280ff, #ff3b86) !important;
+            background-size: 200% 100% !important;
+            animation: loadingRainbow 3s linear infinite;
+            box-shadow: 0 0 12px rgba(119, 114, 255, .55);
+        }
+        #loadingScreen > div:last-child {
+            text-shadow: 0 0 4px #ff55ae, 0 0 8px rgba(64, 220, 255, .7);
+        }
+        #loadingScreen { outline: 1px solid rgba(106, 230, 255, .5); }
         @media (prefers-reduced-motion: reduce) {
             .main-nav, .simulation-clock, .diagnostic-legend,
-            #weatherStationLayer .weather-station-display, #stormLabelsLayer, .dg.ac,
-            .main-nav h1, .dg.ac .property-name { animation: none; }
+            .main-nav h1, #loadingScreen > div:first-child { animation: none; }
         }
 
         .main-nav { zoom: 0.88; }
