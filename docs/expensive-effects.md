@@ -1156,3 +1156,54 @@ assertions became "slot, or early on a drained queue"), and `tests/check-bloom-f
 where the skip branch changed shape. The same 10 pre-existing failures on `main` remain; the 40
 `tests/gpu-*` and `smoke-app-headless` need `playwright-core` and `@sparticuz/chromium`, which
 this environment does not have.
+
+## Round 14 — the two per-frame costs that ignored every quality setting (build 2026-12-20.57)
+
+The report was one line, after the questions were answered: **laggy mostly from lightning, on a
+phone, and turning the HDR render scale down did not help.** That last part is the useful one.
+A quality setting that changes nothing is not a slow device - it is a cost that never read the
+setting.
+
+**Bloom was sized from the canvas, never from the render scale.** `createBloomFBOs()` built the
+pyramid from `canvas.width * bloomRenderScale`, so `hdrQuality` - the setting the Performance
+panel offers first, and the one every "make it faster" answer points at - had no effect on the
+single biggest full-screen effect in the frame: about 2.7x its base resolution over twenty-two
+draws at 16 bytes a pixel, and *forced* by lightning on every second frame of a flash. Dropping
+HDR to 60 % shrank the scene pass and left bloom exactly as expensive as before, which is what
+"lower resolution did not help" looks like from the inside. The pyramid now follows the smaller
+of Bloom Quality and the HDR target **actually allocated** (so the ladder step-down for devices
+that cannot render the requested scale counts too), clamped so a supersampled 150-200 % target
+does not make the glow coarser. At HDR 60 % that is 36 % of the pyramid's pixels, and
+`bloomScale { qualityScale, baseScale, tracksHdr }` in the report plus a `(base 60%)` note in the
+quality readout says which scale is in force.
+
+**A strike could start an mp3 decode.** Thunder preloads one file at a time from three seconds
+after the load, but `soundThunder()` used to `loadSound()` the *randomly chosen variant* from
+inside the strike, so any strike that landed before that variant had been preloaded started a
+fetch + `decodeAudioData` on the frame the bolt was drawn. That is tens of milliseconds on a
+main thread that is already busy, and Safari decodes audio on the main thread outright. It is
+also invisible to every render-quality lever: it is a one-off per strike, on the strike. Strikes
+now play only from a pool of already-decoded buffers, choosing any decoded variant of the right
+family (cg for cloud-to-ground, cc for cloud-to-cloud) when their first choice is not ready, and
+staying silent rather than starting work. The preloader remains the only loader; it was already
+one file at a time.
+
+**Where this leaves the profile.** The sandbox can now boot a real browser with WebGL2
+(Chromium from `@sparticuz/chromium`, plus stub NSS libraries so it links; `EXT_disjoint_timer_query`
+is absent, so GPU stage timings are not available). It cannot run this app's display chain:
+ANGLE's translator refuses `realisticDisplayShader.frag` with *"Too many temporary registers
+required to compile shader"*, so `mainScript()` aborts at the required program and there is still
+no headless profile of the scene pass. What the harness did establish is that the app boots,
+loads every shader, and fails only at that compile - worth recording so the next round does not
+rebuild it from scratch.
+
+**Checks.** `tests/check-bloom-follows-render-scale.js` (new, 6 checks) pins the ratio (from
+`hdrFBO`, clamped to ≤ 1 and ≥ 0.25), the `min()` with Bloom Quality, the size that follows it, the
+absence of the canvas-only form, the device step-down being what is followed, the quadratic
+saving modelled on the real pyramid (36 % at 60 %), the rebuild order in `applyRenderQuality`, and
+the report/readout fields. `tests/check-thunder-never-decodes-on-strike.js` (new, 4 checks) pins
+that `soundThunder` contains no `loadSound`, `fetch` or `decodeAudioData`, that the pool is filled
+by `loadSound`, that family selection is unchanged, and that the acoustic delay, sim-speed
+correction and distance gain all survived. The same 10 pre-existing failures remain; the 40
+`tests/gpu-*` and `smoke-app-headless` need `playwright-core` and `@sparticuz/chromium`, which are
+installed here now but still cannot compile the display shader.
