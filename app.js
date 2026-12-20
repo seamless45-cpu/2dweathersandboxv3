@@ -6762,6 +6762,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     graphicsContextLost = true;
     clearGpuFrameFences();
+    pendingLightningUpload = null; // a banded artwork upload cannot continue into a dead context
     resetWeatherBalloonReadback();
     if (tornadoGate) tornadoGate.dispose();
     if (typeof resetTornadoScanPool === 'function') resetTornadoScanPool();
@@ -6874,8 +6875,54 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(gl.getUniformLocation(postProcessingProgram, 'exposure'), guiControls.exposure);
   }
 
+  /*
+   * dat.gui's .listen() is a per-frame DOM writer.
+   *
+   * listen() pushes a controller into that GUI's list, and dat.gui then runs its own
+   * requestAnimationFrame loop that calls updateDisplay() on every controller in the
+   * list, every frame, forever - unconditionally writing input.value (and, for
+   * sliders, the fill's style) whether or not the value moved. This app listens to 37
+   * controllers, most of them status labels and settings that change a handful of
+   * times per session, so that loop was 37-odd DOM writes and the style recalculation
+   * that follows, on every single frame. It never appears in an app profile because
+   * it is dat.gui's own animation-frame task, not draw()'s.
+   *
+   * So listen() is patched once, here, to wrap the controller's updateDisplay with a
+   * value memo: dat.gui asks, this answers "unchanged", and nothing touches the DOM.
+   * The DOM still updates on the first frame after a value actually changes, which is
+   * the same frame the unpatched loop would have updated it.
+   */
+  function installDatGuiListenMemo(library)
+  {
+    const prototype = library && library.GUI && library.GUI.prototype;
+    if (!prototype || typeof prototype.listen !== 'function' || prototype.__listenMemoInstalled)
+      return false;
+    const originalListen = prototype.listen;
+    prototype.listen = function (controller) {
+      if (controller && typeof controller.updateDisplay === 'function' &&
+          typeof controller.getValue === 'function' && !controller.__listenMemoInstalled) {
+        controller.__listenMemoInstalled = true;
+        const originalUpdateDisplay = controller.updateDisplay;
+        let lastValue;
+        let haveValue = false;
+        controller.updateDisplay = function () {
+          const value = controller.getValue();
+          if (haveValue && value === lastValue)
+            return controller;
+          haveValue = true;
+          lastValue = value;
+          return originalUpdateDisplay.call(controller);
+        };
+      }
+      return originalListen.call(this, controller);
+    };
+    prototype.__listenMemoInstalled = true;
+    return true;
+  }
+
   function setupDatGui(strGuiControls)
   {
+    installDatGuiListenMemo(dat);
     datGui = new dat.GUI();
     let parsedGuiControls = {};
     try {
@@ -10860,8 +10907,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.48'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.48')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.49'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.49')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11913,15 +11960,62 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return totalWeight > 0 ? clamp(weightedSum / totalWeight, 0.05, 0.95) : 0.5;
   }
 
+  /*
+   * Bolt artwork goes up in bands, not in one call.
+   *
+   * A tile is 1600 x 3200 RG8 on a phone and 2500 x 5000 on a desktop: 5 to 12.5 MB
+   * of pixels. Uploading that in a single texImage2D from a JS array, then building
+   * the whole mip chain with generateMipmap, is tens of milliseconds. It also does
+   * not happen inside draw(): the worker's message arrives as its own task between
+   * two animation frames, so no profiler section and no CPU timer can attribute it,
+   * and what the user sees is "a lag spike every few seconds" for as long as the
+   * tiles are still arriving.
+   *
+   * So: allocate the full-size texture with no data, then pour it in one band per
+   * rendered frame (LIGHTNING_UPLOAD_BAND_BYTES at a time), and only build the mips
+   * and mark the tile ready when the last band has landed. The display clamps to the
+   * newest *ready* tile, so a half-filled texture is never sampled, and the total
+   * cost is unchanged - it is simply spread over ~20 frames instead of landing on
+   * one.
+   */
+  const LIGHTNING_UPLOAD_BAND_BYTES = 262144;
+  let pendingLightningUpload = null;
+
   function generateLightningTexture(i, artwork)
   {
     originalBoltBottomUs[i] = findBoltBottomU(artwork, 1);
     // RG: upstream return coverage and raw leader intensity; no legacy art.
     gl.bindTexture(gl.TEXTURE_2D, lightningTextures[i]);
+    // Allocate the whole level without touching a single byte: no copy, no mip work.
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, artwork.width, artwork.height, 0, gl.RG, gl.UNSIGNED_BYTE, null);
+    const rowBytes = artwork.width * 2;
+    pendingLightningUpload = {
+      index : i,
+      artwork,
+      rowBytes,
+      bandRows : Math.max(1, Math.floor(LIGHTNING_UPLOAD_BAND_BYTES / rowBytes)),
+      nextRow : 0
+    };
+  }
+
+  // One band per frame. Returns true when a band was uploaded, so a caller can tell
+  // whether an upload is still in progress.
+  function pumpLightningTextureUpload()
+  {
+    const job = pendingLightningUpload;
+    if (!job)
+      return false;
+    const {artwork, rowBytes, bandRows} = job;
+    const rows = Math.min(bandRows, artwork.height - job.nextRow);
+    gl.bindTexture(gl.TEXTURE_2D, lightningTextures[job.index]);
     // Use tight packing for any artwork width. Restore shared unpack state afterwards.
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, artwork.width, artwork.height, 0, gl.RG, gl.UNSIGNED_BYTE, artwork.data);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, job.nextRow, artwork.width, rows, gl.RG, gl.UNSIGNED_BYTE,
+                     artwork.data.subarray(job.nextRow * rowBytes, (job.nextRow + rows) * rowBytes));
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    job.nextRow += rows;
+    if (job.nextRow < artwork.height)
+      return true;
     // Mips filter thin channels to the actual HDR pixel footprint at each zoom.
     // The RG8 mip chain costs roughly 33.3 MB per desktop bolt.
     gl.generateMipmap(gl.TEXTURE_2D);
@@ -11930,6 +12024,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     configureLightningAnisotropy(gl);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    lightningTexturesReady = job.index + 1;
+    pendingLightningUpload = null;
+    return true;
   }
 
 
@@ -11981,6 +12078,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     if (performance.now() - lightningTextureLastStart < 1000)
       return;                          // one tile a second: this is not what loading is for
+    if (pendingLightningUpload)
+      return;                          // the previous tile is still going up in bands
 
     const job = nextLightningJob();
     if (!job)
@@ -11989,14 +12088,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.48');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.49');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
     };
     lightningGeneratorWorker.onmessage = event => {
+      // Starts the banded upload; lightningTexturesReady is bumped by the last band
+      // (pumpLightningTextureUpload), so the display never samples a half-filled tile.
       generateLightningTexture(job.index, event.data);
-      lightningTexturesReady = job.index + 1;
       stop();
     };
     // A worker that dies takes every lightning channel with it - there is nothing
@@ -12043,6 +12143,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   }
+  // What the display binds while no tile is ready yet. Tile 0 used to serve, because
+  // it was the same 1x1 empty pixel until its artwork arrived. Now that a tile is
+  // allocated at full size and then filled band by band, tile 0 spends a few frames
+  // as uninitialized texture memory, so the empty pixel gets a texture of its own.
+  const lightningPlaceholderTexture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, lightningPlaceholderTexture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, 1, 1, 0, gl.RG, gl.UNSIGNED_BYTE, emptyLightningTexturePixel);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   // Nothing is generated while the loading screen is up: the first tile is asked
   // for once the simulation is running (see the draw loop), and the rest after it
   // as the strike windows come round.
@@ -14676,13 +14787,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const vectorsActiveNow = cam.curZoom / sim_res_x > 0.003 && displayVectorField !== 0.0;
       const singleMrtNow = !hasLightningCoverage && !hasLightningBloom;
       const canSplitSubsurface = !SETUP_MODE && hasValidBand && simBottomPx > 0 && simBottomPx < bandTopPx && cursorType === 0;
+      // Artwork still arriving: one band per frame (see pumpLightningTextureUpload).
+      pumpLightningTextureUpload();
       const wantedLightningTexNum = Math.floor(iterNum / 400) % numLightningTextures;
       if (wantedLightningTexNum >= lightningTexturesReady)
         startLightningTextureWorker();
-      const lightningTexNum = Math.min(wantedLightningTexNum, Math.max(lightningTexturesReady - 1, 0));
+      // Only a *completed* tile is ever sampled. With the banded upload, tile 0 spends
+      // its first frames as uninitialized memory, so while nothing is ready at all the
+      // 1x1 placeholder is bound instead (see lightningPlaceholderTexture).
+      const lightningTexReady = lightningTexturesReady > 0;
+      const lightningTexNum = lightningTexReady
+        ? Math.min(wantedLightningTexNum, lightningTexturesReady - 1) : 0;
 
       gl.activeTexture(gl.TEXTURE7);
-      gl.bindTexture(gl.TEXTURE_2D, lightningTextures[lightningTexNum]);
+      gl.bindTexture(gl.TEXTURE_2D, lightningTexReady ? lightningTextures[lightningTexNum] : lightningPlaceholderTexture);
       gl.activeTexture(gl.TEXTURE8);
       gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
       gl.activeTexture(gl.TEXTURE9);
@@ -15949,7 +16067,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.48');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.49');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

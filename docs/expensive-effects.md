@@ -760,3 +760,81 @@ check was comparing -1 with -1; it now selects the real loop and passes 11/11.
 **Caveat.** No browser or GPU in this environment, so none of this is a measured FPS
 claim: the frame interval, the skip counts and the widening are all now visible in the
 report, which is the only way to confirm on the device that produced the table above.
+
+### Update 2026-12-20 (round 7): the hitches that were never in the JavaScript
+
+Every previous round optimised draw(). The `.47` report had already made that suspect:
+43.2 ms frames around 1.7 ms of CPU and ~16 ms of GPU, with no disjoint samples and only
+two frames over 2× the median. Round 6 closed the fence gate (the frames the app itself
+was declining); round 7 went looking for the rest, and found three sources that a profile
+of the frame's JavaScript cannot see at all, because none of them runs inside draw():
+
+**(1) The browser was compositing the page over the canvas on every frame.** This is
+invisible to every timer in the app and is the most expensive thing found in five rounds:
+
+| CSS | what it costs per frame |
+| --- | --- |
+| `.main-nav { position: fixed; backdrop-filter: blur(10px) }` | a full-width fixed bar over the canvas: the canvas region behind it is re-sampled and re-blurred **every frame** |
+| `.storm-cell-label { backdrop-filter: blur(4px) }` × up to 12 | same, under elements that are *moved* every frame by `renderStormLabels()` |
+| `.cape-hover-tooltip`, `.performance-tooltip`, `.weather-station-menu-hint`, `.diagnostic-legend`, `.display-mode-toast` | same, whenever visible |
+| `.main-nav, .simulation-clock, .diagnostic-legend { animation: rainbowHudGlow 8s infinite }` and `text-shadow` version on `.main-nav h1` | `box-shadow` and `text-shadow` are **paint** properties: animating them repaints those elements on every animation frame, forever |
+| `body { animation: liveWeatherBackdrop 34s infinite }` animating `background-position` and `background-color`, with `background-attachment: fixed` | a full-viewport repaint on every frame, behind an opaque fixed canvas, i.e. entirely wasted |
+
+Fixes: every `backdrop-filter` over the canvas is gone and the translucency is a darker
+flat fill (`rgba(6,14,26,.62)` for the nav, `rgba(0,0,0,.75)` for tooltips, `rgba(10,18,30,.86)`
+for storm labels) — the same reading, painted once. The rainbow HUD glow stays as a
+*static* pink/violet `box-shadow` + `text-shadow` (`body.simulation-started { animation: none }`
+stops the backdrop drift the moment the canvas opens; the landing page keeps it, where it
+is the thing you are looking at). Storm labels get `will-change: transform`. The only
+remaining infinite animation is the loading strip, which is a different phase.
+
+**(2) dat.gui was writing the whole panel to the DOM every frame.** `listen()` puts a
+controller in a list that dat.gui's own `requestAnimationFrame` loop walks once per frame,
+calling `updateDisplay()` — which writes `input.value` unconditionally (and, for sliders,
+the fill's style). This app listens to **37** controllers, almost all of them status
+labels and settings that change a handful of times per session: 37-odd DOM writes plus the
+style recalculation they cause, on every frame, from a task that is not draw(). Fixed by
+patching `dat.GUI.prototype.listen` once (`installDatGuiListenMemo`) to wrap each listened
+controller's `updateDisplay` in a value memo: dat.gui still asks every frame, the memo
+answers "unchanged" and nothing touches the DOM. The DOM still updates on the frame the
+value actually changes.
+
+**(3) The bolt artwork upload was a 5-12.5 MB hitch between two frames.** A tile is
+1600×3200 RG8 on a phone (5 MB) and 2500×5000 on a desktop (12.5 MB). The worker returns
+it as its own task, so the old `generateLightningTexture` did the whole `texImage2D` of
+that array plus a full `generateMipmap`, tens of milliseconds, *between* animation frames:
+unattributable in the profiler, visible as a periodic hitch while the tiles arrive. Now
+the level is allocated with `null` data and filled one band per rendered frame
+(`LIGHTNING_UPLOAD_BAND_BYTES = 262144` per `texSubImage2D`, from views on the worker
+buffer, no copies); the mip chain and `lightningTexturesReady` happen on the last band, so
+a half-filled tile is never sampled. While nothing is ready at all the display binds a
+1×1 placeholder texture instead of tile 0 — with a banded upload, tile 0 spends a few
+frames as uninitialized texture memory, which is exactly what you do not want to sample.
+A second tile is never started while one is banding, and context loss drops the upload.
+
+**Checks.** `tests/check-frame-hitches.js` (new, 13 checks) is the contract for all three:
+no `backdrop-filter` declaration anywhere in the stylesheet (comments stripped first), the
+`simulation-started` gate that stops the body animation, no animation of any paint-only
+property outside the loading screen, the canvas itself unfiltered/unfaded/unblended, the
+static glow present, the dat.gui memo installed before the GUI is built and — executed
+against a stand-in library — 60 idle frames writing the DOM once and a real change writing
+once more, plus the whole banded-upload contract (allocation with `null`, per-band
+`subarray`, ready only after the mips, pumped once per frame before the display binds the
+tile, one upload in flight, context loss drops it). Three existing checks were updated
+where the decision changed and the old pin was the thing being fixed:
+`check-niels747-ui.js` (nav: flat fill + shadow, no live blur),
+`check-lightning-bolt.js` (banded upload, placeholder binding) and
+`check-gpu-portability.js` (tight-packing now straddles a `texSubImage2D` band).
+
+**Caveats.** No browser or GPU here, so none of this is a measured FPS claim: the
+compositor items are properties of the CSS (a blur or an animated shadow over a repainting
+canvas cannot be free), the dat.gui item is a property of the library's loop (visible in
+`libraries/dat.gui.min.js`), and the upload item is a property of the call sequence. What
+the next report should show is the same GPU totals with the frame interval no longer
+carrying tens of milliseconds that belong to neither the CPU nor a GPU stage.
+
+**Not done, deliberately.** Weather-station markers are still positioned with `left`/`top`
+(one layout per station per frame); switching them to `transform` would make them
+composite-only, but it changes label anchoring and there were no stations in the profile
+that prompted this round. The sounding graph and the balloon/station panels are already
+change-gated and idle when closed.
