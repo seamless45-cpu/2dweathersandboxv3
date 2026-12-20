@@ -582,3 +582,44 @@ this round deletes behaviour rather than adding it.
   lever lists) no longer recommend a preset; the levers there are the same sliders by
   name.
 - Build bumped `2026-12-20.45` → `2026-12-20.46` in all 20 references.
+
+## December 20, 2026 (round 5: per-frame GPU probe budget, always-on spike readout, build .47)
+
+The report is still "constant lag spikes", and no device can be profiled from here, so
+this round went at the one class of per-frame work that is invisible in a CPU profile and
+scales with GPU load: synchronous round trips to the GPU process, plus the measurement
+that makes the next report answerable.
+
+- **Four GPU-status round trips per frame became one.** Chromium answers every WebGL
+  query and fence status synchronously. The frame loop asked for the lightning-activity,
+  precipitation-feedback and bloom-brightness predicates on *every* frame, plus the
+  lightning event gate's query status — four round trips, each of which is cheap when the
+  GPU process is idle and can stall for milliseconds when it is not (and in a storm it is
+  never idle). Every one of those results latches and is consumed on a later frame anyway,
+  so they are now spread over a four-frame cycle (`gpuProbeDue(slot)`): at most one per
+  rendered frame. The event gate's `poll()` grew a `probe` switch so its query status is
+  only read on slot 0; a latched hit stays latched, so no event is lost. Nothing about
+  what the predicates decide changes — only how often the CPU waits on the GPU process.
+- **The frame-fence drain stays per-frame, deliberately.** It is the backpressure that
+  stops a slow GPU from building a multi-hundred-millisecond command queue, and it has to
+  know the fence state to decide whether to render at all. Cutting it would trade spikes
+  for unbounded latency.
+- **Slow Frames (60) in the Current Performance panel.** A 60-slot ring of *presented*
+  frame intervals (recorded in `draw()` only for frames that actually render, so cap and
+  fence skips are excluded; gaps over 2 s — tab switches, debugger pauses, load — are not
+  recorded at all) is summarised once a second as
+  `n slow / x ms worst`, where *n* counts frames over 2x the window median. The row is
+  colour-coded green/amber/red. This is the measurement the last two rounds lacked: with
+  it, "constant lag spikes" separates into (a) a frame cost that is simply too high,
+  (b) periodic work that keeps landing on a frame, or (c) single hitches. `?gpuProfile=1`
+  is no longer required to tell them apart.
+- **Checks:** `tests/check-gpu-probe-budget.js` (new, 14 checks) pins the four-frame probe
+  cycle, that every per-frame query-status read is behind its slot, that the gate's status
+  read honours the `probe` switch and stays latched, that the ring keeps the newest 60
+  frames, ignores gaps over 2 s, needs four samples before reporting, and that recording
+  happens in `draw()` for rendered frames rather than on the one-second timer. The 12
+  pre-existing `check-*` failures on `main` are unchanged and unrelated.
+- **Caveats:** no GPU or browser here, so the round-trip reduction is a property of the
+  call graph, not a measured FPS win; whether it removes *the* spikes on a given device is
+  what Slow Frames will now say.
+- Build bumped `2026-12-20.46` → `2026-12-20.47` in all 20 references.

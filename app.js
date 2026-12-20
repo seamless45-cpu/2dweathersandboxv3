@@ -1753,10 +1753,13 @@ function createLightningEventGate(gl, program, framebuffer, vao)
     setRestoreDefaults(vaoBind, viewport) {
       defaultRestoreState = { vao: vaoBind, viewport };
     },
-    poll(currentGeneration, due) {
+    poll(currentGeneration, due, probe = true) {
       if (generation !== currentGeneration) reset(currentGeneration);
       if (!supported) return due;
-      if (query && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+      // Answering a query status is a synchronous round trip to the GPU process, so the
+      // caller decides which frames are worth one (see gpuProbeDue). A latched `ready`
+      // stays latched, so nothing is lost by asking later.
+      if (query && probe && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
         const found = gl.getQueryParameter(query, gl.QUERY_RESULT);
         gl.deleteQuery(query); query = null;
         if (found) ready = true;
@@ -3409,6 +3412,74 @@ let tornadoSteerPool = null;
 let stationReadbackPool = null;
 const MAX_IN_FLIGHT_GPU_FRAMES = 2;
 let gpuFrameFences = [];
+
+// Every WebGL query and fence status is answered synchronously through the GPU
+// process, and each of those round trips can stall for milliseconds exactly when the
+// GPU is busy - which, in a storm, is every frame. None of the answers is needed
+// *this* frame: the three event predicates (lightning activity, precipitation
+// feedback, bloom brightness) latch their result for later frames anyway, and the
+// lightning event gate only decides whether a slot readback is worth requesting. So
+// the probes are spread over a fixed cycle - at most one per rendered frame instead
+// of three or four - which removes most of the per-frame round trips without changing
+// what any of them decides.
+const GPU_PROBE_SLOTS = 4;
+function gpuProbeDue(slot)
+{
+  return frameNum % GPU_PROBE_SLOTS === slot;
+}
+
+// Always-on frame-interval ring for the Current Performance panel.
+//
+// The profiler's drop summary (docs/expensive-effects.md) only exists while
+// ?gpuProfile=1 is on, which is no help to someone reporting "constant lag spikes"
+// from a normal session. Sixty rendered frames is one second at 60 fps: enough to see
+// whether the spikes are every frame, every second, or once per storm, and cheap
+// enough to keep on. A gap longer than FRAME_INTERVAL_IGNORE_MS is a tab switch, a
+// load stall or a debugger pause rather than a spike, and is not recorded.
+const FRAME_INTERVAL_SAMPLES = 60;
+const FRAME_INTERVAL_IGNORE_MS = 2000;
+const frameIntervals = new Float64Array(FRAME_INTERVAL_SAMPLES);
+let frameIntervalCount = 0;
+let frameIntervalNext = 0;
+let previousFrameTimestamp = -1;
+
+function recordFrameInterval(frameTimestamp)
+{
+  const previous = previousFrameTimestamp;
+  previousFrameTimestamp = frameTimestamp;
+  if (previous < 0 || !Number.isFinite(frameTimestamp))
+    return;
+  const interval = frameTimestamp - previous;
+  if (!(interval > 0) || interval > FRAME_INTERVAL_IGNORE_MS)
+    return;
+  frameIntervals[frameIntervalNext] = interval;
+  frameIntervalNext = (frameIntervalNext + 1) % FRAME_INTERVAL_SAMPLES;
+  if (frameIntervalCount < FRAME_INTERVAL_SAMPLES)
+    frameIntervalCount++;
+}
+
+// Median, how many frames were more than 2x / 3x that median, and the worst frame.
+// A steady 18 ms with one 240 ms frame and 18 ms with forty 45 ms frames are
+// different bugs; the median alone cannot tell them apart.
+function summariseFrameIntervals()
+{
+  const count = frameIntervalCount;
+  if (count < 4)
+    return null;
+  const sorted = frameIntervals.slice(0, count).sort();
+  const medianMs = sorted[Math.floor(count / 2)];
+  if (!(medianMs > 0))
+    return null;
+  let over2x = 0;
+  let over3x = 0;
+  for (let i = 0; i < count; i++) {
+    if (sorted[i] > medianMs * 2)
+      over2x++;
+    if (sorted[i] > medianMs * 3)
+      over3x++;
+  }
+  return {samples : count, medianMs, over2x, over3x, worstMs : sorted[count - 1]};
+}
 // Tornadoes ride the steering wind like real funnels: a 1-column readback of
 // the horizontal wind just below the parent cloud base refreshes every few
 // iterations, and the funnel drifts with it until the next sample.
@@ -4131,6 +4202,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       (guiControls.fxaaEnabled ? ' / FXAA' : '') +
       (guiControls.temporalAAEnabled ? ' / TAA' : '');
 
+    // How many of the last 60 rendered frames were more than 2x the median, and the
+    // worst of them. This is the readout that distinguishes "one hitch" from
+    // "constant lag spikes" without asking for ?gpuProfile=1.
+    const frameDropSummary = summariseFrameIntervals();
+    currentPerformanceReadouts.slowFrames = frameDropSummary
+      ? frameDropSummary.over2x + ' slow / ' + Math.round(frameDropSummary.worstMs) + ' ms worst'
+      : '--';
+
     const performanceLevel = fps >= 50 ? 'good' : fps >= 30 ? 'warn' : 'poor';
     const performanceLabel = performanceLevel == 'good' ? 'Good' : performanceLevel == 'warn' ? 'Fair' : 'Low';
     currentPerformanceReadouts.overall = performanceLabel;
@@ -4147,6 +4226,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     currentPerformanceReadoutControllers.fps.domElement.closest('li').dataset.level = performanceLevel;
     currentPerformanceReadoutControllers.frameTime.domElement.closest('li').dataset.level = timeLevel;
     currentPerformanceReadoutControllers.simulationRate.domElement.closest('li').dataset.level = performanceLevel;
+    currentPerformanceReadoutControllers.slowFrames.domElement.closest('li').dataset.level =
+      !frameDropSummary ? 'good' : frameDropSummary.over3x > 0 ? 'poor' : frameDropSummary.over2x > 0 ? 'warn' : 'good';
     currentPerformanceReadoutControllers.renderQuality.domElement.closest('li').dataset.level =
       guiControls.superSharpDetail ? 'poor' :
       guiControls.hdrQuality == '50%' ? 'good' :
@@ -7498,6 +7579,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       frameTime: '--',
       simulationRate: '--',
       renderQuality: '--',
+      slowFrames: '--',
       overall: '--',
     };
     currentPerformanceReadoutControllers = {};
@@ -7506,6 +7588,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       frameTime: 'Frame Time',
       simulationRate: 'Simulation Rate',
       renderQuality: 'Render Quality',
+      slowFrames: 'Slow Frames (60)',
       overall: 'Overall',
     };
     for (const [key, label] of Object.entries(currentPerformanceLabels)) {
@@ -10724,8 +10807,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.46'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.46')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.47'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.47')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11853,7 +11936,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.46');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.47');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13389,18 +13472,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     }
 
+    // This frame will actually render, so its spacing is what the user sees. Frames
+    // skipped by the cap or the fence gate are not recorded, which is the point: the
+    // ring measures presented frames, not animation-frame callbacks.
+    recordFrameInterval(frameTimestamp);
+
     gpuProfiler.frame(frameNum);
     try {
 
     let motionBlurSimulationSteps = 0;
     let artificialAttemptedThisFrame = false;
-    if (lightActQueryPending && gl.getQueryParameter(lightActQuery, gl.QUERY_RESULT_AVAILABLE)) {
+    // Slot 1 of the GPU probe cycle (see gpuProbeDue): one query round trip per frame,
+    // not three. A result that arrives one or three frames later changes nothing here -
+    // the predicate stays latched until the next snapshot is requested.
+    if (lightActQueryPending && gpuProbeDue(1) && gl.getQueryParameter(lightActQuery, gl.QUERY_RESULT_AVAILABLE)) {
       lightningActiveDetected = Boolean(gl.getQueryParameter(lightActQuery, gl.QUERY_RESULT));
       lightActQueryPending = false;
       if (lightningActiveDetected)
         fireOrBuiltTransient = true;
     }
-    if (precipQueryPending && gl.getQueryParameter(precipQuery, gl.QUERY_RESULT_AVAILABLE)) {
+    if (precipQueryPending && gpuProbeDue(2) && gl.getQueryParameter(precipQuery, gl.QUERY_RESULT_AVAILABLE)) {
       precipFeedbackActiveDetected = Boolean(gl.getQueryParameter(precipQuery, gl.QUERY_RESULT));
       precipQueryPending = false;
     }
@@ -13980,8 +14071,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         if (completedLightning && completedLightning.generation !== lightningReadbackGeneration)
           completedLightning = null; // a simulation reset superseded this snapshot
         gpuProfiler.cpuBegin('lightning event query poll');
+        // Slot 0 of the GPU probe cycle: the gate's answer only decides whether a slot
+        // readback is worth requesting, so it is asked on its own frame rather than every one.
         const lightningEventReady = lightningEventGate.poll(lightningReadbackGeneration,
-          lightningSoundDue || rodCaptureCheckDue || powerLineStrikeDue || superboltCheckDue);
+          lightningSoundDue || rodCaptureCheckDue || powerLineStrikeDue || superboltCheckDue,
+          gpuProbeDue(0));
         gpuProfiler.cpuEnd('lightning event query poll');
         if (lightningSoundDue || rodCaptureCheckDue || powerLineStrikeDue || superboltCheckDue) {
           gpuProfiler.cpuBegin('lightning event query request');
@@ -14641,7 +14735,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // saved off; alternate cached frames halve the expensive blur pyramid cost.
       if (!SETUP_MODE && (guiControls.bloomEnabled || lightningActiveForFrame) && !skipLightningBloomFrame) {
         if (bloomFBOs.length) {
-        if (bloomQueryPending && gl.getQueryParameter(bloomQuery, gl.QUERY_RESULT_AVAILABLE)) {
+        if (bloomQueryPending && gpuProbeDue(3) && gl.getQueryParameter(bloomQuery, gl.QUERY_RESULT_AVAILABLE)) {
           bloomDetectedBright = Boolean(gl.getQueryParameter(bloomQuery, gl.QUERY_RESULT));
           bloomQueryPending = false;
         }
@@ -15785,7 +15879,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.46');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.47');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

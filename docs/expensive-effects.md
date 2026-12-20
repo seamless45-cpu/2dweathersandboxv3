@@ -628,3 +628,50 @@ Note for future profiles: a high `over2xMedian` on a device that is already at H
 Render Scale 75% or lower means the display side is still over budget — the remaining
 levers are Bloom Quality/Bloom Effects, Spatial Upscaling 67%, then the simulation
 settings (Iterations per Frame, Auto FPS Target).
+
+### Update 2026-12-20 (round 5) — per-frame GPU round trips, and a spike readout that needs no flags
+
+**The probe budget.** Chromium answers every WebGL query and fence status *synchronously*
+through the GPU process. The frame loop used to ask for three or four of them every single
+frame, whether or not it needed the answer that frame:
+
+| ask | why it was per-frame | cost |
+|---|---|---|
+| `lightActQuery` availability | latches `lightningActiveDetected` | a round trip |
+| `precipQuery` availability | latches `precipFeedbackActiveDetected` | a round trip |
+| `bloomQuery` availability | latches `bloomDetectedBright` | a round trip |
+| `lightningEventGate` query | decides whether a slot readback is worth requesting | a round trip |
+| `gpuFrameFences` drain | GPU backpressure (kept — see below) | 1 round trip |
+
+A round trip is cheap when the GPU process is idle and can stall for milliseconds when it
+is not — which, in a storm, is precisely when this app asks. All four of the first group
+latch their result and are consumed on a later frame anyway (one frame of extra latency on
+a thunder rumble or a bloom gate is not observable), so they are now spread over a
+four-frame cycle with `gpuProbeDue(slot)`: at most **one** of them per rendered frame
+instead of four. The event gate takes a `probe` argument so the query status is only read
+on its own slot; a latched `ready` stays latched, so nothing is dropped. The fence drain
+stays per-frame on purpose: it is the backpressure that keeps a slow GPU from building a
+multi-hundred-millisecond command queue, and it must know the answer to decide whether to
+render at all. `tests/check-gpu-probe-budget.js` pins the cycle (one slot per frame, in
+order) and that no query-status poll is left unguarded.
+
+**Slow Frames in the Current Performance panel.** Every lag report so far has needed
+`?gpuProfile=1` and a manual report to say *what kind* of lag it was. The panel now keeps a
+60-frame ring of presented-frame intervals (recorded in `draw()` only for frames that
+actually render, so cap and fence skips are excluded, and ignoring gaps over 2 s, which are
+tab switches rather than spikes) and reports:
+
+`Slow Frames (60):  n slow / x ms worst`
+
+where *n* counts frames over **2×** the window's median and *x* is the worst interval in it.
+The row is colour-coded: green for none, amber for any 2× frame, red once a frame exceeds
+3×. Reading it:
+
+- **n steady and small, x ≈ median** — the device is simply at its frame cost; lower HDR
+  Render Scale / Bloom Quality or raise the cap.
+- **n climbing and resetting, x >> median** — periodic work: the one-second timers, the
+  lightning artwork worker, a readback landing, or the browser's own compositor.
+- **n = 0 with one large x** — a single hitch (shader compile, driver call, tab focus).
+
+This is measurement, not a fix: it is what makes the next report actionable, and it costs
+one `performance.now()` subtraction and a 60-slot typed array per frame.
