@@ -10653,8 +10653,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-19.40'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-19.40')
+    loadSourceFile('shaders/common.glsl?v=2026-12-19.41'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-19.41')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11778,7 +11778,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-19.40');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-19.41');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13449,7 +13449,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         }
       }
 
-      const noUserInputAdv = !leftMousePressed || inputType < 0;
+      // Flashlight (tool NONE, inputType 0) affects display only. Keep the
+      // user-input shader disabled for it instead of selecting the brush-capable
+      // variant while the mouse is held.
+      const noUserInputAdv = !leftMousePressed || inputType <= 0;
       const noAirplaneAdv = !airplaneMode || (!airplane.hasCrashed() && !zPressed);
       const noSoundingAdv = effectiveSoundingForcing() === 0;
       const noGlobalAdv = guiControls.globalDrying === 0 && guiControls.globalHeating === 0 && effectiveSoundingForcing() === 0;
@@ -15679,7 +15682,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-19.40');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-19.41');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
