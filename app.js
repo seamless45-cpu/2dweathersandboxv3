@@ -9884,39 +9884,41 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // Surface cell under a client point, or null. Uses the event's own coordinates: the per-frame
   // mouse cache is not refreshed by a touch tap.
-  function findSurfaceCellAtClientPoint(clientX, clientY)
+  function requestSurfaceCellAtClientPoint(clientX, clientY, onSpot)
   {
     const rect = canvas.getBoundingClientRect();
     const simX = screenToSimX(clientX - rect.left);
     const simY = screenToSimY(clientY - rect.top);
     if (!Number.isFinite(simX) || !Number.isFinite(simY))
-      return null;
+      return false;
     const simXpos = clamp(Math.floor(clamp(simX, 0, 0.999999) * sim_res_x), 0, sim_res_x - 1);
     const simYcell = clamp(Math.floor(clamp(simY, 0, 0.999999) * sim_res_y), 0, sim_res_y - 1);
-    const simYpos = findSimYposAboveSurfaceAt(simXpos, simYcell);
-    if (!Number.isInteger(simYpos) || simYpos < 0 || simYpos >= sim_res_y)
-      return null;
-    return { x: simXpos, y: simYpos };
+    requestTerrainColumn(simXpos, (surfaceCell, column) => {
+      if (surfaceCell < 0)
+        return;
+      // Match the old surface lookup: preserve an air click above ground, or
+      // move a click inside terrain to the first air cell above the surface.
+      const y = column[simYcell * 4 + 1] > 0 ? simYcell : Math.min(surfaceCell + 1, sim_res_y - 1);
+      onSpot({ x: simXpos, y });
+    });
+    return true;
   }
 
   function placeWeatherStationAtClientPoint(clientX, clientY)
   {
-    const spot = findSurfaceCellAtClientPoint(clientX, clientY);
-    if (spot)
+    return requestSurfaceCellAtClientPoint(clientX, clientY, (spot) => {
       weatherStations.push(new Weatherstation(spot.x, spot.y)); // add weather station
-    return true;
+    });
   }
 
   function placeWeatherBalloonAtClientPoint(clientX, clientY)
   {
-    const spot = findSurfaceCellAtClientPoint(clientX, clientY);
-    if (!spot)
-      return false;
-    const balloon = new WeatherBalloon(spot.x, spot.y);
-    balloon.setHidden(!displayWeatherStations);
-    weatherBalloons.push(balloon);
-    balloon.record(readBalloonSample(spot.x, spot.y)); // launch reading at the ground
-    return true;
+    return requestSurfaceCellAtClientPoint(clientX, clientY, (spot) => {
+      const balloon = new WeatherBalloon(spot.x, spot.y);
+      balloon.setHidden(!displayWeatherStations);
+      weatherBalloons.push(balloon);
+      // Avoid a synchronous one-pixel GPU read on the placement click; the next batched balloon snapshot supplies live data.
+    });
   }
 
   function placeTornadoAtClientPoint(clientX, clientY)
@@ -10601,8 +10603,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-19.38'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-19.38')
+    loadSourceFile('shaders/common.glsl?v=2026-12-19.39'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-19.39')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11726,7 +11728,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-19.38');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-19.39');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -15627,7 +15629,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-19.38');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-19.39');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
