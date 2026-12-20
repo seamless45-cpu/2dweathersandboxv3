@@ -29,7 +29,8 @@ const code=['frameRateFromIntervals','measureAnimationFrameCeiling','maximumFram
  assert.equal(context.maximumFrameRateValue('60'),60);
  assert.equal(auto(10,60,'120',240,60),11); // auto-step ceiling follows the render cap
  assert(auto(10,30,'120',240,60)<10); // if GPU falls below cap, auto adjust backs off
- assert.equal(auto(10,30,'120',240,30),11); // lower cap is treated as achievable target
+ assert.equal(auto(10,30,'120',240,30),10); // 10% safety margin at the render cap
+ assert.equal(auto(10,40,'120',240,60),7); // sharp backoff when sustained load drops below the safe target
  assert.match(s,/function draw\(frameTimestamp\)/);
  assert.match(s,/const renderCap = maximumFrameRateValue\(guiControls\.maxFrameRate\)/);
  assert.match(s,/frameTimestamp \+ 0\.5 < nextRenderFrameAt/);
