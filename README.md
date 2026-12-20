@@ -142,8 +142,6 @@ Weather stations estimate cloud cover from a batched sample of the liquid cloud-
 
 Natural lightning uses the cloud-density precipitation trigger; the optional charge-separation and charge-particle systems have been removed. Artificial lightning and lightning rods remain available. Lightning feedback is sampled less often to reduce driver stalls; thunder, rod counts and camera shake may be delayed or may miss short-lived strikes at high simulation speeds.
 
-A strike's glow used to arrive as white rectangles hugging the channel: the bright pass extracted an unbounded 60,000-unit stroke at 2% (a thousand times white), every coarser bloom mip was added at full weight, and the upsample kernel had no diagonal taps. Since build 2026-12-20.53 the extraction is capped, each coarser mip is added at a reduced weight and the upsample is a 3x3 tent, so the halo is graded and round instead of a saturated plateau shaped like the pyramid's texel grid.
-
 The realistic channel is drawn from a fixed-resolution bolt tile, so zooming in magnifies it: the close-up path in the display shader restores the artwork's own edge and adds filament structure at a constant on-screen scale, which keeps the channel's silhouette identical at every zoom instead of letting it soften into a ribbon as it grows.
 
 Tornado updraft forcing is bounded and vortices respect the horizontal-wrap setting at domain edges. Tornadoes remain an approximate 2D model, not a full 3D simulation.
@@ -305,7 +303,6 @@ node tests/check-realistic-variant-keys.js # realistic display keys: urban/runwa
 node tests/check-tool-drag-and-strike-spikes.js # round 8: GPU downloads only on a drained queue (starvation-guarded), no native drag/selection on the canvas, pointer coalescing, no bloom pyramid for a merely selected tool
 node tests/check-lightning-strike-hitches.js # round 9: one post-processing program (no strike-time compile), held lightning coverage state, loader drains display variants, per-strike frame accounting
 node tests/check-frame-drops-and-zoom-detail.js # round 10: cap jitter allowance, no cap at or above the display rate, idle-time readout, close-up channel reconstruction that is fixed to the artwork
-node tests/check-lightning-bloom-squares.js # round 11: bounded bright pass, weighted and tent-filtered bloom upsample, bounded composite - no white squares around a strike's glow
 node tests/check-realtime-cycle-motion-blur.js # Real Time Cycle sun pacing and the post-pass motion blur shutter integral
 node tests/check-lightning-scale.js   # lightning variant sizes: resolution / sim-height invariance
 node tests/check-cc-jaggedness.js     # CC-family fractal jag on all lightning channels, amplitude bounds

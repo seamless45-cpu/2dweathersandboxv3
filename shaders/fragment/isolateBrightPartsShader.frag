@@ -40,16 +40,5 @@ void main()
 #endif
   float gain = excess > 0.0 ? (excess / peak) * 0.02 : 0.0;
 
-  // The extraction is bounded, and that bound is what keeps a bolt's glow round.
-  // A return stroke is written up to HDR_CEILING (60,000), so the upstream 2% turns
-  // one bolt texel into a bloom source of ~1200 - a thousand times white. Every mip
-  // of the pyramid then saturated over its whole footprint, and the saturated area
-  // took the shape of the mip grid the coarse levels were built on: concentric
-  // white rectangles around the channel, which is what the eye reads as weird white
-  // squares. 24 still saturates the channel's own core (it is a lightning bolt) but
-  // leaves the halo behind it graded, so the glow fades instead of flooding, and
-  // nothing the scene can contain (a sunlit cloud peaks near 5) reaches the bound.
-  const float BLOOM_SOURCE_CEILING = 24.0;
-
-  fragmentColor = min(outputCol * gain, vec3(BLOOM_SOURCE_CEILING));
+  fragmentColor = outputCol * gain;
 }

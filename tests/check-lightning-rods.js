@@ -262,11 +262,8 @@ const softHdrClamp = (value) => {
     !/brightKnee/.test(brightParts) && !/brightCeiling/.test(brightParts) &&
     !/brightGain/.test(brightParts) && !/ambientGain/.test(brightParts),
     'no knee, no ceiling, no second gain');
-  // The composite still adds the pyramid in HDR before the tone map, but is bounded
-  // (round 11: an unbounded bloom texel saturated into a plateau whose edge followed the
-  // pyramid's texel grid, which read as white squares around the channel).
   check('the bloom composite adds HDR light before tone mapping',
-    /bloom = min\(safeSample\(texture\(bloomTex, uv\)\.rgb\) \* 0\.990, vec3\(BLOOM_COMPOSITE_CEILING\)\);/.test(post));
+    /bloom = safeSample\(texture\(bloomTex, uv\)\.rgb\) \* 0\.990;/.test(post));
   check('the tonemap reads both buffers through a NaN and infinity guard',
     /vec3 safeSample\(vec3 value\)/.test(post) &&
     /scene = safeSample\(texture\(hdrTex, uv\)\.rgb\);/.test(post),
