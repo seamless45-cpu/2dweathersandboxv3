@@ -1088,3 +1088,71 @@ previous buffers. The way to catch it: cap the frame rate at 15 Hz (Performance 
 Rate) and drag the flashlight fast, which makes each frame last 66 ms and gives the artifact
 long enough to be recorded with a screen recorder; a phone at 30-60 Hz cannot show it for long
 enough to hit a screenshot.
+
+## Round 13 — the glow started after the bolt did (build 2026-12-20.56)
+
+The report was "lags in lightning", so this round started from the one thing about lightning
+that is *supposed* to be instantaneous: the flash and its glow, on the same frame.
+
+Two asynchronous predicates decide the expensive lightning work. Slot 1 of the probe rotation
+says whether a strike is animating, which turns on the coverage attachments and forces the
+bloom pyramid; slot 3 says whether anything in the frame is bright, which decides whether the
+pyramid runs at all. Both are `ANY_SAMPLES_PASSED` queries, and each status read is a
+synchronous round trip through the GPU process, so the app asks for one per frame on a
+four-frame cycle. That is right for a latch that nothing reads immediately — and wrong for
+these two, because a rotation slot can be three frames away. The bolt's own frame drew with
+the previous answer: no glow, no coverage resolve, a saturated core tone-mapped straight to a
+hard-clipped white shape. One to three frames later the answers arrived and the glow and the
+resolve appeared. That is lightning appearing to lag behind itself, and the hard core in the
+meantime is the shape the last two rounds kept chasing.
+
+The budget stays one round trip per frame, but the *promptness* no longer has to: a frame whose
+fence list is empty has no GPU work in flight, so every earlier frame has completed and a
+pending query is ready by definition — collecting it waits for nothing. That is the same "the
+queue has drained" reasoning that already gates every download (`gpuDownloadsDeferred`). So
+those two answers are now collected on the very next frame whenever the queue has drained, and
+on their normal rotation otherwise. A frame that is behind the GPU — every frame of a storm on
+a slow device — is scheduled exactly as it was, so this adds no round trip to a frame that
+would have to wait for it, and the other two probes (precipitation feedback, the lightning
+event gate) keep their slots untouched.
+
+**Measured, in the model the check carries.** Simulating the real schedule — one pending query,
+issued on the frame it is asked, collected on its slot or on any drained frame — a fast GPU
+that answers in one frame leaves the answer **3 frames stale** under the rotation and **0
+frames stale** with the early collection (mean 1.5 → 0). A GPU that answers three frames late
+never takes the early path, and its schedule is bit-identical (the test asserts the two
+sequences are equal), which is the point: nothing got slower on the frames that matter.
+
+**The other edge.** The same one-cycle-old answer also decided when to *stop*: the first frame
+it said "nothing is bright", the pyramid was skipped and the composite dropped bloom while the
+scene was still emitting light, so a still-bright core snapped back to a hard-clipped shape.
+A finished pyramid is now reused for up to `BLOOM_PYRAMID_HOLD_FRAMES = 2` frames instead
+(`bloomGate.heldPyramid` counts them), which is the same bounded reuse the lightning cache
+already makes on alternate strike frames. Past the hold the gate skips exactly as before, so a
+quiet sky is still cheap; the marker is advanced only by a pyramid that actually ran, and is
+invalidated by `createBloomFBOs` and by both scenario resets, so a resized or restarted scene
+cannot compose a pyramid from the previous one.
+
+**Report.** `bloomGate` gains `heldPyramid` and `holdFrames`, and a new
+`eventProbes { lightningActiveEarly, bloomBrightEarly, rotationFrames }` counts how often each
+answer was collected early. A low early count is not a fault: it means the GPU queue was busy
+on those frames, which is the state the rotation was designed for.
+
+**What is left, and why it is not fixed here.** The bolt's *first* frame still has no glow:
+"something is bright now" cannot be known before the frame that made it bright has been drawn,
+and reading it back costs a round trip this app deliberately does not spend twice a frame.
+One frame of that is now the floor instead of one to three. If a report still shows a hard core
+that outlives a frame, the next instrument is `eventProbes.bloomBrightEarly` next to
+`lightningStrikes.worstStrikeFrameMs`: a high early count with a late glow puts the problem in
+the pyramid, a low one puts it in the queue.
+
+**Checks.** `tests/check-lightning-glow-latency.js` (new, 9 checks) pins both halves: the early
+collection exists only behind `!gpuQueueBusy`, both answers take it, the rotation still governs
+busy frames, no poll escapes the slot-or-drained guard, the collection happens before the frame
+reads either answer, the hold is bounded and cannot be refreshed by the reuse path, the marker
+is reset in all three places, and the report fields exist — plus the latency model above.
+`tests/check-gpu-probe-budget.js` was updated where the decision changed (its three slot
+assertions became "slot, or early on a drained queue"), and `tests/check-bloom-frame-state.js`
+where the skip branch changed shape. The same 10 pre-existing failures on `main` remain; the 40
+`tests/gpu-*` and `smoke-app-headless` need `playwright-core` and `@sparticuz/chromium`, which
+this environment does not have.

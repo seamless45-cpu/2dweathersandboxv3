@@ -100,7 +100,7 @@ check('bloom is never composited from a bright pass that was not blurred', () =>
   // bloomFBOs[0] holds the bright pass on entry and the finished pyramid on exit, so the
   // composite may only run after the pyramid has, or (for the lightning frames that reuse
   // it) after a complete pyramid was built on an earlier frame.
-  assert(/if \(!bloomFullNeeded\) \{\s*\n\s*bloomActiveThisFrame = false;/.test(app),
+  assert(/else if \(!bloomFullNeeded\) \{\s*\n\s*bloomActiveThisFrame = false;/.test(app),
     'no pyramid, no bloom');
   assert(/bloomActiveThisFrame = true;\s*\n\s*\/\/ BLOOM/.test(app),
     'the flag is set by the pyramid itself');
