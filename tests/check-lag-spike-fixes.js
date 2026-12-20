@@ -78,11 +78,16 @@ check('weather stations, CAPE hover, soundingGraph, generator rods, and airplane
 
 /* ----------------- 4. Lightning superboltOnly & Tornado clear-sky gate */
 
-check('lightningEventShader.frag and draw() gate non-superbolts when sound is off and no rods exist',
+check('lightning event gate avoids routine readbacks when the only consumer needs superbolt shake',
   /uniform bool superboltOnly;/.test(eventFrag) &&
   /if \(superboltOnly && texelFetch\(lightningDataTex, ivec2\(slot, 1\), 0\)\.w < 0\.5\)/.test(eventFrag) &&
   /const lightningSuperboltOnly = !guiControls\.sound && lightningRods\.length === 0 && guiControls\.cameraShakeEnabled !== false;/.test(app) &&
   /lightningEventGate\.request\(lightningDataTextures\[lightningDataSrc\], iterNum, lightningReadbackGeneration, lightningSuperboltOnly\);/.test(app));
+
+check('weather balloon readings batch into one fenced PBO snapshot instead of one blocking readPixels per balloon',
+  /function updateWeatherBalloons\(\)[\s\S]*?gl\.bindBuffer\(gl\.PIXEL_PACK_BUFFER, weatherBalloonReadbackPbo\)[\s\S]*?gl\.fenceSync/.test(app) &&
+  !/function updateWeatherBalloons\(\)[\s\S]*?readBalloonSample\(balloon\.x, balloon\.y\)/.test(app) &&
+  /pollWeatherBalloonReadback\(\)/.test(app));
 
 check('tornadoGateShader.frag checks cloud >= 0.48 up to maxScanRow and is precached in sw.js',
   /uniform int maxScanRow;/.test(gateFrag) &&
