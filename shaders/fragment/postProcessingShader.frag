@@ -284,15 +284,18 @@ void main()
       // Bound the cost and footprint on teleports and very fast pans.
       trailPixels *= min(1.0, 48.0 / max(trailLength, 1e-6));
       vec2 trail = trailPixels * canvasTexelSize;
-      const int TAPS = 16;
+      const int TAPS = 12;
       vec3 acc = vec3(0.0);
       float coveredWeight = 0.0;
       for (int i = 0; i < TAPS; i++) {
         float t = (float(i) + 0.5) / float(TAPS);
+        // A triangular shutter weights the center of the exposure most heavily,
+        // avoiding the hard, equally-bright tail produced by a box filter.
+        float tapWeight = 1.0 - abs(2.0 * t - 1.0);
         vec2 sampleUV = texCoord - trail * t;
         if (all(greaterThanEqual(sampleUV, vec2(0.0))) && all(lessThanEqual(sampleUV, vec2(1.0)))) {
-          acc += mappedColor(sampleUV);
-          coveredWeight += 1.0;
+          acc += mappedColor(sampleUV) * tapWeight;
+          coveredWeight += tapWeight;
         }
       }
       if (coveredWeight > 0.0) {
@@ -302,16 +305,18 @@ void main()
         outputCol = mix(outputCol, blurred, blend);
       }
     }
-    // Integrate a second unblurred exposure even with a stationary camera.
-    // This captures changing scene content, but is not per-object optical flow.
-    float temporalShutter = strength * 0.5;
-    // Sample the previous frame at the PREVIOUS frame's position of this same
-    // world point. The same screen UV holds a different part of the world once
-    // the camera has moved — blending that in froze the old view onto the new
-    // one as a ghost. Out-of-range samples (panned past the world edge) are
-    // skipped entirely.
-    if (historyValid && temporalShutter > 0.0)
-      outputCol = mix(outputCol, texture(historyTex, historyUV).rgb, temporalShutter);
+    // Add a restrained second exposure at the reprojected world point. Reject
+    // large color changes (flashes, disocclusions, and rapidly changing clouds)
+    // so the history does not leave bright ghosts after the motion has stopped.
+    if (historyValid) {
+      vec3 previousExposure = texture(historyTex, historyUV).rgb;
+      float historyDifference = max(max(abs(outputCol.r - previousExposure.r),
+                                        abs(outputCol.g - previousExposure.g)),
+                                    abs(outputCol.b - previousExposure.b));
+      float historyTrust = 1.0 - smoothstep(0.035, 0.22, historyDifference);
+      float temporalShutter = strength * 0.22 * historyTrust;
+      outputCol = mix(outputCol, previousExposure, temporalShutter);
+    }
   }
 #endif
 

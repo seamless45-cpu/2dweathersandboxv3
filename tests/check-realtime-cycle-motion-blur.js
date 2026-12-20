@@ -101,8 +101,9 @@ check('motion blur reprojects camera and fluid motion and gathers the current fr
   /texelFetch\(motionBlurWallTex, cell, 0\)\.y != 0/.test(postShader) &&
   /previousWorld = worldUV - velocity \* motionBlurIterPerFrame/.test(postShader) &&
   /vec2 flow = \(previousNdc - ndc\) \* 0\.5;/.test(postShader) &&
-  /const int TAPS = 16;/.test(postShader) &&
-  /acc \+= mappedColor\(sampleUV\)/.test(postShader) &&
+  /const int TAPS = 12;/.test(postShader) &&
+  /float tapWeight = 1\.0 - abs\(2\.0 \* t - 1\.0\)/.test(postShader) &&
+  /acc \+= mappedColor\(sampleUV\) \* tapWeight/.test(postShader) &&
   /texture\(historyTex, historyUV\)/.test(postShader.slice(postShader.indexOf('if (motionBlurEnabled && motionBlurHistoryValid)'))) &&
   /temporalHistoryTexture, motionBlurCaptureTexture/.test(appSource));
 

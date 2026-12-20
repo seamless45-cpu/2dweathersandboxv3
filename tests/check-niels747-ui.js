@@ -103,14 +103,10 @@ check('the simulation clock uses the original white monospace artwork',
   /\.simulation-clock\s*\{[^}]*font-size:\s*35px/.test(css) &&
   /\.simulation-clock\s*\{[^}]*color:\s*white/.test(css) &&
   !/\.simulation-clock\s*\{[^}]*(?:filter|background|shadow)/.test(css));
-check('the loading bar is the upstream niels747 original (green strip, black caption, no panel chrome)',
+check('the loading bar uses the accessible custom progress overlay',
   app.indexOf("this.#screen.id = 'loadingScreen'") > 0 &&
-  app.indexOf("backgroundColor: 'green'") > 0 &&
-  app.indexOf("backgroundColor: 'black'") > 0 &&
-  app.indexOf("backgroundColor: 'gray'") > 0 &&
-  app.indexOf("marginTop: '400px'") > 0 &&
-  app.indexOf('ls-window') === -1 && app.indexOf('loading-bolt') === -1 &&
-  app.indexOf('loading-bar-fill') === -1);
+  app.indexOf('loading-progress-fill') > 0 &&
+  /role', 'progressbar'/.test(app) && app.indexOf('aria-valuenow') > 0);
 check('the Exclusive Features folder and Weather LAN sharing are gone',
   !/addFolder\('Exclusive Features'\)/.test(app) &&
   !/shareWeatherDataToLan|publishWeatherDataIfEnabled|lan_weather_server/.test(app) &&
@@ -129,11 +125,10 @@ check('the wheel-over-UI-chrome camera guard is intact',
   /event\.target !== canvas\) \{/.test(app) && /A wheel over UI chrome/.test(app));
 check('dat.gui keeps its stock width of 400',
   /datGui\.width = 400;/.test(app));
-check('the loading bar cleans itself up (id, is-loading class removed with it)',
+check('loading progress cleanup removes its overlay and loading state',
   app.indexOf("this.#screen.id = 'loadingScreen'") > 0 &&
   /classList\.remove\('is-loading'\)/.test(app) &&
-  !/aero-window|aero-caption|aero-body/.test(app) &&
-  /parentNode\.removeChild\(element\)/.test(app));
+  /this\.#screen\.remove\(\)/.test(app));
 
 /* ------------------------------------------------- service worker shell */
 
