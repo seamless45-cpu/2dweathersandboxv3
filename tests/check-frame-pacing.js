@@ -142,7 +142,7 @@ check('an unlocked / display-refresh setting leaves the loop unthrottled', () =>
   // maximumFrameRateValue returns null for 'Display refresh' and toggles the cap
   // off in draw(); the scheduler is then never consulted. Pin that contract.
   assert(/function maximumFrameRateValue\(setting\)\s*\{[\s\S]{0,200}?setting === 'Display refresh'/.test(app));
-  assert(/if \(renderCap && Number\.isFinite\(frameTimestamp\)\) \{/.test(app));
+  assert(/if \(capIsBelowDisplay && Number\.isFinite\(frameTimestamp\)\) \{/.test(app));
 });
 
 check('a hitch does not cause a burst of catch-up frames', () => {

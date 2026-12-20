@@ -956,3 +956,77 @@ pre-existing failures on `main` are unchanged.
 **Caveat.** No browser or GPU here: structure, not measured FPS. The expected signature in
 the next report is `coverageTransitions` ≈ 2 per strike and `worstStrikeFrameMs` falling back
 to the ordinary worst frame.
+
+## Round 10 — dropped frames, and the channel that softened when you zoomed (build 2026-12-20.52)
+
+**Dropped frames.** Three of them were the app's own doing, and none needed a profile to
+find, only the code:
+
+*The frame cap declined frames it could have drawn.* `scheduleCappedFrame()` chains a
+deadline forward by the cap interval and renders a tick only when it arrives at or after
+that deadline, minus a fixed **0.5 ms** allowance. Animation-frame timestamps do not arrive
+on an exact 16.667 ms grid — browsers hand out values a millisecond or two either side — so
+a tick the app could have rendered fell on the wrong side of the allowance and was
+*skipped*. That is a dropped frame with nothing bought for it. The allowance is now a tenth
+of the cap interval, clamped to 0.5–2 ms, still small enough that a cap genuinely below the
+display rate holds its rate.
+
+*The cap ran when it was not a cap.* A target of 60 on a 60 Hz panel is not a rate limit; it
+is a second clock, and its only possible effect is to drop the ticks that disagree with it.
+`draw()` now compares the target against `animationFrameCeiling` (measured once at startup,
+`measureAnimationFrameCeiling()`) and bypasses pacing entirely when the target is at or
+above 98 % of it. The deadline is cleared in that branch, so the first frame after the cap
+is switched off cannot be skipped by a stale deadline. `frameCapGate { active,
+skipsPerSecond, skipsTotal }` in the report now separates cap skips from
+`gpuWindow.skipsPerSecond`, which the previous report conflated.
+
+*The 1 Hz readout ran in a frame's budget.* Five dat.gui text writes, five
+`dataset.level` flips and a median over sixty samples, all inside the timer task — which can
+land between two frames and cost the one about to be presented. It is now
+`schedulePerformanceReadoutUpdate()`: `requestIdleCallback` with a 500 ms timeout, one
+pending update at a time, `setTimeout(0)` where idle callbacks do not exist.
+
+**The channel changed shape when you zoomed in.** The bolt tile carries a thresholded
+coverage mask roughly nine texels across a channel, and it is the *same tile* at every zoom.
+Minified, the mip chain averages that mask faithfully. Magnified, bilinear filtering
+reconstructs the mask's hard edge as a ramp tens of pixels wide, so the channel read as a
+soft ribbon that grew rather than a channel seen from close up — and the ribbon width
+changed with every zoom step, which is the "changes shape" part.
+
+`boltCloseUpCoverage()` in `realisticDisplayShader.frag` fixes this where it happens, and is
+keyed to the *artwork's* magnification (`max(length(gradX * texSize), length(gradY *
+texSize))`, texels per pixel) rather than to the camera zoom, so the silhouette is identical
+at every zoom:
+
+* the sampled coverage is sharpened back to the mask's own 0.5 threshold
+  (`smoothstep(0.32, 0.68)`), blended in by `closeUp = 1 - smoothstep(0.35, 1.4,
+  texelsPerPixel)`, so the boundary sits exactly where the artwork drew it;
+* the interior gains along-channel filaments (`boltDetailNoise`, a sine-free value noise)
+  whose cell is two screen pixels long and eight wide at *any* magnification — the cell is a
+  power of two of texels, so it is fixed to the artwork within a zoom step (nothing crawls
+  while the camera moves) and re-anchors only when the zoom crosses a step, like a mip
+  level. The filaments are gated to the reconstructed interior, so they cannot move the edge
+  they restored;
+* above 1.4 texels per pixel — every bolt that is not being magnified — the function returns
+  the sampled coverage unchanged, so minified and wide views are bit-identical to `.51`.
+
+It is used by both the cloud-to-ground return stroke and the shared artwork sampler (the IC
+and CC projections), and the hash is sine-free because a magnified channel can cover most of
+the screen.
+
+**Checks.** `tests/check-frame-drops-and-zoom-detail.js` (new, 12 checks) drives
+`scheduleCappedFrame` for real (1 ms early renders, 6 ms early does not), pins the cap
+bypass against the measured ceiling, the cleared deadline, the skip counters and the
+deferred readout, and pins the close-up path: the footprint keying, the exact-threshold
+sharpening (mirrored in the test with the constants parsed out of the shader, so minified
+input is identity and the 0.5 crossing does not move), the interior-gated filaments, the
+sin-free hash and the cell choice at every zoom. Updated where the decision changed:
+`check-frame-pacing.js` (`capIsBelowDisplay`), `check-auto-simulation-throughput.js` (the
+allowance and the counted skip), and the three artwork-sampling pins in
+`check-lightning-strikes.js`, `check-upstream-lightning-timing.js` and
+`check-motion-reprojection-strokes.js`. The same 11 pre-existing failures on `main` remain.
+
+**Caveat.** No browser or GPU here: structure, not measured FPS, and no screenshot of the
+channel. What the next report should show: `frameCapGate.active` false at a target of 60 on
+a 60 Hz panel, `frameCapSkipsPerSecond` near zero when it is false, and the `frameDrops`
+counts below where `.51` sat at the same settings.
