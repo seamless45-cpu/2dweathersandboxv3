@@ -2112,6 +2112,7 @@ const clearLightningBloom = new Float32Array([0, 0, 0, 0]);
 const clearDisplayBackground = new Float32Array([0, 0, 0, 1]);
 let bloomBufferZeroed = false;
 let bloomDetectedBright = false;
+let lightningBloomCacheValid = false;
 
 // Preserve the full Niels747 lightning emission in the shared bright-pass/bloom
 // pipeline. The source artwork and channel intensity already establish the
@@ -2141,6 +2142,7 @@ function createBloomFBOs()
 {
   bloomBufferZeroed = false;
   bloomDetectedBright = false;
+  lightningBloomCacheValid = false;
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   let res = new Vec2D(
     Math.max(1, Math.floor(canvas.width * bloomRenderScale)),
@@ -11249,6 +11251,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningActiveDetected = false;
     bloomDetectedBright = false;
     bloomBufferZeroed = false;
+    lightningBloomCacheValid = false;
     precipFeedbackActiveDetected = true;
   }
 
@@ -13262,7 +13265,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.deleteQuery(precipQueryPending);
       precipQueryPending = null;
     }
-    const lightningActiveForFrame = iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending || lightningActiveDetected;
+    const lightningActiveForFrame = !SETUP_MODE && (iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending || lightningActiveDetected);
     if (lightningActiveForFrame)
       fireOrBuiltTransient = true;
     gpuProfiler.cpuBegin('manual lightning readback poll');
@@ -13803,7 +13806,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
         // Poll an earlier GPU snapshot without blocking the render loop. One
         // reusable pack buffer is sufficient; do not overwrite an in-flight read.
-        const lightningReadbackTick = (guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil) &&
+        const lightningReadbackTick = !SETUP_MODE && (guiControls.enablePrecipitation || iterNum <= manualLightningActiveUntil) &&
                                       iterNum != lastSuperboltCheckIteration &&
                                       (superboltCheckFrame++ % 6) === 0;
         const lightningSoundDue = guiControls.sound && lightningReadbackTick;
@@ -14149,8 +14152,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     previousZoomSupersampleActive = zoomSupersampleActive;
     if (guiControls.displayMode == 'DISP_REAL') {
-      const lightningStateNeeded = lightningActiveForFrame;
-      if (lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048 || !lightningRenderStateCleared) {
+      const lightningStateNeeded = !SETUP_MODE && lightningActiveForFrame;
+      if (!SETUP_MODE && (lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048 || !lightningRenderStateCleared)) {
         // Only 24 fragments compute strike age, lifetime, flicker, intensity
         // and variant curves; scene pixels consume the resulting state directly.
         gl.bindVertexArray(fluidVao);
@@ -14473,9 +14476,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const fireOrBuiltThisFrame = fireOrBuiltTransient;
       fireOrBuiltTransient = false;
       let bloomActiveThisFrame = false;
+      // Terrain setup is a construction preview, not a live HDR scene: skip
+      // bloom completely there so stored lightning/light-buffer data cannot
+      // leave colored halos on the terrain or force a full blur pyramid.
+      const skipLightningBloomFrame = lightningActiveForFrame && (frameNum % 2 === 1) && lightningBloomCacheValid;
       // Keep lightning bloom visible even when the general bloom toggle was
-      // saved off; a strike's optical halo is part of the lightning effect.
-      if (guiControls.bloomEnabled || lightningActiveForFrame) {
+      // saved off; alternate cached frames halve the expensive blur pyramid cost.
+      if (!SETUP_MODE && (guiControls.bloomEnabled || lightningActiveForFrame) && !skipLightningBloomFrame) {
         if (bloomFBOs.length) {
         if (bloomQueryPending && gl.getQueryParameter(bloomQueryPending, gl.QUERY_RESULT_AVAILABLE)) {
           bloomDetectedBright = Boolean(gl.getQueryParameter(bloomQueryPending, gl.QUERY_RESULT));
@@ -14485,7 +14492,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // Force bloom from the first visible strike frame. The draw-query gate
         // is asynchronous and can lag flash onset by a frame; lightning's bright
         // core must not depend on that delayed result.
-        const bloomForcedActive = !drawGateQuerySupported || SETUP_MODE || lightningActiveForFrame ||
+        const bloomForcedActive = !drawGateQuerySupported || lightningActiveForFrame ||
                                   airplaneMode || cursorType !== 0 || hasFireOrBuiltWalls || fireOrBuiltThisFrame;
         // Rods and power lines do not force the full pyramid either: the same gate
         // catches their strikes and arcs, and an idle rod or line leaves it skipped.
@@ -14590,6 +14597,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         }
         }
       }
+      if (skipLightningBloomFrame)
+        bloomActiveThisFrame = true; // reuse the last complete bloom pyramid
+      if (SETUP_MODE || !lightningActiveForFrame)
+        lightningBloomCacheValid = false;
+      else if (bloomActiveThisFrame)
+        lightningBloomCacheValid = true;
 
       if ((guiControls.temporalAAEnabled || guiControls.motionBlurEnabled) && !temporalHistoryTexture)
         createTemporalHistoryTexture();
