@@ -59,6 +59,29 @@ check('station and balloon placement use fenced terrain reads instead of synchro
   !/findSimYposAboveSurfaceAt\(/.test(surfaceToolSlice + stationToolSlice + balloonToolSlice) &&
   !/readBalloonSample\(/.test(balloonToolSlice));
 
+/* ------------------------- Persistent WebGL query objects */
+
+const drawGateStart = app.indexOf('  let bloomQuery = null;');
+const drawGateEnd = app.indexOf('  // Set up Textures', drawGateStart);
+const drawGateSource = app.slice(drawGateStart, drawGateEnd);
+const drawGateRuntime = app.slice(app.indexOf('  function draw(frameTimestamp)'), app.indexOf('  function adjIterPerFrame'));
+const profilerSource = app.slice(app.indexOf('function createGpuPerformanceProfiler('), app.indexOf('// global framebuffers for measurements'));
+check('opt-in GPU timer profiler reuses its query object across sparse samples',
+  profilerSource.includes('timerQuery = null') &&
+  /timerQuery \|\| \(timerQuery = gl\.createQuery\(\)\)/.test(profilerSource) &&
+  !/gl\.deleteQuery\(/.test(profilerSource));
+
+check('bloom/lightning/precipitation gate queries are retained and reused between results',
+  drawGateSource.includes('let bloomQuery = null;') &&
+  drawGateSource.includes('let lightActQuery = null;') &&
+  drawGateSource.includes('let precipQuery = null;') &&
+  /gl\.deleteQuery\(bloomQuery\)/.test(drawGateSource) &&
+  !/gl\.deleteQuery\((?:bloomQueryPending|lightActQueryPending|precipQueryPending)\)/.test(drawGateSource) &&
+  /!bloomQuery\)\s*bloomQuery = gl\.createQuery\(\)/.test(drawGateRuntime) &&
+  /!lightActQuery\)\s*lightActQuery = gl\.createQuery\(\)/.test(drawGateRuntime) &&
+  /!precipQuery\)\s*precipQuery = gl\.createQuery\(\)/.test(drawGateRuntime) &&
+  /gl\.deleteQuery\(/.test(drawGateSource));
+
 /* ----------------------------- Flashlight/brush shader hot path */
 
 check('flashlight keeps the brush-capable advection variant disabled',
