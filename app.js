@@ -11310,6 +11310,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, lightTexture_1, 0);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, emittedLightFBO.texture, 0);
 
+  // RGBA32F allocated with null storage is undefined until first written. The
+  // setup preview can render before the lighting pass has populated both ping-
+  // pong targets; stale driver memory then appears as thin red horizon streaks
+  // and glows along the terrain edge. Initialize both feedback surfaces (and
+  // the shared emitted-light attachment) explicitly before any preview draw.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, lightFrameBuff_0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  gl.clearBufferfv(gl.COLOR, 0, new Float32Array([0, 0, 0, 0]));
+  gl.clearBufferfv(gl.COLOR, 1, new Float32Array([0, 0, 0, 0]));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, lightFrameBuff_1);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  gl.clearBufferfv(gl.COLOR, 0, new Float32Array([0, 0, 0, 0]));
+  gl.clearBufferfv(gl.COLOR, 1, new Float32Array([0, 0, 0, 0]));
 
   const precipFixedInternalFormat = precipitationFixed ? gl[precipitationFixed.internalFormat] : gl.RGBA32F;
   const precipFixedType = precipitationFixed ? gl[precipitationFixed.type] : gl.FLOAT;
