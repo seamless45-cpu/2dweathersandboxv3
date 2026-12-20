@@ -2321,12 +2321,15 @@ class WeatherBalloon
   // Log the air at the balloon's current cell without moving it (used at launch).
   record(sample)
   {
-    const tempC = KtoC(potentialToRealT(sample.temperature, this.#y));
+    const sampledTemperature = Number.isFinite(sample?.temperature) ? sample.temperature : 280.0;
+    const sampledVx = Number.isFinite(sample?.vx) ? sample.vx : 0.0;
+    const sampledVy = Number.isFinite(sample?.vy) ? sample.vy : 0.0;
+    const tempC = KtoC(potentialToRealT(sampledTemperature, this.#y));
     this.#log.push({
       time: simDateTime.toLocaleString('en-US', {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}),
       altitudeM: (this.#y - this.#groundY) * cellHeight,
       tempC: tempC,
-      windMs: rawVelocityTo_ms(Math.hypot(sample.vx, sample.vy))
+      windMs: rawVelocityTo_ms(Math.hypot(sampledVx, sampledVy))
     });
     this.#refresh();
   }
@@ -2336,13 +2339,19 @@ class WeatherBalloon
   {
     if (!this.alive)
       return;
-    this.record(sample);
-    if (this.#y >= sim_res_y - 1) {
+    // Retire at the top before sampling a clamped edge cell. Previously an
+    // overshooting balloon logged repeated readings from the top row while its
+    // reported altitude continued above the simulated atmosphere.
+    if (!Number.isFinite(this.#x) || !Number.isFinite(this.#y) || this.#y >= sim_res_y - 0.5) {
+      this.#y = Math.min(Number.isFinite(this.#y) ? this.#y : sim_res_y - 0.5, sim_res_y - 0.5);
       this.#status = 'burst';
       this.#refresh();
       return;
     }
-    let nextX = this.#x + sample.vx * WEATHER_MEASURE_TICKS;
+    const vx = Number.isFinite(sample?.vx) ? sample.vx : 0.0;
+    const vy = Number.isFinite(sample?.vy) ? sample.vy : 0.0;
+    this.record({...sample, vx, vy});
+    let nextX = this.#x + vx * WEATHER_MEASURE_TICKS;
     if (guiControls.wrapHorizontally)
       nextX = mod(nextX, sim_res_x);
     if (nextX < 0 || nextX >= sim_res_x) {
@@ -2350,8 +2359,16 @@ class WeatherBalloon
       this.#refresh();
       return;
     }
-    this.#x = nextX;
-    this.#y += (msToRawVelocity(BALLOON_ASCENT_MS) + sample.vy) * WEATHER_MEASURE_TICKS;
+    const nextY = this.#y + (msToRawVelocity(BALLOON_ASCENT_MS) + vy) * WEATHER_MEASURE_TICKS;
+    if (!Number.isFinite(nextY)) {
+      this.#status = 'data unavailable';
+    } else if (nextY >= sim_res_y - 0.5) {
+      this.#y = sim_res_y - 0.5;
+      this.#status = 'burst';
+    } else {
+      this.#x = nextX;
+      this.#y = Math.max(this.#groundY, nextY);
+    }
     this.#refresh();
   }
 
@@ -3512,18 +3529,16 @@ async function loadImage(url)
   throw lastError;
 }
 
-// The upstream niels747 loading bar, restored verbatim in look: a full-width
-// gray strip with a green fill that shows the percentage on the strip itself and
-// a black caption underneath with the current task — no window chrome, no
-// panel, no progress track. It sits absolutely 400px from the top of the page
-// over the black body the intro leaves behind (the intro is removed up front,
-// as upstream does). Kept from the fork: an id/class for tests and cleanup, an
-// aria-progressbar role, clamped percentages, and the error state (red strip).
+// Accessible, compact progress overlay shared by simulation startup and save
+// loading. The intro stays mounted behind its glass backdrop until completion;
+// progress updates remain task-oriented and clamp safely to the 0..100 range.
 class LoadingBar
 {
   #screen;
   #bar;
-  #underBar;
+  #fill;
+  #percent;
+  #description;
 
   constructor(percentIn)
   {
@@ -3533,39 +3548,33 @@ class LoadingBar
     this.#screen = document.createElement('div');
     this.#screen.id = 'loadingScreen';
     this.#screen.className = 'loading-screen';
-    this.#screen.setAttribute('role', 'progressbar');
+    this.#screen.setAttribute('role', 'status');
     this.#screen.setAttribute('aria-live', 'polite');
-    this.#screen.setAttribute('aria-label', 'Simulation loading progress');
-    this.#screen.setAttribute('aria-valuemin', '0');
-    this.#screen.setAttribute('aria-valuemax', '100');
+    this.#screen.setAttribute('aria-label', 'Preparing the weather simulation');
 
+    const card = document.createElement('section');
+    card.className = 'loading-card';
+    const brand = document.createElement('div');
+    brand.className = 'loading-brand';
+    brand.textContent = '2D WEATHER SANDBOX';
+    this.#description = document.createElement('div');
+    this.#description.className = 'loading-description';
     this.#bar = document.createElement('div');
-    this.#underBar = document.createElement('div');
-    this.#screen.appendChild(this.#bar);
-    this.#screen.appendChild(this.#underBar);
-
-    Object.assign(this.#screen.style, {
-      width: '100%',
-      height: '100px',
-      color: 'white',
-      textAlign: 'center',
-      lineHeight: '50px',
-      backgroundColor: 'gray',
-      marginTop: '400px',
-      position: 'absolute',
-      zIndex: '2',
-    });
-    Object.assign(this.#bar.style, {
-      height: '50px',
-      backgroundColor: 'green',
-      fontSize: '20px',
-    });
-    Object.assign(this.#underBar.style, {
-      width: '100%',
-      height: '50px',
-      backgroundColor: 'black',
-    });
-
+    this.#bar.className = 'loading-progress';
+    this.#bar.setAttribute('role', 'progressbar');
+    this.#bar.setAttribute('aria-label', 'Simulation loading progress');
+    this.#bar.setAttribute('aria-valuemin', '0');
+    this.#bar.setAttribute('aria-valuemax', '100');
+    this.#fill = document.createElement('div');
+    this.#fill.className = 'loading-progress-fill';
+    this.#percent = document.createElement('span');
+    this.#percent.className = 'loading-percent';
+    this.#bar.append(this.#fill, this.#percent);
+    const note = document.createElement('div');
+    note.className = 'loading-note';
+    note.textContent = 'Preparing the atmosphere';
+    card.append(brand, this.#description, this.#bar, note);
+    this.#screen.appendChild(card);
     document.body.appendChild(this.#screen);
     this.#update();
   }
@@ -3584,18 +3593,18 @@ class LoadingBar
 
   async showError(error)
   {
-    this.#bar.style.backgroundColor = 'red';
-    this.description = error;
+    this.#screen.classList.add('has-error');
+    this.description = String(error || 'Unable to prepare the simulation');
     this.#update();
   }
 
   #update()
   {
     const percent = Math.round(this.percent);
-    this.#bar.style.width = percent + '%';
-    this.#bar.textContent = percent + ' %';
-    this.#underBar.textContent = this.description || '';
-    this.#screen.setAttribute('aria-valuenow', String(percent));
+    this.#fill.style.width = percent + '%';
+    this.#percent.textContent = percent + '%';
+    this.#description.textContent = this.description || 'Preparing simulation';
+    this.#bar.setAttribute('aria-valuenow', String(percent));
   }
 
   async remove(completed = false)
@@ -3614,12 +3623,8 @@ class LoadingBar
 async function setLoadingBar(task)
 {
   if (!loadingBar) {
-    var element = document.getElementById('IntroScreen');
-    if (element && element.parentNode)
-      element.parentNode.removeChild(element); // the intro page is dismissed, like upstream
-    document.body.style.backgroundColor = 'black';
-    loadingBar = new LoadingBar(0);
     document.body.classList.add('is-loading');
+    loadingBar = new LoadingBar(0);
   }
   if (task)
     await loadingBar.set(loadingBar.percent, task);
