@@ -858,39 +858,15 @@ out to be code nobody had read closely in a long time.
   the same settings.
 - Build bumped `2026-12-20.51` → `2026-12-20.52` in all 20 references.
 
-## 2026-12-20 (round 11) — the white squares around a strike's glow
+## 2026-12-20 (round 11 reverted) — bloom change backed out
 
-"Glitchy white square patches around" the bolt, in the cloud, for as long as anyone
-remembers. Not a cost, so no timer was ever going to show it: three things in the bloom chain
-turn an over-bright source into a saturated, grid-shaped plateau.
-
-- **The bright pass had no ceiling.** A stroke is written up to `HDR_CEILING` (60,000); at the
-  upstream 2 % extraction that is a bloom source of ~1,200, a thousand times white, so every
-  mip saturated over its whole footprint. It now caps at `BLOOM_SOURCE_CEILING = 24`: above
-  anything else in the scene (a sunlit cloud extracts 0.08) and far below a stroke, but still
-  white-hot, so the core saturates and the halo behind it is graded.
-- **The upsample added every coarser mip at full weight.** The comment said "at a reduced
-  weight", the code did a `ONE/ONE` add. Ten saturated levels, each a bilinear patch of its
-  own texel grid, stack into a plateau whose edge is the grid — a rectangle around the
-  channel. The reduction is now real (`BLOOM_UPSAMPLE_WEIGHT = 0.6`) and applied by the blend
-  unit (`blendColor` + `blendFunc(CONSTANT_COLOR, ONE)`), so it costs no new program and no
-  per-draw uniform. A point source is ~12 % dimmer; a broad bright area, which used to sum
-  nine saturated levels, stops washing the frame.
-- **The upsample kernel was a four-tap cross.** No diagonals, so its footprint is a plus
-  sign and the glow's shoulders were axis-aligned. `bloomBlurShader.frag` now has a 3x3 tent
-  (1/4 centre, 1/8 edges, 1/16 corners) behind a `tentWeight` uniform, used only by the bloom
-  upsample; the vertex stage computes all four corner taps, so the fragment shader needs no
-  texel size. The downsample and both ambient-light pyramids keep the byte-identical four-tap
-  path. Five extra fetches, on the upsample levels only.
-- **Composite backstop.** `postProcessingShader.frag` bounds the composite bloom
-  (`BLOOM_COMPOSITE_CEILING = 32`). With the two fixes above it should never bind.
-- **Checks:** `tests/check-lightning-bloom-squares.js` (new, 12 checks) pins all of it, and
-  reproduces the chain in JavaScript with every constant parsed out of the shipped sources:
-  the old chain is 76 % of the frame hot with a full-width white band; the shipped one is
-  24 % hot with a 29 % widest run and 29 shades across the falloff, at 3,000, 30,000 and
-  100,000 HDR alike. Updated where the decision changed: `check-bloom-falloff.js`,
-  `check-lightning-rods.js`. The same 11 pre-existing failures on `main` remain.
-- **Caveats:** no browser or GPU here — the shape claim is from that model, not a screenshot.
-  If the glow reads too tight or too weak, `BLOOM_SOURCE_CEILING` and
-  `BLOOM_UPSAMPLE_WEIGHT` are the two knobs.
-- Build bumped `2026-12-20.52` → `2026-12-20.53` in all 20 references.
+Build `2026-12-20.53` (bounded bright pass, weighted upsample, tent kernel) was reverted at
+the user's request: the code is back to exactly the `2026-12-20.52` state, and the build
+moves forward to `2026-12-20.54` so every client refetches it. The `.53` notes are gone with
+it — `docs/expensive-effects.md` no longer has a Round 11 section, and
+`tests/check-lightning-bloom-squares.js` is removed. What is kept from that round is the
+diagnosis only, because it is still true of the shipped chain: the bright pass extracts an
+unbounded 60,000-unit stroke at 2 % (a bloom source ~1000x white), the upsample adds every
+coarser mip with a full `ONE/ONE` add, and the upsample kernel is a four-tap cross with no
+diagonal taps. The white patches around a strike's glow are still there; whatever fixes them
+next has to work without changing the glow's overall look the way `.53` did.
