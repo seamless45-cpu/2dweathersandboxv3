@@ -6,18 +6,17 @@ const root = path.join(__dirname, '..');
 const shader = fs.readFileSync(path.join(root, 'shaders/fragment/realisticDisplayShader.frag'), 'utf8');
 const post = fs.readFileSync(path.join(root, 'shaders/fragment/postProcessingShader.frag'), 'utf8');
 const bright = fs.readFileSync(path.join(root, 'shaders/fragment/isolateBrightPartsShader.frag'), 'utf8');
-assert.match(shader, /peak \/ 24000\.0/);
-assert.match(shader, /vec3 c = max\(radiance, vec3\(0\.0\)\) \* 18\.0;/);
+assert.match(shader, /return max\(radiance, vec3\(0\.0\)\);/);
+assert.match(fs.readFileSync(path.join(root, 'app.js'), 'utf8'), /const LIGHTNING_BLOOM_SCALE = 1\.0;/);
 assert.match(bright, /max\(peak - 1\.05, 0\.0\)/);
 assert.match(post, /return clamp\(pow\(max\(color, vec3\(0\.0\)\), ONE_OVER_GAMMA\), 0\.0, 1\.0\)/);
 assert.match(post, /vec3 x = color \* 0\.6;/);
 const mapped = post.slice(post.indexOf('vec3 sourceMappedColor(vec2 uv)'));
 assert.match(mapped,/mapRadiance\(scene \+ bloom\)/);
-const emit = c => c.map(v => v * 18 / (1 + Math.max(...c) * 18 / 24000));
-const previous = c => c.map(v => v * 6 / (1 + Math.max(...c) * 6 / 4000));
+const emit = c => c.map(v => Math.max(v, 0));
 for (const brightness of [0.1, 1, 10, 100, 1000, 100000]) {
   const c = [brightness * .4, brightness * .7, brightness];
-  assert(emit(c)[2] > previous(c)[2] * 1.99, `insufficient boost at ${brightness}`);
+  assert.deepStrictEqual(emit(c), c, `upstream radiance changed at ${brightness}`);
 }
 // With filmic off, each exposed component clips independently, like the
 // upstream canvas: a bright core becomes white, while a dim halo keeps hue.

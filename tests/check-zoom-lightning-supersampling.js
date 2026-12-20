@@ -1,12 +1,13 @@
 'use strict';
 const assert=require('assert'),fs=require('fs'),vm=require('vm');
 const app=fs.readFileSync('app.js','utf8'),post=fs.readFileSync('shaders/fragment/postProcessingShader.frag','utf8');
-const src=app.slice(app.indexOf('let zoomHdrFBO = null;'),app.indexOf('// Optional HDR attachment used only for lightning'));
+const zoomStart=app.indexOf('let zoomHdrFBO = null;');
+const src=app.slice(zoomStart,app.indexOf('\nfunction ensureLightningCoverageTarget',zoomStart));
 let made=0,disposed=0,complete=true,max=4096;
 class FakeFBO {constructor(w,h){made++;this.width=w;this.height=h;this.frameBuffer={};}dispose(){disposed++;}}
 const gl={MAX_TEXTURE_SIZE:1,FRAMEBUFFER:2,FRAMEBUFFER_COMPLETE:3,RGBA16F:4,RGBA:5,HALF_FLOAT:6,LINEAR:7,getParameter:()=>max,bindFramebuffer:()=>{},checkFramebufferStatus:()=>complete?3:9};
 const guiControls={hdrQuality:'100%',superSharpDetail:false,zoomSupersampleEnabled:true},hdrFBO={width:400,height:300},canvas={width:400,height:300};
-const c={FBO:FakeFBO,gl,canvas,guiControls,hdrFBO,hdrRenderScale:1,console:{warn:()=>{}}};vm.createContext(c);vm.runInContext(src,c);
+const c={FBO:FakeFBO,gl,canvas,guiControls,hdrFBO,hdrRenderScale:1,ensureLightningCoverageTarget:()=>true,console:{warn:()=>{}}};vm.createContext(c);vm.runInContext(src,c);
 assert.strictEqual(c.selectZoomHdrFBO(1,true),hdrFBO);
 const high=c.selectZoomHdrFBO(.70,true);assert.notStrictEqual(high,hdrFBO);assert.equal(high.width,800);assert.equal(high.height,600);assert.equal(made,1);
 assert.strictEqual(c.selectZoomHdrFBO(.8,true),high);assert.equal(made,1); // hysteresis

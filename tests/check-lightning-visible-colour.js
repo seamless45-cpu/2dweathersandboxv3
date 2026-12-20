@@ -12,12 +12,14 @@ assert.match(shader,/lightningBoltLight \+= upstreamColorize\(strikeChannel\)/);
 assert.match(shader,/vec3 lightningIlluminationTint = vec3\(1\.0\)/);
 const post=fs.readFileSync('shaders/fragment/postProcessingShader.frag','utf8');
 assert.match(post,/return clamp\(pow\(max\(color, vec3\(0\.0\)\), ONE_OVER_GAMMA\), 0\.0, 1\.0\)/);
-// The common shoulder preserves the requested RGB ratio for each special
-// variant regardless of its intrinsic tint or brightness.
-for(const rgb of [[620,800,1000],[1000,55,35],[300,380,1000],[1,0,0]]) {
- const peak=Math.max(...rgb), c=[.7,.57,1].map(x=>x*peak);
- const shoulder=18/(1+peak*18/24000), mapped=c.map(x=>x*shoulder);
- assert(Math.abs(mapped[0]/mapped[2]-.7)<1e-12);
- assert(Math.abs(mapped[1]/mapped[2]-.57)<1e-12);
+// Lightning keeps Niels747's original channel radiance without a second
+// global gain or HDR shoulder; bloom handles the optical glow separately.
+assert.match(shader,/return max\(radiance, vec3\(0\.0\)\);/);
+assert.doesNotMatch(shader,/\* 18\.0|peak \/ 24000\.0/);
+for(const peak of [0.1,1,10,1000]) {
+ const c=[.7,.57,1].map(x=>x*peak);
+ assert.equal(c[2],peak);
+ assert(Math.abs(c[0]/c[2]-.7)<1e-12);
+ assert(Math.abs(c[1]/c[2]-.57)<1e-12);
 }
 console.log('Upstream channel colour and retained variant dispatch checks passed');
