@@ -491,7 +491,7 @@ cap rather than the frame loop.
   cap; when the loop is more than a whole interval late the deadline restarts
   from now instead of replaying the missed frames, so a hitch still cannot cause
   a burst of catch-up work.
-- **Adaptive render scale.** The per-frame cost of this app is dominated by the
+- **Adaptive render scale — since removed (see round 4).** The per-frame cost of this app is dominated by the
   realistic scene pass, which is *fill-bound*: every displayed frame shades
   every pixel of the HDR target. On a weak iGPU, a phone, or a machine falling
   back to a software rasterizer that is 20–40 ms a frame at native size, and a
@@ -520,7 +520,7 @@ cap rather than the frame loop.
   including a test that the *old* rule really does give 45 fps at 90 Hz and 48
   at 144 Hz, so it cannot pass for the wrong reason, plus hitch-no-burst, no
   invented frames, zero allocation per frame, and deadline reset on a cap
-  change. `tests/check-adaptive-render-scale.js` (new, 20 checks) holds the
+  change. `tests/check-adaptive-render-scale.js` (new, 20 checks; deleted in round 4) holds the
   policy: one dip never engages, three in a row do, a marginal device is not
   released into flapping, retries decay to once a minute, the guard is inert
   when disallowed or in its first ten seconds, invalid samples are ignored, and
@@ -534,3 +534,51 @@ cap rather than the frame loop.
   selection over synthetic FPS samples), not measured FPS. The adaptive switch
   exercises the same FBO rebuild path as the shipped Spatial Upscaling checkbox.
 - Build bumped `2026-12-20.44` → `2026-12-20.45` in all 20 references.
+
+## December 20, 2026 (round 4: presets removed, automatic quality changes reverted, build .46)
+
+Two things came out at the user's request, and neither is a performance change —
+this round deletes behaviour rather than adding it.
+
+- **The Quality Preset dropdown is gone.** The Performance folder no longer carries
+  Extreme / Quality / Balanced / Performance / Custom. Each of those bundles only
+  wrote `hdrQuality`, `bloomQuality`, `bloomEnabled`, `filmicToneMapping`,
+  `fxaaEnabled` and `temporalAAEnabled`, and every one of those is already its own
+  control in the same folder — so the folder now sets the display side of the frame
+  with individual controls and nothing else:
+  - `performancePresets`, the `Quality Preset` controller, `updateRenderPresetLabel`
+    and `markCustomRenderQuality` are deleted.
+  - `performancePreset` is gone from `guiControls_default` and from the saved-settings
+    validation; an old save that still contains the key is dropped on load
+    (`delete parsedGuiControls.performancePreset`) instead of being carried forward
+    and re-saved forever.
+  - The HDR and bloom scale controls keep exactly the behaviour the preset's apply
+    path had: drop the reprojection history, then re-size the HDR/bloom targets
+    (`markRenderQualityChange`). The render-technology toggles (ACES / FXAA / TAA)
+    still invalidate the temporal history; they no longer re-evaluate a preset label.
+  - The 'Quality Preset' entry is removed from the Performance tooltip help.
+  - Saved settings still win over nothing: there is now no bundle that can rewrite a
+    quality control behind the user.
+- **Auto Render Scale is gone with it.** Round 3 shipped a guard that engaged the 67%
+  HDR target on its own when the measured frame rate stayed under budget, by writing
+  `guiControls.spatialUpscalingEnabled` (a GUI setting that the Quality Preset also
+  covered). That is exactly the kind of automatic rewrite of a rendering-quality
+  setting the preset removal is about, so it is removed in full:
+  `adaptiveRenderScaleDecision`, its constants and streak state, `setAdaptiveRenderScale`,
+  `applyAdaptiveRenderScale`, the call in `calcFps`, the Performance toggle, the
+  `autoRenderScale` default and validation, and the `(auto)` marker in the Render
+  Quality readout. `tests/check-adaptive-render-scale.js` is deleted with it.
+  The display scale is only ever what the HDR Render Scale, Bloom Quality and
+  Spatial Upscaling controls say it is.
+- **Kept:** the round-3 frame-cap pacing fix (`scheduleCappedFrame`) has nothing to do
+  with presets — it fixes the achieved rate on 75/90/100/144/165 Hz displays — and
+  stays, with `tests/check-frame-pacing.js` still green (15 checks).
+- **Checks:** `check-hdr-supersample.js` and `check-landscape-scene-optimizations.js`
+  pinned the preset default/table and were updated; the HDR supersampling suite now
+  also pins that `performancePresets` / `performancePreset` / `updateRenderPresetLabel`
+  are gone, so the feature cannot quietly come back. The 12 pre-existing `check-*`
+  failures on `main` are unchanged and unrelated.
+- **Docs:** README, `docs/expensive-effects.md` (including the earlier device-profile
+  lever lists) no longer recommend a preset; the levers there are the same sliders by
+  name.
+- Build bumped `2026-12-20.45` → `2026-12-20.46` in all 20 references.
