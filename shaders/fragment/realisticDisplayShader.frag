@@ -353,15 +353,12 @@ vec3 upstreamColorize(vec3 radiance)
   return max(peak, 0.0) * upstreamLightningColor;
 }
 
-// Increase lightning-only emission before the bloom pyramid. This boosts weak
-// optical transients too, rather than only lifting the brightest bolt cores.
-// The common RGB shoulder bounds extreme overlapping strikes while preserving
-// their chromaticity and leaving HDR headroom for the glow pass.
+// Keep the original channel radiance. The artwork's 100,000-unit return
+// brightness and upstream color already provide Niels747's bright white core;
+// do not add a second global gain or shoulder before bloom.
 vec3 displayLightningRadiance(vec3 radiance)
 {
-  vec3 c = max(radiance, vec3(0.0)) * 18.0;
-  float peak = max(c.r, max(c.g, c.b));
-  return c / (1.0 + peak / 24000.0);
+  return max(radiance, vec3(0.0));
 }
 
 // Preserve saturated channel radiance while suppressing low-coverage haze.
