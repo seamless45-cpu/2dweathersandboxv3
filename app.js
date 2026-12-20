@@ -1052,7 +1052,7 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
   const ext = enabled && gl.getExtension('EXT_disjoint_timer_query_webgl2');
   const resultNames = [...names, 'simulation batch'];
   const scheduledNames = focus === 'simulation' ? ['simulation batch'] : (focus && names.includes(focus) ? [focus] : names);
-  let next = 0, selected = null, active = null, pending = null, cpuStart = 0, previousFrameStart = null;
+  let next = 0, selected = null, active = null, pending = null, timerQuery = null, cpuStart = 0, previousFrameStart = null;
   let disjointSamples = 0;
   const results = Object.fromEntries(resultNames.map(name => [name, []]));
   const cpuFrames = [];
@@ -1066,7 +1066,8 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
     const ms = gl.getQueryParameter(pending.query, gl.QUERY_RESULT) / 1e6;
     if (!disjoint && Number.isFinite(ms)) append(results[pending.name], ms);
     else if (disjoint) disjointSamples++;
-    gl.deleteQuery(pending.query);
+    // The result is consumed; retain the query object and reuse it for the next
+    // sparse sample instead of creating/deleting driver objects every 4 frames.
     pending = null;
   }
   return {
@@ -1082,7 +1083,7 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
     },
     begin(name) {
       if (name !== selected || active || pending) return;
-      const query = gl.createQuery();
+      const query = timerQuery || (timerQuery = gl.createQuery());
       if (!query) { selected = null; return; }
       gl.beginQuery(ext.TIME_ELAPSED_EXT, query);
       active = {query, name};
@@ -10653,8 +10654,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-19.41'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-19.41')
+    loadSourceFile('shaders/common.glsl?v=2026-12-19.42'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-19.42')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11286,20 +11287,24 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let hyperboltShakeStartTimeMs = -1;
   let hyperboltShakePhaseSeed = 0;
 
-  let bloomQueryPending = null;
-  let lightActQueryPending = null;
+  let bloomQuery = null;
+  let bloomQueryPending = false;
+  let lightActQuery = null;
+  let lightActQueryPending = false;
   let lightningActiveDetected = false;
-  let precipQueryPending = null;
+  let precipQuery = null;
+  let precipQueryPending = false;
   let precipFeedbackActiveDetected = true;
   let drawGateQuerySupported = typeof gl.createQuery === 'function';
   function resetDrawGateQueries()
   {
-    if (bloomQueryPending) gl.deleteQuery(bloomQueryPending);
-    if (lightActQueryPending) gl.deleteQuery(lightActQueryPending);
-    if (precipQueryPending) gl.deleteQuery(precipQueryPending);
-    bloomQueryPending = null;
-    lightActQueryPending = null;
-    precipQueryPending = null;
+    if (bloomQuery) gl.deleteQuery(bloomQuery);
+    if (lightActQuery) gl.deleteQuery(lightActQuery);
+    if (precipQuery) gl.deleteQuery(precipQuery);
+    bloomQuery = lightActQuery = precipQuery = null;
+    bloomQueryPending = false;
+    lightActQueryPending = false;
+    precipQueryPending = false;
     lightningActiveDetected = false;
     bloomDetectedBright = false;
     bloomBufferZeroed = false;
@@ -11778,7 +11783,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-19.41');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-19.42');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13305,17 +13310,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     let motionBlurSimulationSteps = 0;
     let artificialAttemptedThisFrame = false;
-    if (lightActQueryPending && gl.getQueryParameter(lightActQueryPending, gl.QUERY_RESULT_AVAILABLE)) {
-      lightningActiveDetected = Boolean(gl.getQueryParameter(lightActQueryPending, gl.QUERY_RESULT));
-      gl.deleteQuery(lightActQueryPending);
-      lightActQueryPending = null;
+    if (lightActQueryPending && gl.getQueryParameter(lightActQuery, gl.QUERY_RESULT_AVAILABLE)) {
+      lightningActiveDetected = Boolean(gl.getQueryParameter(lightActQuery, gl.QUERY_RESULT));
+      lightActQueryPending = false;
       if (lightningActiveDetected)
         fireOrBuiltTransient = true;
     }
-    if (precipQueryPending && gl.getQueryParameter(precipQueryPending, gl.QUERY_RESULT_AVAILABLE)) {
-      precipFeedbackActiveDetected = Boolean(gl.getQueryParameter(precipQueryPending, gl.QUERY_RESULT));
-      gl.deleteQuery(precipQueryPending);
-      precipQueryPending = null;
+    if (precipQueryPending && gl.getQueryParameter(precipQuery, gl.QUERY_RESULT_AVAILABLE)) {
+      precipFeedbackActiveDetected = Boolean(gl.getQueryParameter(precipQuery, gl.QUERY_RESULT));
+      precipQueryPending = false;
     }
     const lightningActiveForFrame = !SETUP_MODE && (iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending || lightningActiveDetected);
     if (lightningActiveForFrame)
@@ -13750,12 +13753,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               gl.beginTransformFeedback(gl.POINTS);
               gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
               if (i === 0) gpuProfiler.begin('precipitation');
-              const pq = (drawGateQuerySupported && !precipQueryPending && i === numIterations - 1) ? gl.createQuery() : null;
+              if (drawGateQuerySupported && !precipQueryPending && i === numIterations - 1 && !precipQuery)
+                precipQuery = gl.createQuery();
+              const pq = drawGateQuerySupported && !precipQueryPending && i === numIterations - 1 ? precipQuery : null;
               if (pq) gl.beginQuery(gl.ANY_SAMPLES_PASSED, pq);
               gl.drawArrays(gl.POINTS, 0, NUM_DROPLETS);
               if (pq) {
                 gl.endQuery(gl.ANY_SAMPLES_PASSED);
-                precipQueryPending = pq;
+                precipQueryPending = true;
               }
               if (i === 0) gpuProfiler.end('precipitation');
               gl.endTransformFeedback();
@@ -14237,12 +14242,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.useProgram(lightningActiveGateProgram);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
-        const lq = (drawGateQuerySupported && !lightActQueryPending) ? gl.createQuery() : null;
+        if (drawGateQuerySupported && !lightActQueryPending && !lightActQuery)
+          lightActQuery = gl.createQuery();
+        const lq = drawGateQuerySupported && !lightActQueryPending ? lightActQuery : null;
         if (lq) gl.beginQuery(gl.ANY_SAMPLES_PASSED, lq);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         if (lq) {
           gl.endQuery(gl.ANY_SAMPLES_PASSED);
-          lightActQueryPending = lq;
+          lightActQueryPending = true;
         }
         lightningRenderStateCleared = !(lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048);
       }
@@ -14539,10 +14546,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // saved off; alternate cached frames halve the expensive blur pyramid cost.
       if (!SETUP_MODE && (guiControls.bloomEnabled || lightningActiveForFrame) && !skipLightningBloomFrame) {
         if (bloomFBOs.length) {
-        if (bloomQueryPending && gl.getQueryParameter(bloomQueryPending, gl.QUERY_RESULT_AVAILABLE)) {
-          bloomDetectedBright = Boolean(gl.getQueryParameter(bloomQueryPending, gl.QUERY_RESULT));
-          gl.deleteQuery(bloomQueryPending);
-          bloomQueryPending = null;
+        if (bloomQueryPending && gl.getQueryParameter(bloomQuery, gl.QUERY_RESULT_AVAILABLE)) {
+          bloomDetectedBright = Boolean(gl.getQueryParameter(bloomQuery, gl.QUERY_RESULT));
+          bloomQueryPending = false;
         }
         // Force bloom from the first visible strike frame. The draw-query gate
         // is asynchronous and can lag flash onset by a frame; lightning's bright
@@ -14580,12 +14586,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           }
           gl.useProgram(isolateBrightPartsGateProgram);
           gl.uniform1f(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBloomScale'), bloomLightningScale);
-          const q = (drawGateQuerySupported && !bloomQueryPending) ? gl.createQuery() : null;
+          if (drawGateQuerySupported && !bloomQueryPending && !bloomQuery)
+            bloomQuery = gl.createQuery();
+          const q = drawGateQuerySupported && !bloomQueryPending ? bloomQuery : null;
           if (q) gl.beginQuery(gl.ANY_SAMPLES_PASSED, q);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
           if (q) {
             gl.endQuery(gl.ANY_SAMPLES_PASSED);
-            bloomQueryPending = q;
+            bloomQueryPending = true;
           }
           if (bloomScissor)
             gl.disable(gl.SCISSOR_TEST);
@@ -15682,7 +15690,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-19.41');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-19.42');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }
