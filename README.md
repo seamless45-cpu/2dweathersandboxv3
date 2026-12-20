@@ -303,6 +303,7 @@ node tests/check-realistic-variant-keys.js # realistic display keys: urban/runwa
 node tests/check-tool-drag-and-strike-spikes.js # round 8: GPU downloads only on a drained queue (starvation-guarded), no native drag/selection on the canvas, pointer coalescing, no bloom pyramid for a merely selected tool
 node tests/check-lightning-strike-hitches.js # round 9: one post-processing program (no strike-time compile), held lightning coverage state, loader drains display variants, per-strike frame accounting
 node tests/check-frame-drops-and-zoom-detail.js # round 10: cap jitter allowance, no cap at or above the display rate, idle-time readout, close-up channel reconstruction that is fixed to the artwork
+node tests/check-bloom-frame-state.js # round 12: the gated bright pass clears every frame and is never scissored; bloom is only composited from a blurred pyramid; bloomGate reporting
 node tests/check-realtime-cycle-motion-blur.js # Real Time Cycle sun pacing and the post-pass motion blur shutter integral
 node tests/check-lightning-scale.js   # lightning variant sizes: resolution / sim-height invariance
 node tests/check-cc-jaggedness.js     # CC-family fractal jag on all lightning channels, amplitude bounds

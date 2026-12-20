@@ -870,3 +870,41 @@ unbounded 60,000-unit stroke at 2 % (a bloom source ~1000x white), the upsample 
 coarser mip with a full `ONE/ONE` add, and the upsample kernel is a four-tap cross with no
 diagonal taps. The white patches around a strike's glow are still there; whatever fixes them
 next has to work without changing the glow's overall look the way `.53` did.
+
+## 2026-12-20 (round 12) — the bloom gate could carry a frame
+
+"White squares that last a fraction of a second" - seen around a strike, then everywhere while
+dragging a flashlight back and forth. Motion is the tell: a correct frame cannot need motion to
+reveal an error, so state was surviving between frames inside bloom, the one effect that keeps
+any.
+
+- **The gated bright pass had two cuts in it.** It cleared its target only when a
+  `bloomBufferZeroed` flag said so (not every frame), its shader discards every sub-threshold
+  pixel instead of writing zero, and its draw was scissored to the simulation band. Discard +
+  conditional clear = the target is the union of bright things from earlier frames; scissor =
+  the target is zero outside the band, so the glow of anything near an edge is sliced off along
+  a straight line. Both are white rectangles in a glow that appear and vanish with whatever is
+  moving. Both are gone: the gated path clears its whole target every frame and draws
+  unscissored, the forced path keeps writing every pixel and paying no clear.
+- **The occlusion query keeps the discard variant** - it is what makes `ANY_SAMPLES_PASSED`
+  answer "something is bright" rather than "something is on screen" - so the pyramid is still
+  skipped when nothing is bright, and the twenty-draw saving the optimisation existed for is
+  untouched.
+- **`bloomGate { forced, gated, skippedNoBloom, reusedPyramid }`** in the performance report:
+  which bright-pass path each frame took, how often the pyramid was skipped, and how often a
+  lightning frame reused a complete pyramid. No report could say that before.
+- **Checks:** `tests/check-bloom-frame-state.js` (new, 7 checks) pins the unconditional clear,
+  the missing scissor, the forced path's full write, the query semantics, that bloom is never
+  composited from a base that was not blurred, and the new report fields - plus a model of the
+  chain showing the scissored pass puts a discontinuity at the band edge more than twice the
+  smooth gradient there. Also fixed the stale pin in `check-lightning-bloom-gate.js`, which had
+  been failing on `main` since the bloom condition gained `!skipLightningBloomFrame`; the
+  pre-existing failure count drops from 11 to 10.
+- **Caveats:** no browser or GPU here. This removes a *class* of brief hard-edged bloom
+  artifacts (both cuts are provable in the code and quantified in the model), not a capture of
+  the reported one. If the squares survive `.55`, the next place to look is the scene's
+  multi-attachment resolve at `lightningCoverageTex`/`lightningBackgroundTex` - the other
+  route by which one frame's pixels are assembled from earlier buffers. To catch it: Max Frame
+  Rate 15 Hz plus a fast flashlight drag makes each frame 66 ms long, long enough for a screen
+  recorder.
+- Build bumped `2026-12-20.54` → `2026-12-20.55` in all 20 references.
