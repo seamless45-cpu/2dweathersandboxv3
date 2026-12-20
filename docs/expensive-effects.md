@@ -838,3 +838,62 @@ carrying tens of milliseconds that belong to neither the CPU nor a GPU stage.
 composite-only, but it changes label anchoring and there were no stations in the profile
 that prompted this round. The sounding graph and the balloon/station panels are already
 change-gated and idle when closed.
+
+## Round 8 — the two spikes that were not in the frame (build 2026-12-20.50)
+
+Two reports: dragging any tool froze for about a second and recovered, and every lightning
+strike produced a harsh sudden spike. The `.49` profile showed CPU max 7.7 ms with every
+GPU stage timed, so neither could be simulation work — and the 2026-12-13 device table
+further up this document already contains the strike.
+
+**Downloads are flushes.** `lightning buffer download | median 4.4 ms, max 74.2 ms` with
+the fence already `ALREADY_SIGNALED`, in the same profile whose frame max was 256 ms. That
+number is not a copy: `getBufferSubData` on a staging buffer (and `readPixels` into client
+memory) forces the driver to finish everything queued, then copy. A strike asks for exactly
+one slot readback, so every strike could pay it, and the readbacks that poll on their own
+cadence (station, balloon, ambient sound, sounding-graph column, aircraft telemetry,
+tornado scans, storm labels, CAPE hover, generator rods, precipitation count) could pay it
+on any frame.
+
+`gpuDownloadsDeferred()` samples `gpuFrameFences.length` at the very top of `draw()`,
+before the frame submits anything: an empty list means every earlier frame has completed
+and there is nothing for the driver to flush. Every periodic poll consults it and, if the
+queue is busy, leaves its fence in place and tries next frame. `GPU_DOWNLOAD_STARVE_FRAMES
+= 4` bounds the wait: after four consecutive deferred frames one download is allowed
+through anyway, because a device whose GPU is permanently one frame behind must not lose
+thunder, camera shake, rod captures or label positions. The report exposes
+`gpuDownloads { deferralsTotal, forcedTotal, starveFrames }`.
+
+**A tool drag was a native drag.** `mouseDownEvent` carried
+`// event.preventDefault(); // caused problems with dat.gui`. Correct for the panel, wrong
+for the canvas: with the default unsuppressed, pressing and dragging on a canvas starts the
+browser's own text selection (or an image/element drag), which is then composited over a
+canvas that is still redrawing — a freeze that recovers by itself, in a frame budget that
+contains none of it. The call is back, restricted to `canvas`/`graphCanvas` targets, with
+`dragstart`/`selectstart` refused on the canvas and
+`user-select: none; -webkit-user-drag: none` on `#mainCanvas` (`touch-action: none` was
+already there).
+
+**Pointer events outnumbered frames.** `mousemove` resolved the canvas rect per event and
+pushed camera deltas while panning; a pen or a 240 Hz mouse does that 240 times a second for
+a 60 Hz picture. The listener now only records the client position, and
+`applyPendingPointerPosition()` applies it once at the top of the frame, before the brush
+reads `mouseX`/`mouseY`. The lake/sea y-lock is preserved, including on the press itself
+(`pendingPointerForcesY`), and panning is unchanged.
+
+**A selected tool forced the full bloom pyramid.** `bloomForcedActive` listed bare
+`cursorType !== 0`, on the theory that the brush outline can be bright; the effect was that
+anyone with a tool selected paid the un-gated pyramid on every frame, forever. It is now
+`brushApplyingNow = leftMousePressed && cursorType !== 0`. Lightning, fire, built walls and
+the airplane still force it.
+
+**Checks.** `tests/check-tool-drag-and-strike-spikes.js` (16 checks) runs the gate against a
+stand-in queue (idle never defers, busy defers four frames and then forces, several sites in
+one frame are one frame, a drained queue resets the streak), pins all download sites, the
+canvas-only `preventDefault`, the CSS, the input coalescing, the bloom trigger, and that
+strike detection is still the GPU-side event query. The 11 pre-existing failures on `main`
+are unchanged, verified against a worktree at the base commit.
+
+**Caveats.** No browser or GPU here: this is structure, not measured FPS. The expected
+signature in the next report is `gpuDownloads.deferralsTotal` above zero with the lightning
+slot download no longer spiking into the tens of milliseconds.
