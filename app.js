@@ -2178,6 +2178,12 @@ let lightningBloomCacheValid = false;
 // pipeline. The source artwork and channel intensity already establish the
 // upstream brightness; scaling it down made strikes lose their characteristic glow.
 const LIGHTNING_BLOOM_SCALE = 1.0;
+// How much of each coarser bloom mip reaches the level below it. The comment in the
+// upsample loop has always said "at a reduced weight" while the code added every level
+// with a full ONE/ONE add: ten saturated levels stacked on top of each other, each one a
+// bilinear patch of its own grid size, is the white rectangle the eye reads as squares
+// around a bolt. 0.6 keeps the near levels strong and lets the far ones fade.
+const BLOOM_UPSAMPLE_WEIGHT = 0.6;
 
 // Realistic-display #define set for one frame. The render path and the startup
 // precompile both call this, so a cached variant key always matches what a frame
@@ -11063,8 +11069,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.52'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.52')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.53'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.53')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12265,7 +12271,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.52');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.53');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -14853,6 +14859,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         let prevFBO = emittedLightFBO; // the previous FBO
 
         gl.useProgram(bloomBlurProgram);
+        gl.uniform1f(getUniformLoc(bloomBlurProgram, 'tentWeight'), 0.0);
         gl.disable(gl.BLEND);
 
         for (let blurTimes = 0; blurTimes < 2; blurTimes++) { // blur twice for smoother result
@@ -15221,6 +15228,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           let prevFBO = bloomFBOs[0]; // the previous FBO
 
           gl.useProgram(bloomBlurProgram);
+          // Four-tap cross for the downsample; the tent is the upsample's job.
+          gl.uniform1f(getUniformLoc(bloomBlurProgram, 'tentWeight'), 0.0);
 
           // downsample
           for (let i = 1; i < bloomFBOs.length; i++) {
@@ -15243,8 +15252,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           // upsample and add
           // Each upsample step adds the coarser mip at a reduced weight. With a full
           // ONE/ONE add, the 2x2 mip's wide bright tail re-enters every level at full
-          // strength and turns a thin lightning channel into a solid white oval.
-          gl.blendFunc(gl.ONE, gl.ONE); // add to the existing texture (Niels747's original)
+          // strength and turns a thin lightning channel into a solid white oval - and the
+          // oval has the mip grid's shape. The reduction is done by the blend unit
+          // (source factor CONSTANT_COLOR = blendColor), so it costs no extra program and
+          // no per-draw uniform, and the tent kernel (tentWeight = 1) gives the magnified
+          // mip a round footprint instead of the four-tap cross's plus sign.
+          gl.uniform1f(getUniformLoc(bloomBlurProgram, 'tentWeight'), 1.0);
+          gl.blendColor(BLOOM_UPSAMPLE_WEIGHT, BLOOM_UPSAMPLE_WEIGHT, BLOOM_UPSAMPLE_WEIGHT, 1.0);
+          gl.blendFunc(gl.CONSTANT_COLOR, gl.ONE); // dst += src * BLOOM_UPSAMPLE_WEIGHT
           gl.enable(gl.BLEND);
 
           for (let i = bloomFBOs.length - 2; i >= 0; i--) {
@@ -15264,6 +15279,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           }
 
           gl.disable(gl.BLEND);
+          // Back to the plain add for every other user of this program (the ambient-light
+          // pyramids), with the constant colour reset so no later blend can pick it up.
+          gl.blendFunc(gl.ONE, gl.ONE);
+          gl.blendColor(1.0, 1.0, 1.0, 1.0);
+          gl.uniform1f(getUniformLoc(bloomBlurProgram, 'tentWeight'), 0.0);
           gpuProfiler.end('bloom');
         }
         }
@@ -16291,7 +16311,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.52');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.53');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

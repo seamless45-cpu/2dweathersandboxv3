@@ -63,6 +63,9 @@ float luminance(vec3 color)
  * the HDR buffer can put a dead pixel on screen.
  */
 const float hdrReadCeiling = 65504.0; // the largest finite value of a 16F texel
+// Ceiling for the composite bloom. A tight bound on the halo, not a tuning knob: it is
+// far above anything the bounded bright pass and the weighted upsample can produce.
+const float BLOOM_COMPOSITE_CEILING = 32.0;
 vec3 safeSample(vec3 value)
 {
   if (isnan(value.r) || isnan(value.g) || isnan(value.b))
@@ -96,7 +99,12 @@ vec3 sourceMappedColor(vec2 uv)
   // (and a synchronous compile) at the start of a strike. As a uniform branch it costs
   // nothing on any GPU that can execute a coherent branch, and the program never changes.
   if (bloomEnabled) {
-    bloom = safeSample(texture(bloomTex, uv).rgb) * 0.990;
+    // Bounded as a backstop. The bright pass already caps what enters the pyramid, and
+    // each coarser level is added at a reduced weight, so this should never bind; if a
+    // future change lets a bloom texel run away again it can still only brighten the
+    // channel's own core, never paint a saturated plateau whose edge follows the
+    // pyramid's texel grid.
+    bloom = min(safeSample(texture(bloomTex, uv).rgb) * 0.990, vec3(BLOOM_COMPOSITE_CEILING));
   }
   if (lightningCoverageEnabled) {
     float coverage = clamp(texture(lightningCoverageTex, uv).r, 0.0, 1.0);
