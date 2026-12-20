@@ -249,12 +249,21 @@ function measureAnimationFrameCeiling()
   });
 }
 
-function automaticSimulationIterations(current, fps, requestedTarget, frameCeiling)
+function maximumFrameRateValue(setting)
+{
+  const value = Number(setting);
+  return setting === 'Display refresh' || !Number.isFinite(value) || value <= 0 ? null : value;
+}
+
+function automaticSimulationIterations(current, fps, requestedTarget, frameCeiling, maxFrameRate)
 {
   if (requestedTarget === 'Unlocked') return current;
   const requested = Number(requestedTarget);
   if (!Number.isFinite(requested) || requested <= 0 || !Number.isFinite(fps) || fps < 0) return current;
-  const target = Number.isFinite(frameCeiling) && frameCeiling > 0 ? Math.min(requested, frameCeiling) : requested;
+  const ceilings = [requested];
+  if (Number.isFinite(frameCeiling) && frameCeiling > 0) ceilings.push(frameCeiling);
+  if (Number.isFinite(maxFrameRate) && maxFrameRate > 0) ceilings.push(maxFrameRate);
+  const target = Math.min(...ceilings);
   // Frame counters and 59.94 Hz displays fluctuate by a fraction of a frame.
   // Probe for extra throughput near the achievable target, rather than only
   // on an exact integer match; reduce the workload when it falls behind.
@@ -685,6 +694,7 @@ const guiControls_default = {
   // on weak devices it chased a frame rate the hardware cannot reach. Saved
   // settings are never overridden; only the out-of-the-box default moved.
   autoFpsTarget : '60',
+  maxFrameRate : '60', // cap rendered frames to limit heat and keep mobile GPUs responsive
   // Preserve native-resolution defaults and any explicitly saved settings.
   performancePreset : 'Custom',
   hdrQuality : '100%',
@@ -843,6 +853,7 @@ var sim_height = 12000;
 var cellHeight = 12000. / 300.; // guiControls.simHeight / sim_res_y;  // in meters // cell width is the same
 
 var frameNum = 0;
+var nextRenderFrameAt = 0;
 // Consecutive-frame exception counter for the draw loop; see draw().
 let drawFrameErrorStreak = 0;
 // Contrast is cosmetic: read the finished frame through a fenced pack buffer
@@ -6641,6 +6652,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     guiControls.fullscreenMode = isDocumentFullscreen();
     if (!['Unlocked', '30', '60', '90', '120', '144', '165', '240'].includes(guiControls.autoFpsTarget))
       guiControls.autoFpsTarget = '60';
+    if (!['Display refresh', '30', '45', '60', '90', '120', '144', '165', '240'].includes(guiControls.maxFrameRate))
+      guiControls.maxFrameRate = '60';
 
     guiControls.tool = 'TOOL_NONE';
 
@@ -7371,6 +7384,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       .name('Iterations / Frame')
       .listen();
     performanceFolder.add(guiControls, 'auto_IterPerFrame').name('Auto Adjust').listen();
+    performanceFolder.add(guiControls, 'maxFrameRate', ['Display refresh', '30', '45', '60', '90', '120', '144', '165', '240'])
+      .name('Maximum Frame Rate')
+      .onChange(() => { nextRenderFrameAt = 0; });
     performanceFolder.add(guiControls, 'autoFpsTarget', ['Unlocked', '30', '60', '90', '120', '144', '165', '240'])
       .name('Auto FPS Target');
     applyRenderQuality();
@@ -7425,7 +7441,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       'Tornado Labels': ['Shows floating EF/status badges above active tornadoes and waterspouts.', 'Very low', 'low'],
       'Iterations / Frame': ['Controls how many weather simulation steps run per rendered frame. Fewer steps reduce GPU work per frame but slow simulated-time progress; higher values can reduce frame rate.', 'High, with simulation-speed tradeoff', 'high'],
       'Auto Adjust': ['Automatically changes simulation steps per frame to meet the selected Auto FPS Target. This changes simulation-time throughput, not the result of an individual step. Unlocked leaves the iteration count unchanged and lets the browser run at the display refresh rate.', 'Medium, with simulation-speed tradeoff', 'medium'],
-      'Auto FPS Target': ['Sets the frame-rate goal for Auto Adjust. Unlocked disables iteration auto-adjustment; the browser schedules rendering at the maximum rate supported by the display. Numeric targets may reduce iterations per frame. Auto Adjust uses the measured browser frame ceiling when it is below the selected target; the saved target is unchanged.', 'Medium, with simulation-speed tradeoff', 'medium'],
+      'Maximum Frame Rate': ['Caps rendered frames to reduce GPU load, heat, and battery use. Display refresh leaves the browser uncapped. Missed deadlines are dropped instead of rendered as catch-up bursts.', 'Low to medium', 'low'],
+      'Auto FPS Target': ['Sets the frame-rate goal for Auto Adjust. Unlocked disables iteration auto-adjustment. Numeric targets tune simulation steps per frame and are clamped to the display ceiling and Maximum Frame Rate setting.', 'Medium, with simulation-speed tradeoff', 'medium'],
     };
     let performanceHelpHideTimer;
     let performanceTooltip = document.querySelector('.performance-tooltip');
@@ -13188,8 +13205,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       applyPrecipitationCount(precipitationCountReadback.poll());
   }
 
-  function draw()
-  { // Runs for every frame
+  function draw(frameTimestamp)
+  { // Runs for every animation-frame callback
     if (graphicsContextLost) // nothing left to draw with; the overlay explains why
       return;
 
@@ -13213,6 +13230,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       }
     }
     pollWeatherBalloonReadback();
+    const renderCap = maximumFrameRateValue(guiControls.maxFrameRate);
+    if (renderCap && Number.isFinite(frameTimestamp)) {
+      const frameIntervalMs = 1000 / renderCap;
+      if (nextRenderFrameAt > 0 && frameTimestamp + 0.5 < nextRenderFrameAt) {
+        pollPendingGpuReadbacks();
+        return;
+      }
+      // Do not accumulate missed deadlines: render at most once when the cap
+      // opens instead of submitting a burst of catch-up frames after a hitch.
+      nextRenderFrameAt = frameTimestamp + frameIntervalMs;
+    }
     if (gpuFrameFences.length >= MAX_IN_FLIGHT_GPU_FRAMES) {
       pollPendingGpuReadbacks();
       return;
@@ -15664,7 +15692,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (!guiControls.paused) {
         if (guiControls.auto_IterPerFrame && !airplaneMode) {
           guiControls.IterPerFrame = automaticSimulationIterations(
-            guiControls.IterPerFrame, FPS, guiControls.autoFpsTarget, animationFrameCeiling);
+            guiControls.IterPerFrame, FPS, guiControls.autoFpsTarget, animationFrameCeiling,
+            maximumFrameRateValue(guiControls.maxFrameRate));
         }
       }
       // calculate total amounts of water and smoke for verification of fluid simulation
