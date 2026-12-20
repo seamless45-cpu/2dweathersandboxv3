@@ -5674,6 +5674,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     #baseSample = new Float32Array(4 * 2 * 2);
     #waterSample = new Float32Array(4);
     #wallSample = new Int8Array(4 * 3 * 1);
+    #aircraftSamplePbos = null;
+    #aircraftSampleSync = null;
+    #aircraftSampleReady = false;
     #runwayWallSample = null;
     #icingLoad = 0.0;
     #hazardAlert = '';
@@ -5880,6 +5883,67 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return 1.0 - Math.cos(2 * AOA);
     }
 
+    #updateAirSamples(Xpos, Ypos)
+    {
+      // Aircraft telemetry used to issue four synchronous readPixels calls on
+      // every simulation frame. Stage base/water/wall samples in reusable PBOs
+      // and consume the previous frame's result only after its fence signals.
+      if (!gl.fenceSync || !gl.getBufferSubData || !gl.PIXEL_PACK_BUFFER)
+        return false;
+      if (this.#aircraftSampleSync) {
+        const status = gl.clientWaitSync(this.#aircraftSampleSync, 0, 0);
+        if (status === gl.WAIT_FAILED)
+          return false;
+        if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+          gl.deleteSync(this.#aircraftSampleSync);
+          this.#aircraftSampleSync = null;
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.#aircraftSamplePbos[0]);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.#baseSample);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 64, this.#waterSample);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.#aircraftSamplePbos[1]);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.#wallSample);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          this.#aircraftSampleReady = true;
+        }
+      }
+      if (!this.#aircraftSamplePbos) {
+        this.#aircraftSamplePbos = [gl.createBuffer(), gl.createBuffer()];
+        if (!this.#aircraftSamplePbos[0] || !this.#aircraftSamplePbos[1]) {
+          this.#aircraftSamplePbos = null;
+          return false;
+        }
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.#aircraftSamplePbos[0]);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, 80, gl.STREAM_READ);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.#aircraftSamplePbos[1]);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, 12, gl.STREAM_READ);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      }
+      if (!this.#aircraftSampleSync) {
+        const oldFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        const oldReadBuffer = gl.getParameter(gl.READ_BUFFER);
+        const oldPackBuffer = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.#aircraftSamplePbos[0]);
+        gl.readBuffer(gl.COLOR_ATTACHMENT0);
+        gl.readPixels(Xpos, Ypos, 2, 2, gl.RGBA, gl.FLOAT, 0);
+        gl.readBuffer(gl.COLOR_ATTACHMENT1);
+        gl.readPixels(Xpos, Ypos, 1, 1, gl.RGBA, gl.FLOAT, 64);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, wallFrameBuff);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.#aircraftSamplePbos[1]);
+        gl.readBuffer(gl.COLOR_ATTACHMENT2);
+        gl.readPixels(Xpos, Ypos, 3, 1, gl.RGBA_INTEGER, gl.BYTE, 0);
+        if (Xpos === sim_res_x - 2)
+          gl.readPixels(0, Ypos, 1, 1, gl.RGBA_INTEGER, gl.BYTE, 8);
+        else if (Xpos === sim_res_x - 1)
+          gl.readPixels(0, Ypos, 2, 1, gl.RGBA_INTEGER, gl.BYTE, 4);
+        this.#aircraftSampleSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, oldPackBuffer);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, oldFramebuffer);
+        gl.readBuffer(oldReadBuffer);
+      }
+      return this.#aircraftSampleReady;
+    }
+
     move()
     {
       if (this.#framesSinceCrash >= 0) {
@@ -5897,11 +5961,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       Xpos = Math.floor(Xpos);
       Ypos = Math.floor(Ypos);
+      if (!this.#updateAirSamples(Xpos, Ypos))
+        return; // hold position for a frame while the first asynchronous sample arrives
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
-      gl.readBuffer(gl.COLOR_ATTACHMENT0);                                   // basetexture
       var baseTextureValues = this.#baseSample;
-      gl.readPixels(Xpos, Ypos, 2, 2, gl.RGBA, gl.FLOAT, baseTextureValues); // order bottem up: x0y0 x1y0 x0y1 x1y1
 
       let temperature = KtoC(potentialToRealT(baseTextureValues[3], Ypos));
 
@@ -5930,21 +5993,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       this.#OAT = temperature;
 
-      gl.readBuffer(gl.COLOR_ATTACHMENT1); // watertexture: (total, cloud, precip/ice, smoke/snow)
       var waterTextureValues = this.#waterSample;
-      gl.readPixels(Xpos, Ypos, 1, 1, gl.RGBA, gl.FLOAT, waterTextureValues);
-
-      gl.bindFramebuffer(gl.FRAMEBUFFER, wallFrameBuff);
-      gl.readBuffer(gl.COLOR_ATTACHMENT2);
       var wallTextureValues = this.#wallSample;
-      gl.readPixels(Xpos, Ypos, 3, 1, gl.RGBA_INTEGER, gl.BYTE, wallTextureValues);
-
-      // wrap arround the edge of the sim area
-      if (Xpos == sim_res_x - 2) {
-        gl.readPixels(0, Ypos, 1, 1, gl.RGBA_INTEGER, gl.BYTE, wallTextureValues.subarray(2 * 4));
-      } else if (Xpos == sim_res_x - 1) {
-        gl.readPixels(0, Ypos, 2, 1, gl.RGBA_INTEGER, gl.BYTE, wallTextureValues.subarray(1 * 4));
-      }
 
       let radarAltL = (wallTextureValues[0 * 4 + 2] + fractY - 1.) * cellHeight;
       let radarAltM = (wallTextureValues[1 * 4 + 2] + fractY - 1.) * cellHeight;
@@ -10603,8 +10653,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-19.39'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-19.39')
+    loadSourceFile('shaders/common.glsl?v=2026-12-19.40'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-19.40')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11728,7 +11778,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-19.39');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-19.40');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -15629,7 +15679,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-19.39');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-19.40');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

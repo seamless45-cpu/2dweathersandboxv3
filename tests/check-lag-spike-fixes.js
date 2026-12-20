@@ -59,7 +59,20 @@ check('station and balloon placement use fenced terrain reads instead of synchro
   !/findSimYposAboveSurfaceAt\(/.test(surfaceToolSlice + stationToolSlice + balloonToolSlice) &&
   !/readBalloonSample\(/.test(balloonToolSlice));
 
-/* ------------------------------- 3. GPU frame-in-flight pacing (max 2) */
+/* -------------------------- 3. Aircraft telemetry readback is async */
+
+const aircraftStart = app.indexOf('    #updateAirSamples(Xpos, Ypos)');
+const aircraftMoveStart = app.indexOf('    move()\n    {', aircraftStart);
+const aircraftMoveEnd = app.indexOf('\n    }', aircraftMoveStart);
+const aircraftSampling = app.slice(aircraftStart, aircraftMoveStart);
+const aircraftMove = app.slice(aircraftMoveStart, aircraftStart + 12000);
+check('aircraft telemetry is sampled via reusable fenced PBOs, not sync readPixels in move()',
+  aircraftSampling.includes('gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)') &&
+  aircraftSampling.includes('gl.getBufferSubData') &&
+  aircraftMove.includes('this.#updateAirSamples(Xpos, Ypos)') &&
+  !/gl\.readPixels\(/.test(aircraftMove));
+
+/* ------------------------------- 4. GPU frame-in-flight pacing (max 2) */
 
 check('MAX_IN_FLIGHT_GPU_FRAMES is 2 and draw() skips frame submission when >= 2 fences are pending',
   /const MAX_IN_FLIGHT_GPU_FRAMES = 2;/.test(app) &&
