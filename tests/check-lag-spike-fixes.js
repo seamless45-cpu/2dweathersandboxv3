@@ -59,6 +59,13 @@ check('station and balloon placement use fenced terrain reads instead of synchro
   !/findSimYposAboveSurfaceAt\(/.test(surfaceToolSlice + stationToolSlice + balloonToolSlice) &&
   !/readBalloonSample\(/.test(balloonToolSlice));
 
+/* ----------------------------- Flashlight/brush shader hot path */
+
+check('flashlight keeps the brush-capable advection variant disabled',
+  /const noUserInputAdv = !leftMousePressed \|\| inputType <= 0;/.test(app));
+check('circular brush shader rejects fragments outside its bounds before sqrt/smoothstep',
+  /if \(abs\(vecFromMouse\.x\) < brushRadius && abs\(vecFromMouse\.y\) < brushRadius\)\s*\{\s*float distFromMouse = length\(vecFromMouse\);\s*weight = smoothstep\(brushRadius, 0\., distFromMouse\);/.test(boundaryFrag + '\\n' + fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'advectionShader.frag'), 'utf8')));
+
 /* -------------------------- 3. Aircraft telemetry readback is async */
 
 const aircraftStart = app.indexOf('    #updateAirSamples(Xpos, Ypos)');

@@ -354,12 +354,14 @@ void main()
 
       vecFromMouse.x *= texelSize.y / texelSize.x; // aspect ratio correction to make it a circle
 
-      float distFromMouse = length(vecFromMouse);
-
-      weight = smoothstep(userInputValues[BRUSH_SIZE] * texelSize.y, 0., distFromMouse);
-
-      if (distFromMouse < userInputValues[BRUSH_SIZE] * texelSize.y) {
-        inBrush = true;
+      float brushRadius = userInputValues[BRUSH_SIZE] * texelSize.y;
+      // Most fragments are nowhere near the brush. Cull the bounding square
+      // before paying for length/smoothstep, especially expensive on mobile GPUs
+      // while the full simulation grid is advected for every substep.
+      if (abs(vecFromMouse.x) < brushRadius && abs(vecFromMouse.y) < brushRadius) {
+        float distFromMouse = length(vecFromMouse);
+        weight = smoothstep(brushRadius, 0., distFromMouse);
+        inBrush = distFromMouse < brushRadius;
       }
     }
   }
