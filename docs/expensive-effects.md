@@ -573,3 +573,20 @@ them. The device levers listed above (HDR render scale, Balanced preset, bloom
 quality, Auto FPS Target) remain the answer for a display-fill-bound phone, and a
 real-GPU `?gpuProfile=1` report is still what an absolute frame-rate claim would
 need.
+
+### Update 2026-12-20 (round 2) — hover, variant pump, drop accounting
+
+- `canvas.matches(':hover')` was evaluated inside the animation frame while the
+  CAPE tooltip was up (style resolution, every frame, in the mode where the user
+  is moving the pointer). Replaced with a `mouseenter`/`mouseleave` flag; the
+  tooltip sees the same state and the frame loop sees a boolean.
+- `pumpLazyFragmentVariants()` no longer builds a `[...values()]` snapshot per
+  frame; Map iteration tolerates the deletions the pump itself performs, and the
+  pump never inserts.
+- The report gained `frameDrops` (`over2xMedian`, `over3xMedian`, `worstMs`,
+  counted against the window's own median). This is the measurement gap that made
+  earlier lag reports ambiguous: `frameInterval.maxMs` alone cannot distinguish a
+  single hitch from a run of half-rate frames. If a future `?gpuProfile=1` report
+  shows a high `over2xMedian`, the device is sustained-dropping (fill-bound —
+  reach for HDR render scale / Balanced / bloom quality); a high `worstMs` with a
+  low `over2xMedian` is a one-off (first-frame compile, driver readback flush).

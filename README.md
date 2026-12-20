@@ -300,7 +300,7 @@ node tests/check-realtime-cycle-motion-blur.js # Real Time Cycle sun pacing and 
 node tests/check-lightning-scale.js   # lightning variant sizes: resolution / sim-height invariance
 node tests/check-cc-jaggedness.js     # CC-family fractal jag on all lightning channels, amplitude bounds
 node tests/check-lightning-physics.js # blackbody Kelvin arc colours, per-variant lifetimes, branch budgets, TLE rework, drag-based fall physics
-node tests/check-frame-loop-waste.js # label/legend DOM writes (0 on a steady frame), recycled camera-shake offsets, coalesced resize reallocation, allocation-free ambient-sound sums
+node tests/check-frame-loop-waste.js # 0 DOM writes on a steady frame (labels/legend/tooltip), recycled camera-shake offsets, coalesced resize reallocation, allocation-free ambient-sound sums, snapshot-free variant pump, frame-drop accounting
 ```
 
 `tests/check-lightning-strikes.js` runs the slot manager - the six slots a strike
