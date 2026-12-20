@@ -74,7 +74,10 @@ assert.match(app,/data instanceof Int8Array\) && !\(data instanceof Uint8Array\)
 
 assert.match(app,/getParameter\(gl\.ALIASED_POINT_SIZE_RANGE\)/);
 assert.match(precip,/float pntSurface = pntSize \* pntSize/);
-assert.match(app,/gl\.pixelStorei\(gl\.UNPACK_ALIGNMENT, 1\);\s*gl\.texImage2D\([\s\S]*?artwork\.data\);\s*gl\.pixelStorei\(gl\.UNPACK_ALIGNMENT, 4\)/);
+// The bolt tile goes up in bands now (round 7), so the byte-exact upload is a
+// texSubImage2D of one band from the worker's buffer; the tight-packing set/reset must
+// still straddle it, because a band's row length need not be 4-byte aligned.
+assert.match(app,/gl\.pixelStorei\(gl\.UNPACK_ALIGNMENT, 1\);\s*gl\.texSubImage2D\([\s\S]*?artwork\.data\.subarray\([\s\S]*?\);\s*gl\.pixelStorei\(gl\.UNPACK_ALIGNMENT, 4\)/);
 assert.match(app,/width : 1250, height : 2500, logicalScale : 0\.5/);
 assert.match(worker,/width \/= logicalScale;\s*height \/= logicalScale/);
 assert.match(display,/sampleArtworkCoverage\(lightningTex, u, t, gradX, gradY\)/);

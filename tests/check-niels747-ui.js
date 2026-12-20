@@ -24,7 +24,9 @@ const html = read('index.html');
 const app = read('app.js');
 const sw = read('sw.js');
 const cssMatch = html.match(/<style>([\s\S]*?)<\/style>/);
-const css = cssMatch ? cssMatch[1] : '';
+// Comments are stripped: prose that mentions a property ("no backdrop-filter: ...")
+// must not be mistaken for a declaration.
+const css = cssMatch ? cssMatch[1].replace(/\/\*[\s\S]*?\*\//g, '') : '';
 
 let passed = 0, failed = 0;
 function check(name, ok) {
@@ -56,9 +58,13 @@ check('the flat theme accent #1a6fb4 is gone',
 /* ------------------------------------------- the niels747 look, pinned */
 
 check('Arial is the interface font', /font-family:\s*'Arial', sans-serif/.test(css));
-check('the fixed translucent dark nav ships with blur and shadow',
-  /\.main-nav\s*\{[^}]*background:\s*rgba\(0,\s*0,\s*0,\s*0\.13\)/.test(css) &&
-  /\.main-nav\s*\{[^}]*backdrop-filter:\s*blur\(10px\)/.test(css) &&
+// The translucent dark bar and its shadow are part of the look and stay. The blur
+// behind it does not: this bar is fixed over the WebGL canvas, so a backdrop-filter
+// here means re-sampling and re-blurring a canvas that changes every frame. Round 7
+// replaced the translucency with a darker flat fill (see tests/check-frame-hitches.js).
+check('the fixed dark nav ships with a flat translucent fill and a shadow, no live blur',
+  /\.main-nav\s*\{[^}]*background:\s*rgba\(6,\s*14,\s*26,\s*0\.62\)/.test(css) &&
+  !/\.main-nav\s*\{[^}]*backdrop-filter\s*:/.test(css) &&
   /\.main-nav\s*\{[^}]*box-shadow:\s*0 2px 10px rgba\(0,\s*0,\s*0,\s*0\.3\)/.test(css));
 check('nav is always visible (no simulation-started gate)',
   !/body:not\(\.simulation-started\) \.main-nav/.test(css));

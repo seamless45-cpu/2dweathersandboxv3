@@ -24,21 +24,21 @@
     {"@context":"https://schema.org","@type":"WebApplication","name":"2D Weather Sandbox","url":"https://seamless45-cpu.github.io/2dweathersandboxv3/","description":"An interactive 2D weather simulation for exploring clouds, precipitation, wind and lightning.","applicationCategory":"EducationalApplication","operatingSystem":"Web browser"}
     </script>
     <meta name="theme-color" content="#0e2a44" />
-    <meta name="app-version" content="2026-12-20.48" />
+    <meta name="app-version" content="2026-12-20.49" />
     <link rel="manifest" href="manifest.webmanifest" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Weather Sandbox" />
-    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-20.48" />
-    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-20.48" />
-    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-20.48"></script>
-    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-20.48"></script>
-    <script type="text/javascript" src="libraries/chart.js?v=2026-12-20.48"></script>
-    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-20.48"></script>
-    <script type="text/javascript" src="app.js?v=2026-12-20.48"></script>
-    <script type="text/javascript" src="pwa.js?v=2026-12-20.48"></script>
-    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-20.48">
+    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-20.49" />
+    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-20.49" />
+    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-20.49"></script>
+    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-20.49"></script>
+    <script type="text/javascript" src="libraries/chart.js?v=2026-12-20.49"></script>
+    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-20.49"></script>
+    <script type="text/javascript" src="app.js?v=2026-12-20.49"></script>
+    <script type="text/javascript" src="pwa.js?v=2026-12-20.49"></script>
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-20.49">
     <style>
         :root {
             --text-color: #ffffff;
@@ -75,6 +75,19 @@
             animation: liveWeatherBackdrop 34s ease-in-out infinite alternate;
         }
 
+        /*
+           The body backdrop drift stays on the landing page, where it is what you
+           look at, and stops the moment the simulation opens its canvas. It animates
+           background-position and background-color, both of which are repainted for
+           the whole viewport on every animation frame; under an opaque, fixed canvas
+           that repaint is pure waste, and on a phone it is a per-frame cost no script
+           timer can see, because it happens after the frame's JavaScript has returned.
+        */
+        body.simulation-started {
+            animation: none;
+            background-position: 0% 50%, center bottom;
+        }
+
         @keyframes liveWeatherBackdrop {
             0% { background-position: 0% 50%, 42% bottom; background-color: #07172b; }
             45% { background-position: 100% 20%, 58% center; background-color: #163b58; }
@@ -104,8 +117,11 @@
             justify-content: space-between;
             align-items: center;
             padding: 0rem 2rem;
-            background: rgba(0, 0, 0, 0.13);
-            backdrop-filter: blur(10px);
+            /* Deliberately no backdrop-filter: this bar is fixed over the WebGL
+               canvas, so a blur behind it is re-sampled and re-blurred every single
+               frame the simulation draws. The translucency is a darker flat fill,
+               which reads the same and is painted once. */
+            background: rgba(6, 14, 26, 0.62);
             z-index: 0;
             box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
         }
@@ -371,8 +387,7 @@
             font: 500 clamp(24px, 5vw, 48px)/1.15 'Arial', sans-serif;
             letter-spacing: .06em;
             color: var(--text-color);
-            background: rgba(0, 0, 0, 0.5);
-            backdrop-filter: blur(10px);
+            background: rgba(0, 0, 0, 0.72);
             border-radius: var(--border-radius);
             box-shadow: var(--shadow);
             opacity: 0;
@@ -395,8 +410,7 @@
             transform: translateX(-50%);
             width: min(320px, calc(100vw - 32px));
             z-index: 9000;
-            background: rgba(0, 0, 0, 0.45);
-            backdrop-filter: blur(8px);
+            background: rgba(0, 0, 0, 0.68);
             border-radius: var(--border-radius);
             box-shadow: var(--shadow);
             color: var(--text-color);
@@ -432,8 +446,7 @@
         .performance-tooltip {
             position: fixed;
             pointer-events: none;
-            background: rgba(0, 0, 0, 0.55);
-            backdrop-filter: blur(8px);
+            background: rgba(0, 0, 0, 0.75);
             border-radius: 8px;
             box-shadow: var(--shadow);
             color: var(--text-color);
@@ -491,8 +504,7 @@
             white-space: nowrap;
             width: 0;
             z-index: 3;
-            background: rgba(0, 0, 0, 0.55);
-            backdrop-filter: blur(8px);
+            background: rgba(0, 0, 0, 0.75);
             border-radius: 8px;
             box-shadow: var(--shadow);
             color: var(--text-color);
@@ -609,14 +621,16 @@
             top: 0;
             padding: 3px 8px;
             border-radius: 6px;
-            background: rgba(10, 18, 30, 0.72);
+            background: rgba(10, 18, 30, 0.86);
             border: 1px solid rgba(255, 255, 255, 0.22);
             color: #eef5ff;
             font: 600 11px/1.25 system-ui, -apple-system, sans-serif;
             letter-spacing: 0.04em;
             white-space: nowrap;
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-            backdrop-filter: blur(4px);
+            /* No backdrop-filter: up to twelve of these move over the canvas, and a
+               blurred backdrop under a moving element is re-filtered every frame. */
+            will-change: transform;
         }
 
         .storm-cell-label-meta {
@@ -690,13 +704,17 @@
         @keyframes loadingRainbow {
             to { background-position: 200% 50%; }
         }
-        /* Keep continuously animated effects off the full-frame/station-label
-           layers; small HUD elements animate shadows only (no filter repaint). */
+        /* The rainbow neon stays, animating it does not. box-shadow and text-shadow
+           are paint properties: an infinite animation of either one repaints that
+           element on every animation frame, forever, and these three sit over the
+           canvas (the nav is a full-width fixed bar). A static pink/violet glow is
+           the same look at zero per-frame cost. The keyframes stay for the loading
+           strip, which repaints anyway. */
         .main-nav, .simulation-clock, .diagnostic-legend {
-            animation: rainbowHudGlow 8s linear infinite;
+            box-shadow: 0 0 0 1px rgba(255, 55, 130, .38), 0 0 8px rgba(112, 100, 255, .22);
         }
         .main-nav h1, .simulation-clock, .diagnostic-legend {
-            animation: rainbowTextGlow 8s linear infinite;
+            text-shadow: 0 0 3px rgba(255, 55, 130, .48);
         }
         #loadingScreen > div:first-child {
             background: linear-gradient(100deg, #ff3b86, #ffbf3b, #55e7d0, #7280ff, #ff3b86) !important;
@@ -709,7 +727,7 @@
         }
         #loadingScreen { outline: 1px solid rgba(106, 230, 255, .5); }
         @media (prefers-reduced-motion: reduce) {
-            .main-nav, .simulation-clock, .diagnostic-legend,
+            body, .main-nav, .simulation-clock, .diagnostic-legend,
             .main-nav h1, #loadingScreen > div:first-child { animation: none; }
         }
 

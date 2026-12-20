@@ -307,7 +307,14 @@ check('and the trunk stays inside the sprite',
     !/close\(\)\s*\{\s*\}/.test(source),
     'the payload is built here, so nothing added to the generator can break the wire');
   check('the upload asks the driver for exactly the bytes it has',
-    /gl\.texImage2D\(gl\.TEXTURE_2D, 0, gl\.RG8, artwork\.width, artwork\.height, 0, gl\.RG, gl\.UNSIGNED_BYTE, artwork\.data\)/
+    // Round 7 moved the pixels to banded texSubImage2D calls, so a 5-12 MB tile no
+    // longer lands as one tens-of-milliseconds copy between two frames. The
+    // invariants that matter are unchanged: the level is allocated at exactly the
+    // artwork's size with no data, and every band hands over exactly the rows it
+    // claims, still as RG8 (no RGBA bitmap, so no RGBA temporary on the GPU).
+    /gl\.texImage2D\(gl\.TEXTURE_2D, 0, gl\.RG8, artwork\.width, artwork\.height, 0, gl\.RG, gl\.UNSIGNED_BYTE, null\)/
+      .test(app) &&
+    /gl\.texSubImage2D\(gl\.TEXTURE_2D, 0, 0, job\.nextRow, artwork\.width, rows, gl\.RG, gl\.UNSIGNED_BYTE,\s*\n\s*artwork\.data\.subarray\(job\.nextRow \* rowBytes, \(job\.nextRow \+ rows\) \* rowBytes\)\)/
       .test(app) && !/bitmap\.close\(\)/.test(app),
     'no RGBA bitmap in the upload path, so no RGBA temporary on the GPU');
   check('a lost context leaves a lighter next load behind',
@@ -325,7 +332,11 @@ check('and the trunk stays inside the sprite',
     !/kind : 'network'/.test(workerBlock),
     'unused network generation must not delay the next bolt');
   check('the display never samples a tile that has not been drawn yet',
-    /const lightningTexNum = Math\.min\(wantedLightningTexNum, Math\.max\(lightningTexturesReady - 1, 0\)\);/.test(app),
+    // Banded uploads mean tile 0 is briefly allocated-but-unfilled, so "nothing ready"
+    // must bind the 1x1 placeholder rather than tile 0.
+    /const lightningTexReady = lightningTexturesReady > 0;/.test(app) &&
+    /lightningTexReady\s*\n\s*\? Math\.min\(wantedLightningTexNum, lightningTexturesReady - 1\) : 0;/.test(app) &&
+    /gl\.bindTexture\(gl\.TEXTURE_2D, lightningTexReady \? lightningTextures\[lightningTexNum\] : lightningPlaceholderTexture\);/.test(app),
     'a missing tile must not mean an invisible bolt');
   check('a failed worker backs off instead of retrying every frame',
     /lightningTextureFailures\+\+/.test(workerBlock) &&

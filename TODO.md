@@ -653,3 +653,41 @@ whose GPU pipeline is longer than two display intervals.
   next useful data is a `.48` report showing `rafTicksPerSecond` vs
   `renderedFramesPerSecond` and `gpuWindow.skipsPerSecond`.
 - Build bumped `2026-12-20.47` → `2026-12-20.48`.
+
+## 2026-12-20 (round 7) — the lag sources that were never in the JavaScript
+
+Round 6 closed the fence gate. Round 7 audited everything that runs *outside* draw(), on
+the principle that the `.47` profile's unaccounted 26 ms per frame could not be script:
+CPU was 1.7 ms and every GPU stage was timed.
+
+- **Compositor (the big one).** Removed the live `backdrop-filter: blur()` from
+  `.main-nav` (a fixed full-width bar over the canvas, re-blurring the canvas on every
+  frame), from `.storm-cell-label` (up to 12 of them, moved every frame by
+  `renderStormLabels()`), and from the tooltips, legend and display-mode toast; replaced
+  with darker flat fills. Stopped animating `box-shadow` / `text-shadow` on
+  `.main-nav` / `.simulation-clock` / `.diagnostic-legend` (paint properties: an infinite
+  animation repaints them every frame) — the neon stays, static. `body.simulation-started
+  { animation: none }` stops the 34 s full-viewport `background-position` /
+  `background-color` drift once the canvas opens. Storm labels get `will-change:
+  transform`.
+- **dat.gui.** `listen()` controllers are updated by dat.gui's own rAF loop, which wrote
+  `input.value` (and slider fill styles) unconditionally every frame for all 37 listened
+  controllers. `installDatGuiListenMemo` patches `dat.GUI.prototype.listen` to memoise
+  `updateDisplay` on the controller's value: idle frames touch no DOM, the frame a value
+  changes still paints.
+- **Bolt artwork.** 5-12.5 MB `texImage2D` + `generateMipmap` from the worker's message
+  task (between frames, so invisible to the profiler) is now a `null`-allocated level
+  filled one 256 KB band per rendered frame via `texSubImage2D` on views of the worker
+  buffer; mips and the readiness bump happen on the last band. A 1×1 placeholder texture
+  covers "nothing ready yet", one upload is in flight at a time, and context loss drops
+  the pending upload.
+- **Checks:** `tests/check-frame-hitches.js` (new, 13 checks) pins all three, including a
+  run of the dat.gui memo against a stand-in library (60 idle frames → 1 DOM write).
+  Updated where the decision changed: `check-niels747-ui.js` (nav has no live blur),
+  `check-lightning-bolt.js` (banded upload + placeholder), `check-gpu-portability.js`
+  (tight packing now straddles a band). The 11 pre-existing `check-*` failures on `main`
+  are unchanged.
+- **Caveats:** no browser or GPU here, so this round claims structure, not measured FPS.
+  Weather-station markers still use `left`/`top` (documented as the next candidate);
+  station/balloon panels and the clock are already change-gated.
+- Build bumped `2026-12-20.48` → `2026-12-20.49`.
