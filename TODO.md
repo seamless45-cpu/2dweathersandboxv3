@@ -908,3 +908,42 @@ any.
   Rate 15 Hz plus a fast flashlight drag makes each frame 66 ms long, long enough for a screen
   recorder.
 - Build bumped `2026-12-20.54` → `2026-12-20.55` in all 20 references.
+
+## 2026-12-20 (round 13) — the glow started after the bolt did
+
+"Continue hunting for lags in lightning", after the squares were called acceptable. The one
+thing about a flash that should be instantaneous is the flash and its glow on the same frame,
+so that is where this round looked.
+
+- **Two predicates decide the expensive lightning work, and both were up to three frames old.**
+  Slot 1 of the probe rotation says whether a strike is animating (coverage attachments, forced
+  bloom pyramid); slot 3 says whether anything is bright (whether the pyramid runs). Each status
+  read is a synchronous round trip through the GPU process, so they are spread over a
+  four-frame cycle - correct for a latch nothing reads at once, wrong for these two, because the
+  bolt's own frame drew with the previous answer: no glow, no coverage resolve, a saturated core
+  tone-mapped straight to a hard-clipped shape until the answer arrived.
+- **The budget stays one round trip per frame; the promptness no longer has to.** A frame whose
+  fence list is empty has no GPU work in flight, so a pending query is ready by definition and
+  collecting it waits for nothing - the same reasoning that gates downloads. Those two answers
+  are collected on the next frame whenever the queue has drained, and on their rotation
+  otherwise. A frame that is behind the GPU is scheduled exactly as before, so nothing got
+  slower where it counts; the precipitation and event-gate probes are untouched.
+- **The other edge:** the same stale answer decided when to stop, so the first frame it said
+  "nothing bright" dropped the glow while the scene was still emitting light. A finished
+  pyramid is now reused for `BLOOM_PYRAMID_HOLD_FRAMES = 2` frames (`bloomGate.heldPyramid`),
+  the same bounded reuse the lightning cache already makes; the marker is only advanced by a
+  pyramid that ran, and is reset by `createBloomFBOs` and both scenario resets.
+- **Report:** `bloomGate { ..., heldPyramid, holdFrames }` and
+  `eventProbes { lightningActiveEarly, bloomBrightEarly, rotationFrames }`. A low early count
+  means the queue was busy - the state the rotation exists for, not a fault.
+- **Modelled result:** with a one-frame GPU, the answer is 3 frames stale under the rotation and
+  0 with the early collection (mean 1.5 -> 0); with a three-frame GPU the two schedules are
+  identical, asserted sequence-for-sequence.
+- **Left alone, deliberately:** the bolt's first frame still has no glow, because "something is
+  bright now" cannot be known before the frame that made it bright is drawn, and reading it back
+  costs a round trip the app does not spend twice per frame. One frame is now the floor instead
+  of one to three.
+- **Checks:** `tests/check-lightning-glow-latency.js` (new, 9 checks) plus updates to
+  `check-gpu-probe-budget.js` and `check-bloom-frame-state.js`. The same 10 pre-existing
+  failures remain.
+- Build bumped `2026-12-20.55` → `2026-12-20.56` in all 20 references.

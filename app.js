@@ -2175,8 +2175,22 @@ let bloomDetectedBright = false;
 // the one piece of bloom state that survives between frames, so a report has to be able to
 // say what it did: forced frames always rebuild, gated frames rebuild only when the
 // occlusion query says something is bright, and skipped frames draw no bloom.
-const bloomGateFrames = {forced : 0, gated : 0, skippedNoBloom : 0, reusedPyramid : 0};
+const bloomGateFrames = {forced : 0, gated : 0, skippedNoBloom : 0, reusedPyramid : 0, heldPyramid : 0};
 let lightningBloomCacheValid = false;
+// The last frame whose bloom pyramid was completed, so a frame that decides "nothing is
+// bright" can reuse it instead of dropping the glow. See BLOOM_PYRAMID_HOLD_FRAMES.
+let bloomPyramidFrameNum = -1;
+// A finished pyramid stays usable for a couple of frames. The answer that would say "nothing
+// is bright any more" arrives on the four-frame probe rotation (see gpuProbeDue), so on the
+// first frame it is absent the scene may still be emitting light: dropping the glow there
+// snapped a still-bright core back to a hard-clipped shape for a frame or two. Two frames is
+// short enough to be indistinguishable from the real thing and is the same reuse the
+// lightning cache makes on alternate strike frames; past it the gate skips as before, which
+// is what keeps a quiet sky cheap.
+const BLOOM_PYRAMID_HOLD_FRAMES = 2;
+// How often each of the two answers that decide an expensive pass was collected on a frame
+// whose GPU queue had already drained instead of waiting for its rotation slot.
+const earlyProbeAnswers = {lightningActive : 0, bloomBright : 0};
 
 // Preserve the full Niels747 lightning emission in the shared bright-pass/bloom
 // pipeline. The source artwork and channel intensity already establish the
@@ -2205,6 +2219,7 @@ function realisticBandDefs(f)
 function createBloomFBOs()
 {
   bloomDetectedBright = false;
+  bloomPyramidFrameNum = -1;
   lightningBloomCacheValid = false;
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   let res = new Vec2D(
@@ -6791,7 +6806,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // "the glow was skipped" from "the glow was built from a stale base".
       bloomGate: {forced : bloomGateFrames.forced, gated : bloomGateFrames.gated,
                   skippedNoBloom : bloomGateFrames.skippedNoBloom,
-                  reusedPyramid : bloomGateFrames.reusedPyramid},
+                  reusedPyramid : bloomGateFrames.reusedPyramid,
+                  heldPyramid : bloomGateFrames.heldPyramid,
+                  holdFrames : BLOOM_PYRAMID_HOLD_FRAMES},
+      // The two answers that decide an expensive pass - is a strike animating, is anything
+      // bright - are collected on the frame after they are asked whenever the GPU queue had
+      // drained, instead of waiting up to three more frames for their rotation slot. A low
+      // count here means the queue was busy on those frames, which is itself the signal.
+      eventProbes: {lightningActiveEarly : earlyProbeAnswers.lightningActive,
+                    bloomBrightEarly : earlyProbeAnswers.bloomBright,
+                    rotationFrames : GPU_PROBE_SLOTS},
       gpuWindow: {limit : gpuFrameWindow, skipsPerSecond : gpuWindowSkipsLastSecond,
                   skipsTotal : gpuFrameWindowSkipsTotal,
                   min : MAX_IN_FLIGHT_GPU_FRAMES, max : MAX_IN_FLIGHT_GPU_FRAMES_CEILING},
@@ -11073,8 +11097,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.55'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.55')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.56'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.56')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11747,6 +11771,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningActiveDetected = false;
     lightningCoverageHold = 0;
     bloomDetectedBright = false;
+    bloomPyramidFrameNum = -1;
     lightningBloomCacheValid = false;
     precipFeedbackActiveDetected = true;
   }
@@ -11780,6 +11805,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     hasUrbanIndusWalls = false;
     hasRunwayWalls = false;
     bloomDetectedBright = false;
+    bloomPyramidFrameNum = -1;
     if (typeof resetDrawGateQueries === 'function') resetDrawGateQueries();
     if (initialWallTex != null) {
       for (let k = 0; k < initialWallTex.length; k += 4) {
@@ -12273,7 +12299,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.55');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.56');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13877,14 +13903,40 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     let motionBlurSimulationSteps = 0;
     let artificialAttemptedThisFrame = false;
-    // Slot 1 of the GPU probe cycle (see gpuProbeDue): one query round trip per frame,
-    // not three. A result that arrives one or three frames later changes nothing here -
-    // the predicate stays latched until the next snapshot is requested.
-    if (lightActQueryPending && gpuProbeDue(1) && gl.getQueryParameter(lightActQuery, gl.QUERY_RESULT_AVAILABLE)) {
+    // Query answers are collected on a fixed four-frame rotation (see gpuProbeDue) because
+    // each status read is a synchronous round trip through the GPU process. The rotation is
+    // right for the answers that only feed a latch, but two of them decide an *expensive*
+    // pass: slot 1 says whether a strike is animating (which turns on the coverage
+    // attachments and forces the bloom pyramid) and slot 3 says whether anything in the
+    // frame is bright (which decides whether the pyramid runs at all). A rotation slot can
+    // be three frames away, so a bolt could be on screen for three frames before either
+    // answer said so - the flash's glow and its coverage resolve started late, which is
+    // lightning lagging behind itself.
+    //
+    // A frame whose fence list is empty has no GPU work in flight, and every earlier frame
+    // has completed, so a pending query is ready by definition: collecting it waits for
+    // nothing. That is the same "the queue has drained" reasoning that gates downloads
+    // (gpuDownloadsDeferred). So those two answers are collected on the very next frame
+    // whenever the queue has drained, and on the normal rotation otherwise. A frame that is
+    // behind the GPU gains no round trip it would have to pay for.
+    const gpuQueueDrained = !gpuQueueBusy;
+    const lightningProbeEarly = lightActQueryPending && gpuQueueDrained && !gpuProbeDue(1);
+    if (lightActQueryPending && (gpuProbeDue(1) || gpuQueueDrained) &&
+        gl.getQueryParameter(lightActQuery, gl.QUERY_RESULT_AVAILABLE)) {
       lightningActiveDetected = Boolean(gl.getQueryParameter(lightActQuery, gl.QUERY_RESULT));
       lightActQueryPending = false;
       if (lightningActiveDetected)
         fireOrBuiltTransient = true;
+      if (lightningProbeEarly)
+        earlyProbeAnswers.lightningActive++;
+    }
+    const bloomProbeEarly = bloomQueryPending && gpuQueueDrained && !gpuProbeDue(3);
+    if (bloomQueryPending && (gpuProbeDue(3) || gpuQueueDrained) &&
+        gl.getQueryParameter(bloomQuery, gl.QUERY_RESULT_AVAILABLE)) {
+      bloomDetectedBright = Boolean(gl.getQueryParameter(bloomQuery, gl.QUERY_RESULT));
+      bloomQueryPending = false;
+      if (bloomProbeEarly)
+        earlyProbeAnswers.bloomBright++;
     }
     if (precipQueryPending && gpuProbeDue(2) && gl.getQueryParameter(precipQuery, gl.QUERY_RESULT_AVAILABLE)) {
       precipFeedbackActiveDetected = Boolean(gl.getQueryParameter(precipQuery, gl.QUERY_RESULT));
@@ -15157,10 +15209,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // saved off; alternate cached frames halve the expensive blur pyramid cost.
       if (!SETUP_MODE && (guiControls.bloomEnabled || lightningActiveForFrame) && !skipLightningBloomFrame) {
         if (bloomFBOs.length) {
-        if (bloomQueryPending && gpuProbeDue(3) && gl.getQueryParameter(bloomQuery, gl.QUERY_RESULT_AVAILABLE)) {
-          bloomDetectedBright = Boolean(gl.getQueryParameter(bloomQuery, gl.QUERY_RESULT));
-          bloomQueryPending = false;
-        }
+        // bloomDetectedBright was collected at the top of the frame (see the probe block in
+        // draw()), so it is as fresh as this frame's first instruction can make it.
         // Force bloom from the first visible strike frame. The draw-query gate
         // is asynchronous and can lag flash onset by a frame; lightning's bright
         // core must not depend on that delayed result.
@@ -15229,7 +15279,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           }
         }
 
-        if (!bloomFullNeeded) {
+        // "Nothing is bright" is an answer about a frame one probe cycle old, so trusting it
+        // on its own drops the glow while the scene is still emitting light. A pyramid this
+        // recent is reused instead (see BLOOM_PYRAMID_HOLD_FRAMES); past the hold the gate
+        // skips exactly as before.
+        const pyramidAge = bloomPyramidFrameNum < 0 ? Infinity : frameNum - bloomPyramidFrameNum;
+        if (!bloomFullNeeded && pyramidAge <= BLOOM_PYRAMID_HOLD_FRAMES) {
+          bloomActiveThisFrame = true;
+          bloomGateFrames.heldPyramid++;
+          gpuProfiler.end('bloom');
+        } else if (!bloomFullNeeded) {
           bloomActiveThisFrame = false;
           bloomGateFrames.skippedNoBloom++;
           gpuProfiler.end('bloom');
@@ -15282,6 +15341,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           }
 
           gl.disable(gl.BLEND);
+          bloomPyramidFrameNum = frameNum;
           gpuProfiler.end('bloom');
         }
         }
@@ -16309,7 +16369,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.55');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.56');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

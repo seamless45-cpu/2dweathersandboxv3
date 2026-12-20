@@ -13,6 +13,14 @@
 //    them changes nothing except how many times per frame the CPU waits on the GPU
 //    process.
 //
+//    Round 13 kept that cycle and added one exception, because "consumed on a later
+//    frame" turned out to be the bug for two of them: the coverage resolve and the
+//    bloom glow started up to three frames after the bolt did. A frame whose fence
+//    list is empty has nothing in flight, so its pending answer is ready by definition
+//    and collecting it waits for nothing; those two - and only those two - are read on
+//    such a frame as well as on their slot. A frame that is behind the GPU gains no
+//    round trip.
+//
 // 2. The frame-interval ring behind the Current Performance panel. The profiler's drop
 //    summary only exists with ?gpuProfile=1, which is no help to someone reporting
 //    spikes from a normal session, so the panel now reports how many of the last 60
@@ -94,13 +102,19 @@ check('the cycle covers every slot once, in order, and repeats', () => {
 check('every per-frame query-status read is behind its own probe slot', () => {
   // The three latent predicates and the lightning event gate each used to ask the GPU
   // process on every frame.
-  assert(/lightActQueryPending && gpuProbeDue\(1\) && gl\.getQueryParameter\(lightActQuery/.test(app),
-    'the lightning-activity predicate must be polled on slot 1');
+  // Round 13: the two answers that decide an expensive pass (lightning activity -> the
+  // coverage attachments and a forced pyramid; bloom brightness -> the pyramid itself) are
+  // also read on any frame whose GPU queue has drained, because such a frame has nothing to
+  // wait for. Everything else stays on the cycle alone.
+  assert(/lightActQueryPending && \(gpuProbeDue\(1\) \|\| gpuQueueDrained\) &&\s*gl\.getQueryParameter\(lightActQuery/.test(app),
+    'the lightning-activity predicate must be polled on slot 1, and early only on a drained queue');
   assert(/precipQueryPending && gpuProbeDue\(2\) && gl\.getQueryParameter\(precipQuery/.test(app),
-    'the precipitation-feedback predicate must be polled on slot 2');
-  assert(/bloomQueryPending && gpuProbeDue\(3\) && gl\.getQueryParameter\(bloomQuery/.test(app),
-    'the bloom predicate must be polled on slot 3');
+    'the precipitation-feedback predicate must stay on slot 2 alone');
+  assert(/bloomQueryPending && \(gpuProbeDue\(3\) \|\| gpuQueueDrained\) &&\s*gl\.getQueryParameter\(bloomQuery/.test(app),
+    'the bloom predicate must be polled on slot 3, and early only on a drained queue');
   assert(/gpuProbeDue\(0\)\);/.test(app), 'the lightning event gate must be polled on slot 0');
+  assert(/const gpuQueueDrained = !gpuQueueBusy;/.test(app),
+    'the exception has to be the fence-list state, not a guess');
 });
 
 check('the lightning event gate only asks the GPU when the caller allows it', () => {
