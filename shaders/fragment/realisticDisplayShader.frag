@@ -541,15 +541,20 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
       gradX.x += shearSlope * gradX.y;
       gradY.x += shearSlope * gradY.y;
     }
-    float boltCoverage = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).r;
-    pixVal = boltCoverage * 0.05;
+    // Filter the original raw Niels747 artwork first, then apply its 0.95
+    // return-stroke threshold. Threshold-before-mipmap widened the channel at
+    // distance and changed the original branch weight.
+    float raw = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).g;
+    const float returnThreshold = 0.95;
+    float boltCoverage = clamp((raw - returnThreshold) / (1.0 - returnThreshold), 0.0, 1.0);
+    pixVal = max(raw - returnThreshold, 0.0);
     sampledStrikeCoverage = boltCoverage;
     currentLightningIntensity *= mainBoltBrightness;
     pixVal *= currentLightningIntensity;
   } else {
-    // Keep the original raw source for the moving leader threshold, and fall
-    // back to the prefiltered mipmap when minified (> 1.5 texels/pixel) so
-    // stepped leaders remain visible at wide resolutions like 2000x300.
+    // Sample one filtered level of the original raw leader artwork. The old
+    // zoom-dependent LOD-zero + footprint + conditional second sample changed
+    // its width while adding work to every leader fragment.
     vec2 leaderGradX = vec2(screenTexDx.x * scaleMult * aspectRatios[0] / lightningTexAspect,
                             -screenTexDx.y * scaleMult);
     vec2 leaderGradY = vec2(screenTexDy.x * scaleMult * aspectRatios[0] / lightningTexAspect,
@@ -561,23 +566,10 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
       leaderGradX.x += shearSlope * leaderGradX.y;
       leaderGradY.x += shearSlope * leaderGradY.y;
     }
-    float raw = textureLod(lightningTex, lightningTexCoord, 0.0).g;
+    float raw = textureGrad(lightningTex, lightningTexCoord, leaderGradX, leaderGradY).g;
     float threshold = clamp(1.0 - lightningTime * branchShowFactor + lightningTexCoord.y * branchShowFactor, 0.0, 1.0);
-    float leaderScale = 1.0;
-    vec2 leaderTexSize = vec2(textureSize(lightningTex, 0));
-    float leaderFootprint = max(length(leaderGradX * leaderTexSize), length(leaderGradY * leaderTexSize));
-    if (leaderFootprint > 4.0 && raw <= threshold) {
-      vec2 mipRG = textureGrad(lightningTex, lightningTexCoord, leaderGradX, leaderGradY).rg;
-      float mipPeak = max(mipRG.g, mix(mipRG.g, 0.98, smoothstep(0.01, 0.12, mipRG.r)));
-      if (mipPeak > threshold) {
-        raw = mipPeak;
-        leaderScale = clamp(max(mipRG.r * 2.2, mipRG.g * 1.4), 0.0, 1.0);
-      }
-    }
     sampledStrikeCoverage = clamp((raw - threshold) / max(1.0 - threshold, 1e-5), 0.0, 1.0);
-    if (leaderScale < 1.0)
-      sampledStrikeCoverage = clamp(sampledStrikeCoverage * max(leaderScale * 1.35, 0.35), 0.0, 1.0);
-    pixVal = max(raw - threshold, 0.0) * leaderBrightness * leaderScale;
+    pixVal = max(raw - threshold, 0.0) * leaderBrightness;
   }
 
   vec3 lightningCol = upstreamLightningColor;
