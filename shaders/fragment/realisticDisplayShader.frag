@@ -25,6 +25,9 @@ uniform sampler2D lightningTex;        // the bolt: one channel, for a stroke
 uniform sampler2D lightningDataTex;
 uniform sampler2D lightningRenderStateTex;
 uniform sampler2D lightningActiveTex; // 1 x 1 flag from the render-state pass: is any slot animating?
+uniform sampler2D lightningIlluminationTex; // half-resolution smooth lightning-light field
+uniform bool lightningIlluminationEnabled; // false uses the exact per-pixel fallback
+uniform vec2 lightningIlluminationSceneTexelSize;
 
 uniform sampler2D ambientLightTex;
 
@@ -1062,6 +1065,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
     // Transparent, unobstructed air has no surface for this illumination to
     // light. Keep the channel and bloom above, and retain lighting anywhere a
     // later terrain, vegetation, powerline or rod overlay can make the pixel opaque.
+    if (!lightningIlluminationEnabled) {
 #if defined(DISABLE_RODS_DISPLAY) && defined(DISABLE_POWER_LINES_DISPLAY)
     if (opacity != 0.0 || wall[VERT_DISTANCE] < 10) {
 #elif defined(DISABLE_RODS_DISPLAY)
@@ -1112,6 +1116,25 @@ vec4 computeAirColor(vec2 bndFragCoord)
         onLight += lightningIlluminationTint * (lightningOnLightBrightness * 2.0 / ((dot(originDist, originDist) * 0.49) + 0.03 * lightningHeightScale()) * extCurve * (isSuperbolt ? strokeBrightnessMult : 1.0));
       }
     }
+    }
+  }
+
+  // The slow, spatially smooth cloud-light lobes are evaluated once at half
+  // resolution in a dedicated pass. Sampling the screen-aligned field here
+  // replaces their per-strike full-resolution divisions without changing the
+  // bolt/channel path. Allocation failure keeps the exact shader fallback above.
+  if (lightningIlluminationEnabled && lightningStrikeActive) {
+#if defined(DISABLE_RODS_DISPLAY) && defined(DISABLE_POWER_LINES_DISPLAY)
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10)
+#elif defined(DISABLE_RODS_DISPLAY)
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || powerLineCount > 0)
+#elif defined(DISABLE_POWER_LINES_DISPLAY)
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || rodCount > 0)
+#else
+    if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || rodCount > 0 || powerLineCount > 0)
+#endif
+      onLight += vec3(texture(lightningIlluminationTex,
+                               gl_FragCoord.xy * lightningIlluminationSceneTexelSize).r);
   }
 
   vec3 visibleLightning = displayLightningRadiance(lightningBoltLight / channelAttenuation);

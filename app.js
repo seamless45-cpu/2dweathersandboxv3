@@ -32,7 +32,7 @@ const LOAD_RETRY_DELAYS_MS = [300, 900, 2000];
 
 // Shaders whose failure disables one feature instead of stopping the start.
 // loadShader returns null for them, and the caller leaves that program unbuilt.
-const OPTIONAL_SHADER_FILES = new Set(['tornadoDamageShader.frag']);
+const OPTIONAL_SHADER_FILES = new Set(['tornadoDamageShader.frag', 'lightningIlluminationShader.frag']);
 
 /*
  * The build this page was booted with, read once at parse time.
@@ -1360,6 +1360,10 @@ var NUM_DROPLETS;
 const NUM_DROPLETS_DEVIDER = 25; // 25
 
 let hdrFBO;
+let lightningIlluminationFBO = null;
+let lightningIlluminationProgram = null;
+let lightningIlluminationFailedSize = '';
+const LIGHTNING_ILLUMINATION_SCALE = 0.5;
 let temporalHistoryTexture;
 let motionBlurCaptureTexture;
 let temporalHistoryValid = false;
@@ -2098,6 +2102,7 @@ function createHdrFBO()
       // Prepare lightning's optional coverage planes with the HDR target, not
       // lazily on the first strike frame.
       ensureLightningCoverageTarget(candidate);
+      ensureLightningIlluminationTarget(candidate);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       hdrRenderScale = preferred || hdrRenderScale;
       if (scale != requested && !(guiControls && guiControls.spatialUpscalingEnabled)) {
@@ -2295,6 +2300,48 @@ function ensureLightningCoverageTarget(target)
   target.lightningBackgroundTexture = background;
   target.lightningCoverageTexture = coverage;
   return true;
+}
+
+// A low-resolution scalar field carries the broad, smooth light that strikes
+// throw onto clouds and visible structures. The scene shader samples this once
+// per pixel instead of evaluating several per-strike distance/division terms at
+// full HDR resolution. Bolt geometry, bloom, timing and coverage stay full-res.
+function ensureLightningIlluminationTarget(target)
+{
+  const width = Math.max(1, Math.ceil(target.width * LIGHTNING_ILLUMINATION_SCALE));
+  const height = Math.max(1, Math.ceil(target.height * LIGHTNING_ILLUMINATION_SCALE));
+  const key = width + 'x' + height;
+  if (!lightningIlluminationProgram)
+    return null;
+  if (lightningIlluminationFBO && lightningIlluminationFBO.width === width &&
+      lightningIlluminationFBO.height === height)
+    return lightningIlluminationFBO;
+  if (lightningIlluminationFailedSize === key)
+    return null;
+  if (lightningIlluminationFBO) {
+    lightningIlluminationFBO.dispose();
+    lightningIlluminationFBO = null;
+  }
+  if (width * height * 8 > 32 * 1024 * 1024) {
+    lightningIlluminationFailedSize = key;
+    console.warn('Lightning illumination cache exceeds memory budget; using the full-resolution fallback.');
+    return null;
+  }
+  try {
+    const candidate = new FBO(width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, candidate.frameBuffer);
+    if (candidate.texture && candidate.frameBuffer &&
+        gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+      lightningIlluminationFBO = candidate;
+      lightningIlluminationFailedSize = '';
+      return candidate;
+    }
+    candidate.dispose();
+  } catch (error) {
+    console.warn('Lightning illumination cache unavailable; using the full-resolution fallback.', error);
+  }
+  lightningIlluminationFailedSize = key;
+  return null;
 }
 
 // Optional HDR attachment used only for lightning's coloured bloom source.
@@ -11396,8 +11443,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.64'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.64')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.65'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.65')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11424,6 +11471,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningLocationShader,
     lightningRenderStateShader,
     lightningActiveShader,
+    lightningIlluminationShader,
     lightningEventShader,
     tornadoGateShader,
     tornadoDamageShader,
@@ -11460,6 +11508,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     'lightningLocationShader.frag',
     'lightningRenderStateShader.frag',
     'lightningActiveShader.frag',
+    'lightningIlluminationShader.frag',
     'lightningEventShader.frag',
     'tornadoGateShader.frag',
     'tornadoDamageShader.frag',
@@ -11497,6 +11546,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightningLocationProgram = createProgram(simVertexShader, lightningLocationShader);
   const lightningRenderStateProgram = createProgram(simVertexShader, lightningRenderStateShader);
   const lightningActiveProgram = createProgram(simVertexShader, lightningActiveShader);
+  lightningIlluminationProgram = null;
+  if (lightningIlluminationShader) {
+    try {
+      lightningIlluminationProgram = createProgram(realDispVertexShader, lightningIlluminationShader);
+    } catch (error) {
+      console.error('Lightning illumination pass disabled; preserving the full-resolution lighting fallback.', error);
+    }
+  }
   const lightningEventProgram = createProgram(simVertexShader, lightningEventShader);
   const tornadoGateProgram = createProgram(simVertexShader, tornadoGateShader);
   // The tornado rating is optional: if its shader did not build, the rating stays off
@@ -12607,7 +12664,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.64');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.65');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13169,6 +13226,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1i(getUniformLoc(program, 'lightningDataTex'), 8);
     gl.uniform1i(getUniformLoc(program, 'lightningRenderStateTex'), 11);
     gl.uniform1i(getUniformLoc(program, 'lightningActiveTex'), 12);
+    gl.uniform1i(getUniformLoc(program, 'lightningIlluminationTex'), 15);
+    gl.uniform1i(getUniformLoc(program, 'lightningIlluminationEnabled'), 0);
+    gl.uniform2f(getUniformLoc(program, 'lightningIlluminationSceneTexelSize'), 1.0, 1.0);
     gl.uniform1i(getUniformLoc(program, 'powerLineDataTex'), 13);
     gl.uniform1i(getUniformLoc(program, 'powerLineCount'), 0);
     gl.uniform1i(getUniformLoc(program, 'ambientLightTex'), 9);
@@ -13537,6 +13597,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   gl.useProgram(lightningActiveProgram);
   gl.uniform1i(gl.getUniformLocation(lightningActiveProgram, 'lightningRenderStateTex'), 0);
+
+  if (lightningIlluminationProgram) {
+    gl.useProgram(lightningIlluminationProgram);
+    gl.uniform1i(gl.getUniformLocation(lightningIlluminationProgram, 'lightningDataTex'), 8);
+    gl.uniform1i(gl.getUniformLocation(lightningIlluminationProgram, 'lightningRenderStateTex'), 11);
+    gl.uniform1i(gl.getUniformLocation(lightningIlluminationProgram, 'lightningActiveTex'), 12);
+    gl.uniform2f(gl.getUniformLocation(lightningIlluminationProgram, 'resolution'), sim_res_x, sim_res_y);
+    gl.uniform1f(gl.getUniformLocation(lightningIlluminationProgram, 'cellHeight'), cellHeight);
+  }
+
   gl.useProgram(IRtempDisplayProgram);
   gl.uniform2f(gl.getUniformLocation(IRtempDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
   gl.uniform2f(gl.getUniformLocation(IRtempDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
@@ -15152,6 +15222,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     temporalPreviousDisplayMode = guiControls.displayMode;
 
     const sceneHdrFBO = selectZoomHdrFBO(cam.curZoom, guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE);
+    const lightningIlluminationTarget = guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE
+      ? ensureLightningIlluminationTarget(sceneHdrFBO) : null;
+    let lightningIlluminationUpdatedThisFrame = false;
     // Resolve every actual 2x HDR target in display space, including the user-selected
     // HDR scale. Averaging bright HDR samples before clipping makes thin channels
     // fill a whole output pixel, regardless of the extra source resolution.
@@ -15201,6 +15274,31 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         if (lq) {
           gl.endQuery(gl.ANY_SAMPLES_PASSED);
           lightActQueryPending = true;
+        }
+        if (lightningIlluminationTarget && lightningStateNeeded) {
+          gl.disable(gl.SCISSOR_TEST);
+          gl.bindVertexArray(fluidVao);
+          gl.useProgram(lightningIlluminationProgram);
+          gl.uniform2f(getUniformLoc(lightningIlluminationProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
+          gl.uniform3f(getUniformLoc(lightningIlluminationProgram, 'view'), renderViewX, renderViewY, cam.curZoom);
+          gl.uniform1f(getUniformLoc(lightningIlluminationProgram, 'Xmult'), horizontalDisplayMult);
+          gl.uniform2f(getUniformLoc(lightningIlluminationProgram, 'texelSize'), texelSizeX, texelSizeY);
+          gl.uniform2f(getUniformLoc(lightningIlluminationProgram, 'resolution'), sim_res_x, sim_res_y);
+          gl.uniform1f(getUniformLoc(lightningIlluminationProgram, 'cellHeight'), cellHeight);
+          gl.activeTexture(gl.TEXTURE8);
+          gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
+          gl.activeTexture(gl.TEXTURE11);
+          gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
+          gl.activeTexture(gl.TEXTURE12);
+          gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, lightningIlluminationTarget.frameBuffer);
+          gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+          gl.viewport(0, 0, lightningIlluminationTarget.width, lightningIlluminationTarget.height);
+          gl.disable(gl.BLEND);
+          gpuProfiler.begin('lightning illumination');
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          gpuProfiler.end('lightning illumination');
+          lightningIlluminationUpdatedThisFrame = true;
         }
         lightningRenderStateCleared = !(lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048);
       }
@@ -15402,6 +15500,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
       gl.activeTexture(gl.TEXTURE13);
       gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
+      gl.activeTexture(gl.TEXTURE15);
+      gl.bindTexture(gl.TEXTURE_2D, lightningIlluminationTarget
+        ? lightningIlluminationTarget.texture : baseTexture_1);
       if (hasLightningCoverage)
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE, gl.COLOR_ATTACHMENT2, gl.COLOR_ATTACHMENT3]);
       else if (hasLightningBloom)
@@ -15419,6 +15520,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform3f(getUniformLoc(prog, 'view'), renderViewX, renderViewY, cam.curZoom);
         gl.uniform1f(getUniformLoc(prog, 'Xmult'), horizontalDisplayMult);
         gl.uniform1f(getUniformLoc(prog, 'iterNum'), iterNum);
+        gl.uniform1i(getUniformLoc(prog, 'lightningIlluminationEnabled'),
+                     lightningIlluminationUpdatedThisFrame && !!lightningIlluminationTarget ? 1 : 0);
+        gl.uniform2f(getUniformLoc(prog, 'lightningIlluminationSceneTexelSize'),
+                     1.0 / sceneHdrFBO.width, 1.0 / sceneHdrFBO.height);
       };
 
       pumpLazyFragmentVariants();
@@ -16677,7 +16782,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.64');
+    let shaderSource;
+    try {
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.65');
+    } catch (error) {
+      if (OPTIONAL_SHADER_FILES.has(nameIn)) {
+        console.error('Optional shader unavailable:', error.message);
+        return null;
+      }
+      throw error;
+    }
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

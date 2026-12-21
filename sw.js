@@ -48,7 +48,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-20.64';
+const VERSION = '2026-12-20.65';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -92,6 +92,7 @@ const PRECACHE = [
   './shaders/fragment/lightningLocationShader.frag',
   './shaders/fragment/lightningRenderStateShader.frag',
   './shaders/fragment/lightningActiveShader.frag',
+  './shaders/fragment/lightningIlluminationShader.frag',
   './shaders/fragment/lightningEventShader.frag',
   './shaders/fragment/postProcessingShader.frag',
   './shaders/fragment/precipDisplayShader.frag',
