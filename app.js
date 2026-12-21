@@ -9019,6 +9019,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   var prevMouseY = 0;
   var mouseX = 0;
   var mouseY = 0;
+  const SETUP_DRAG_THRESHOLD_PX = 6;
+  let setupMousePress = null;
+  let setupMouseMoved = false;
+  let setupTouchPress = null;
+  let setupTouchMoved = false;
+  function setupPointerDragged(start, clientX, clientY)
+  {
+    if (!start) return false;
+    const dx = clientX - start.x;
+    const dy = clientY - start.y;
+    return dx * dx + dy * dy >= SETUP_DRAG_THRESHOLD_PX * SETUP_DRAG_THRESHOLD_PX;
+  }
   var ctrlPressed = false;
   var rightCtrlPressed = false;
   var bPressed = false;
@@ -9105,6 +9117,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   window.addEventListener('mousemove', function(event) {
     pendingPointerClientX = event.clientX;
     pendingPointerClientY = event.clientY;
+    if (SETUP_MODE && setupMousePress && setupPointerDragged(setupMousePress, event.clientX, event.clientY))
+      setupMouseMoved = true;
   });
 
   canvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
@@ -11036,7 +11050,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       pendingPointerClientY = e.clientY;
       pendingPointerForcesY = true;
       if (SETUP_MODE) {
-        startSimulation();
+        // In setup, movement explores procedural terrain; only a tap/click starts
+        // the simulation. Starting on mousedown made every drag freeze the preview
+        // on its first frame and made it impossible to browse terrain by touch.
+        setupMousePress = { x : e.clientX, y : e.clientY };
+        setupMouseMoved = false;
       } else if (guiControls.tool == 'TOOL_STATION') {
         placeWeatherStationAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_BALLOON') {
@@ -11079,6 +11097,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   window.addEventListener('mouseup', function(event) {
     if (event.button == 0) {
       leftMousePressed = false;
+      if (SETUP_MODE && setupMousePress) {
+        const shouldStart = !setupMouseMoved && !setupPointerDragged(setupMousePress, event.clientX, event.clientY);
+        setupMousePress = null;
+        setupMouseMoved = false;
+        if (shouldStart)
+          startSimulation();
+      }
     } else if (event.button == 1) {
       // middle mouse button
       middleMousePressed = false;
@@ -11091,7 +11116,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   var previousTouches;
 
 
-  canvas.addEventListener('touchstart', function(event) { event.preventDefault(); }, {passive : false});
+  canvas.addEventListener('touchstart', function(event) {
+    event.preventDefault();
+    if (!SETUP_MODE) return;
+    if (event.touches.length === 1) {
+      const touch = event.touches[0];
+      setupTouchPress = { x : touch.clientX, y : touch.clientY };
+      setupTouchMoved = false;
+    } else if (event.touches.length > 1) {
+      // A pinch/multi-touch gesture is navigation, never the setup start tap.
+      setupTouchPress = null;
+      setupTouchMoved = true;
+    }
+  }, {passive : false});
 
   canvas.addEventListener('touchend', function(event) {
     event.preventDefault();
@@ -11102,7 +11139,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       previousTouches = null;
 
       if (SETUP_MODE) {
-        startSimulation();
+        const shouldStart = !!setupTouchPress && !setupTouchMoved;
+        setupTouchPress = null;
+        setupTouchMoved = false;
+        if (shouldStart)
+          startSimulation();
       } else if (guiControls.tool == 'TOOL_STATION' && event.changedTouches.length) {
         placeWeatherStationAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_BALLOON' && event.changedTouches.length) {
@@ -11119,6 +11160,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
   }, {passive : false});
 
+  canvas.addEventListener('touchcancel', function() {
+    leftMousePressed = false;
+    setupTouchPress = null;
+    setupTouchMoved = false;
+    previousTouches = null;
+    wasTwoFingerTouchBefore = false;
+  }, {passive : true});
+
   canvas.addEventListener('touchmove', function(event) {
     event.preventDefault();
 
@@ -11129,6 +11178,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         leftMousePressed = true; // treat just like holding left mouse button
         mouseX = event.touches[0].clientX;
         mouseY = event.touches[0].clientY;
+        if (SETUP_MODE && setupTouchPress &&
+            setupPointerDragged(setupTouchPress, mouseX, mouseY))
+          setupTouchMoved = true;
       }
     } else {
       leftMousePressed = false;
@@ -11443,8 +11495,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.66'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.66')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.67'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.67')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12664,7 +12716,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.66');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.67');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -16784,7 +16836,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.66');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.67');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
