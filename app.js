@@ -9023,13 +9023,35 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let setupMousePress = null;
   let setupMouseMoved = false;
   let setupTouchPress = null;
+  let setupTouchLast = null;
   let setupTouchMoved = false;
+  let setupTerrainChoiceLocked = false;
+  let setupTerrainSeed = 0.5;
+  let setupTerrainHeightMult = 0.5;
   function setupPointerDragged(start, clientX, clientY)
   {
     if (!start) return false;
     const dx = clientX - start.x;
     const dy = clientY - start.y;
     return dx * dx + dy * dy >= SETUP_DRAG_THRESHOLD_PX * SETUP_DRAG_THRESHOLD_PX;
+  }
+  function lockSetupTerrainChoice(clientX, clientY)
+  {
+    if (setupTerrainChoiceLocked) return;
+    const rect = getCanvasDisplayRect();
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    const displayHeight = getCanvasDisplayHeight();
+    setupTerrainSeed = screenToSimX(localX);
+    setupTerrainHeightMult = Number.isFinite(localY) && displayHeight > 0
+      ? clamp(((displayHeight - localY) / displayHeight) * 2.0, 0.0, 2.0) : 0.5;
+    setupTerrainChoiceLocked = true;
+  }
+  function panSetupViewByPixels(deltaX, deltaY)
+  {
+    const displayWidth = getCanvasDisplayWidth();
+    cam.changeViewXpos((deltaX / cam.curZoom / displayWidth) * 2.0);
+    cam.changeViewYpos(-(deltaY / cam.curZoom / displayWidth) * 2.0);
   }
   var ctrlPressed = false;
   var rightCtrlPressed = false;
@@ -9117,8 +9139,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   window.addEventListener('mousemove', function(event) {
     pendingPointerClientX = event.clientX;
     pendingPointerClientY = event.clientY;
-    if (SETUP_MODE && setupMousePress && setupPointerDragged(setupMousePress, event.clientX, event.clientY))
+    if (SETUP_MODE && setupMousePress && setupPointerDragged(setupMousePress, event.clientX, event.clientY)) {
+      if (!setupMouseMoved)
+        lockSetupTerrainChoice(setupMousePress.x, setupMousePress.y);
       setupMouseMoved = true;
+      middleMousePressed = true;
+    }
   });
 
   canvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
@@ -11050,11 +11076,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       pendingPointerClientY = e.clientY;
       pendingPointerForcesY = true;
       if (SETUP_MODE) {
-        // In setup, movement explores procedural terrain; only a tap/click starts
-        // the simulation. Starting on mousedown made every drag freeze the preview
-        // on its first frame and made it impossible to browse terrain by touch.
+        // In setup, the press point selects the terrain seed/profile and a drag
+        // pans the view over that fixed terrain; only a tap/click starts simulation.
+        const setupRect = getCanvasDisplayRect();
         setupMousePress = { x : e.clientX, y : e.clientY };
         setupMouseMoved = false;
+        prevMouseX = e.clientX - setupRect.left;
+        prevMouseY = e.clientY - setupRect.top;
       } else if (guiControls.tool == 'TOOL_STATION') {
         placeWeatherStationAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_BALLOON') {
@@ -11101,6 +11129,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         const shouldStart = !setupMouseMoved && !setupPointerDragged(setupMousePress, event.clientX, event.clientY);
         setupMousePress = null;
         setupMouseMoved = false;
+        middleMousePressed = false;
         if (shouldStart)
           startSimulation();
       }
@@ -11122,10 +11151,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (event.touches.length === 1) {
       const touch = event.touches[0];
       setupTouchPress = { x : touch.clientX, y : touch.clientY };
+      setupTouchLast = { x : touch.clientX, y : touch.clientY };
       setupTouchMoved = false;
     } else if (event.touches.length > 1) {
       // A pinch/multi-touch gesture is navigation, never the setup start tap.
+      const touch = event.touches[0];
+      lockSetupTerrainChoice(touch.clientX, touch.clientY);
       setupTouchPress = null;
+      setupTouchLast = null;
       setupTouchMoved = true;
     }
   }, {passive : false});
@@ -11141,6 +11174,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (SETUP_MODE) {
         const shouldStart = !!setupTouchPress && !setupTouchMoved;
         setupTouchPress = null;
+        setupTouchLast = null;
         setupTouchMoved = false;
         if (shouldStart)
           startSimulation();
@@ -11163,6 +11197,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   canvas.addEventListener('touchcancel', function() {
     leftMousePressed = false;
     setupTouchPress = null;
+    setupTouchLast = null;
     setupTouchMoved = false;
     previousTouches = null;
     wasTwoFingerTouchBefore = false;
@@ -11170,25 +11205,33 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   canvas.addEventListener('touchmove', function(event) {
     event.preventDefault();
+    const rect = getCanvasDisplayRect();
 
     if (event.touches.length == 1) { // single finger
 
       // console.log(event.touches[0]);
       if (!wasTwoFingerTouchBefore) {
+        const touch = event.touches[0];
         leftMousePressed = true; // treat just like holding left mouse button
-        mouseX = event.touches[0].clientX;
-        mouseY = event.touches[0].clientY;
-        if (SETUP_MODE && setupTouchPress &&
-            setupPointerDragged(setupTouchPress, mouseX, mouseY))
+        mouseX = touch.clientX - rect.left;
+        mouseY = touch.clientY - rect.top;
+        if (SETUP_MODE && setupTouchPress && setupPointerDragged(setupTouchPress, touch.clientX, touch.clientY)) {
+          if (!setupTouchMoved)
+            lockSetupTerrainChoice(setupTouchPress.x, setupTouchPress.y);
           setupTouchMoved = true;
+          if (setupTouchLast)
+            panSetupViewByPixels(touch.clientX - setupTouchLast.x, touch.clientY - setupTouchLast.y);
+        }
+        if (SETUP_MODE && setupTouchPress)
+          setupTouchLast = { x : touch.clientX, y : touch.clientY };
       }
     } else {
       leftMousePressed = false;
 
       if (event.touches.length == 2 && previousTouches && previousTouches.length == 2) // 2 finger zoom
       {
-        mouseX = (event.touches[0].clientX + event.touches[1].clientX) / 2.0;          // position inbetween two fingers
-        mouseY = (event.touches[0].clientY + event.touches[1].clientY) / 2.0;
+        mouseX = (event.touches[0].clientX + event.touches[1].clientX) / 2.0 - rect.left; // position between the fingers
+        mouseY = (event.touches[0].clientY + event.touches[1].clientY) / 2.0 - rect.top;
 
         let prevXsep = previousTouches[0].clientX - previousTouches[1].clientX;
         let prevYsep = previousTouches[0].clientY - previousTouches[1].clientY;
@@ -11495,8 +11538,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.67'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.67')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.69'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.69')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12716,7 +12759,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.67');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.69');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13259,6 +13302,55 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   const realisticDisplayVariants = new Array(8).fill(null);
   const realisticDisplayVariantsByKey = new Map();
+  function createBoltDetailNoiseTexture()
+  {
+    const latticeSize = 256;
+    const samplesPerCell = 4;
+    const textureSize = latticeSize * samplesPerCell;
+    const lattice = new Uint8Array(latticeSize * latticeSize);
+    let state = 0x6d2b79f5;
+    for (let i = 0; i < lattice.length; i++) {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      lattice[i] = state >>> 24;
+    }
+
+    const smooth = value => value * value * (3.0 - 2.0 * value);
+    const data = new Uint8Array(textureSize * textureSize);
+    for (let y = 0; y < textureSize; y++) {
+      const gridY = y / samplesPerCell;
+      const y0 = Math.floor(gridY) % latticeSize;
+      const y1 = (y0 + 1) % latticeSize;
+      const fy = smooth(gridY - Math.floor(gridY));
+      for (let x = 0; x < textureSize; x++) {
+        const gridX = x / samplesPerCell;
+        const x0 = Math.floor(gridX) % latticeSize;
+        const x1 = (x0 + 1) % latticeSize;
+        const fx = smooth(gridX - Math.floor(gridX));
+        const a = lattice[y0 * latticeSize + x0] / 255;
+        const b = lattice[y1 * latticeSize + x0] / 255;
+        const c = lattice[y0 * latticeSize + x1] / 255;
+        const d = lattice[y1 * latticeSize + x1] / 255;
+        const lower = a + (b - a) * fy;
+        const upper = c + (d - c) * fy;
+        data[y * textureSize + x] = Math.round((lower + (upper - lower) * fx) * 255);
+      }
+    }
+
+    const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE14);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, textureSize, textureSize, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.activeTexture(gl.TEXTURE0);
+    return texture;
+  }
+  const boltDetailNoiseTexture = createBoltDetailNoiseTexture();
+
   const realisticDisplaySolarCache = new WeakMap();
   function initRealisticDisplayProgram(program)
   {
@@ -13278,6 +13370,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1i(getUniformLoc(program, 'lightningDataTex'), 8);
     gl.uniform1i(getUniformLoc(program, 'lightningRenderStateTex'), 11);
     gl.uniform1i(getUniformLoc(program, 'lightningActiveTex'), 12);
+    gl.uniform1i(getUniformLoc(program, 'boltDetailNoiseTex'), 14);
     gl.uniform1i(getUniformLoc(program, 'lightningIlluminationTex'), 15);
     gl.uniform1i(getUniformLoc(program, 'lightningIlluminationEnabled'), 0);
     gl.uniform2f(getUniformLoc(program, 'lightningIlluminationSceneTexelSize'), 1.0, 1.0);
@@ -14423,12 +14516,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.disable(gl.BLEND);
       gl.viewport(0, 0, sim_res_x, sim_res_y);
       gl.useProgram(setupProgram);
-      const setupSeed = Number.isFinite(mouseXinSim) ? mouseXinSim : sim_res_x * 0.5;
+      const setupSeed = setupTerrainChoiceLocked ? setupTerrainSeed
+        : (Number.isFinite(mouseXinSim) ? mouseXinSim : sim_res_x * 0.5);
       gl.uniform1f(getUniformLoc(setupProgram, 'seed'), setupSeed);
       const displayHeight = getCanvasDisplayHeight();
-      const setupHeightMult = Number.isFinite(mouseY) && Number.isFinite(displayHeight) && displayHeight > 0
-        ? clamp(((displayHeight - mouseY) / displayHeight) * 2.0, 0.0, 2.0)
-        : 0.5;
+      const setupHeightMult = setupTerrainChoiceLocked ? setupTerrainHeightMult
+        : (Number.isFinite(mouseY) && Number.isFinite(displayHeight) && displayHeight > 0
+          ? clamp(((displayHeight - mouseY) / displayHeight) * 2.0, 0.0, 2.0)
+          : 0.5);
       gl.uniform1f(getUniformLoc(setupProgram, 'heightMult'), setupHeightMult);
       // Render to both framebuffers
       gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuff_0);
@@ -15552,6 +15647,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
       gl.activeTexture(gl.TEXTURE13);
       gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
+      gl.activeTexture(gl.TEXTURE14);
+      gl.bindTexture(gl.TEXTURE_2D, boltDetailNoiseTexture);
       gl.activeTexture(gl.TEXTURE15);
       gl.bindTexture(gl.TEXTURE_2D, lightningIlluminationTarget
         ? lightningIlluminationTarget.texture : baseTexture_1);
@@ -16836,7 +16933,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.67');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.69');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
