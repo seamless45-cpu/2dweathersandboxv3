@@ -8,7 +8,7 @@ const drawStart = app.indexOf('function draw(frameTimestamp)');
 const draw = app.slice(drawStart);
 const mouseDown = app.slice(app.indexOf('function mouseDownEvent(e)'), app.indexOf("window.addEventListener('mouseup'"));
 const mouseUp = app.slice(app.indexOf("window.addEventListener('mouseup'"), app.indexOf('var wasTwoFingerTouchBefore'));
-const mouseMoveStart = app.indexOf("window.addEventListener('mousemove'");
+const mouseMoveStart = app.indexOf('function queuePointerPreviewPosition(event)');
 const mouseMove = app.slice(mouseMoveStart, app.indexOf("canvas.addEventListener('mousedown'", mouseMoveStart));
 const touchStart = app.slice(app.indexOf("canvas.addEventListener('touchstart'"), app.indexOf("canvas.addEventListener('touchend'"));
 const touchEnd = app.slice(app.indexOf("canvas.addEventListener('touchend'"), app.indexOf("canvas.addEventListener('touchcancel'"));
@@ -21,8 +21,8 @@ assert.match(mouseUp, /const shouldStart = !setupMouseMoved && !setupPointerDrag
   'a click requests a start only after a setup frame consumes the final pointer, while a drag stays in setup');
 assert.match(draw, /if \(setupStartPending && SETUP_MODE\) \{\s*setupStartPending = false;\s*startSimulation\(\);\s*\}/,
   'the initial buffers are drawn from the latest terrain preview before simulation mode begins');
-assert.match(mouseMove, /pendingPointerClientX = event\.clientX;\s*pendingPointerClientY = event\.clientY;[\s\S]*?if \(SETUP_MODE && setupMousePress && setupPointerDragged[\s\S]*?setupMouseMoved = true;/,
-  'the pointer continues to update terrain while dragging');
+assert.match(mouseMove, /pendingPointerClientX = event\.clientX;\s*pendingPointerClientY = event\.clientY;[\s\S]*?if \(SETUP_MODE && setupMousePress && setupPointerDragged[\s\S]*?setupMouseMoved = true;[\s\S]*?window\.addEventListener\('pointermove', queuePointerPreviewPosition\);[\s\S]*?window\.addEventListener\('mousemove', queuePointerPreviewPosition\);/,
+  'mouse, pen and touch-compatible pointer movement all update the terrain preview');
 assert.match(draw, /const setupSeed = Number\.isFinite\(mouseXinSim\) \? mouseXinSim : sim_res_x \* 0\.5;[\s\S]*?const setupHeightMult = Number\.isFinite\(mouseY\)[\s\S]*?clamp\(\(\(displayHeight - mouseY\) \/ displayHeight\) \* 2\.0, 0\.0, 2\.0\)/,
   'setup seed and terrain profile follow the pointer as in the upstream terrain preview');
 assert.doesNotMatch(app, /setupTerrainChoiceLocked|panSetupViewByPixels|lockSetupTerrainChoice/,
