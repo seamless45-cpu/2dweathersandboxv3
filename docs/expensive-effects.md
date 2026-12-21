@@ -1498,3 +1498,9 @@ The renderer now follows the original Niels747 artwork path for ordinary ground 
 Terrain's procedural height/noise formula is already the Niels747 formula. The finite-value guards and required WebGL texture-backed temperature profile remain in place; they do not change the normal terrain formula.
 
 **Validation:** upstream lightning sampling/timing, appearance, zoom-path, motion-reprojection, terrain preview/finite-input, startup and PWA regression checks, JavaScript syntax and whitespace. No device FPS or browser visual measurement is claimed.
+
+## Round 31 — initialize terrain from the selected setup pointer
+
+Compared the setup shader and input flow with upstream commit `0fe98cf10bc844a41e3c5cdb91b897dfe2080e5f`. The multi-frequency terrain formula already matches upstream; the failure was committing setup before the latest pointer was used to draw both initial-condition framebuffers. A click/tap now marks a pending start, and the render loop transitions only after writing both buffers from the current preview. On touch devices, the initial contact seeds the pointer even without a hover or move; touch drag preview remains frame-coalesced. A drag still explores terrain rather than starting the simulation.
+
+**Validation:** terrain navigation checks now assert the upstream noise formula, stationary-touch coordinates, and that simulation startup follows the setup-buffer draw; terrain finite-value, startup, PWA, shader-source, and whitespace checks.
