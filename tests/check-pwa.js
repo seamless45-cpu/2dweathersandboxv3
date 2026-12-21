@@ -333,9 +333,8 @@ check('sw.js only purges its own caches', /APP_CACHE_PREFIX/.test(sw) && /ours &
 check('sw.js refuses to install a broken shell', /keeping the previous worker/.test(sw));
 check('sw.js strips query strings from cache keys', /\.search = ''/.test(sw));
 check('sw.js serves navigations offline', /mode === 'navigate'/.test(sw) && /offlinePage/.test(sw));
-// Freshness contract (the site once appeared permanently stale): the
-// navigation handler asks the network BEFORE falling back to the cache, and
-// versioned assets (?v=) revalidate in the background.
+// Freshness contract: navigation and versioned shell assets ask the network
+// before falling back to cached bytes, so deploys do not start from stale JS.
 check('sw.js navigations are network-first',
   (() => {
     const m = sw.match(/async function handleNavigation[\s\S]*?\n}/);
@@ -346,10 +345,25 @@ check('sw.js navigations are network-first',
     // caches.open is allowed to happen first for the offline fallback, but the
     // network response must be preferred: the try block returns the network
     // response before any cache fallback path is reachable.
-    return fetchAt !== -1 && /return response/.test(body) && /no-cache/.test(body);
+    const responseAt = body.indexOf('return response;');
+    const fallbackAt = body.indexOf('const cached = await cache.match(key)');
+    return fetchAt !== -1 && responseAt > fetchAt && fallbackAt > responseAt && /no-cache/.test(body);
   })());
-check('sw.js revalidates versioned assets (stale-while-revalidate)',
-  /staleWhileRevalidate/.test(sw) && /searchParams\.has\('v'\)/.test(sw) && /cache: 'no-cache'/.test(sw));
+check('sw.js serves versioned shell assets network-first and uses cache only offline', (() => {
+  const body = sw.slice(sw.indexOf('async function networkFirstAsset'), sw.indexOf('async function fetchInto'));
+  const fetchAt = body.indexOf("fetch(request, { cache: 'no-cache' })");
+  const responseAt = body.indexOf('return response;');
+  const cacheFallbackAt = body.indexOf('return hit ||');
+  return /searchParams\.has\('v'\)/.test(sw)
+    && /if \(versioned\) return networkFirstAsset/.test(sw)
+    && fetchAt !== -1 && responseAt > fetchAt && cacheFallbackAt > responseAt
+    && /catch \(error\)[\s\S]*?return hit \|\|/.test(body);
+})());
+check('sw.js overwrites existing entries while installing the shell version', (() => {
+  const install = sw.slice(sw.indexOf("self.addEventListener('install'"), sw.indexOf("self.addEventListener('activate'"));
+  return /Always refresh this shell version's entry/.test(install)
+    && !/if \(await cache\.match\(key\)\) continue/.test(install);
+})());
 // Shader sources are one set (common.glsl + each .frag/.vert, compiled together).
 // A stale common.glsl beside a fresh shader fails the start, so they must be
 // network-first and only fall back to the cache when the network fails.
@@ -367,6 +381,7 @@ check('sw.js leaves the LAN API to the network', /API\.test\(url\.pathname\)/.te
 
 check('pwa.js registers sw.js', /register\('sw\.js'|register\(SERVICE_WORKER/.test(pwa) && /sw\.js/.test(pwa));
 check('pwa.js registers at the app scope', /scope: '\.\/'/.test(pwa));
+check('pwa.js bypasses the HTTP cache for service-worker updates', /updateViaCache: 'none'/.test(pwa));
 check('pwa.js skips non-http origins (file://)', /https\?:/.test(pwa) && /protocol/.test(pwa));
 check('pwa.js handles beforeinstallprompt', /beforeinstallprompt/.test(pwa));
 check('pwa.js hides the button once installed', /appinstalled/.test(pwa));
