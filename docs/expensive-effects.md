@@ -1293,3 +1293,20 @@ an actual strike is still needed to tell whether the peak has improved enough.
 **Check.** `tests/check-lightning-strike-tail.js` pins the hold to one probe cycle, the active and
 quiet countdown behavior, and the unchanged live-strike bloom path. `tests/check-lightning-strike-hitches.js`
 continues to pass (13 checks).
+
+## Round 17 — reveal finer bolt filaments at extreme close-up (build 2026-12-20.60)
+
+The artwork-space close-up path already restored the bolt's edge and added interior filaments. At
+extreme magnification its cell was still rounded to a roughly two-pixel period, so the core could
+read as a smooth ribbon instead of showing finer structure. The cell now moves from its existing
+scale to a finer power-of-two scale only as the artwork footprint drops below 0.08 texels per
+screen pixel, reaching the finer scale below 0.04. The cell stays above one screen pixel; both the
+texture silhouette and its half-coverage edge are untouched. The effect is anchored to artwork
+texels, and it reuses the existing one value-noise evaluation, so this adds no extra shader texture
+fetches or noise calls during a strike. Minified and ordinary views retain the previous detail
+scale.
+
+**Code-derived, not device-measured:** very close views should show denser interior filament
+variation without thickening or moving the bolt. `tests/check-frame-drops-and-zoom-detail.js`
+continues to pin the close-up edge, minified identity and channel energy; it now also verifies the
+deep-zoom cell is finer, remains above a screen pixel, and does not add a second noise evaluation.

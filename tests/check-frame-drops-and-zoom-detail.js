@@ -157,13 +157,24 @@ check('the reconstruction is keyed to artwork space, so the shape does not follo
 });
 
 check('the filaments keep their on-screen size, so no zoom makes them a blob or a shimmer', () => {
-  const cell = /float cellTexels = exp2\(floor\(log2\(max\(2\.0 \* texelsPerPixel, 1\.0 \/ 16\.0\)\) \+ 0\.5\)\);/.exec(detail);
-  assert(cell, 'the noise cell must be chosen from the pixel footprint');
+  assert(/float deepDetail = 1\.0 - smoothstep\(0\.04, 0\.08, texelsPerPixel\);/.test(detail),
+    'the finer detail cell must fade in only at deep magnification');
+  assert(/float cellScale = mix\(1\.5, 2\.0, 1\.0 - deepDetail\);/.test(detail),
+    'deep zoom must use finer cells while normal magnification keeps the established scale');
+  assert(/float cellTexels = exp2\(floor\(log2\(max\(cellScale \* texelsPerPixel, 1\.0 \/ 16\.0\)\) \+ 0\.5\)\);/.test(detail),
+    'the noise cell must remain a power of two chosen from the pixel footprint');
   const glsl = detail.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-  // Mirror of the cell choice: half a screen pixel per texel, rounded to a power of two of
-  // texels, never below one texel.
-  const cellTexels = (texelsPerPixel) =>
-    Math.pow(2, Math.floor(Math.log2(Math.max(2 * texelsPerPixel, 1 / 16)) + 0.5));
+  // Mirror of the cell choice: roughly 1.25-2 screen pixels per cell, rounded to a power of
+  // two of texels, never below one sixteenth of a texel.
+  const smoothstep = (a, b, x) => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  const cellTexels = (texelsPerPixel) => {
+    const deepDetail = 1 - smoothstep(0.04, 0.08, texelsPerPixel);
+    const cellScale = 1.5 + 0.5 * (1 - deepDetail);
+    return Math.pow(2, Math.floor(Math.log2(Math.max(cellScale * texelsPerPixel, 1 / 16)) + 0.5));
+  };
   // A cell of cellTexels texels covers cellTexels / texelsPerPixel screen pixels.
   const along = (texelsPerPixel) => (cellTexels(texelsPerPixel) / texelsPerPixel);
   // Two texels of the artwork per cell at most: the filaments never read as blobs, and never
@@ -171,7 +182,7 @@ check('the filaments keep their on-screen size, so no zoom makes them a blob or 
   for (const tpp of [0.02, 0.05, 0.12, 0.3, 0.6, 1.0, 1.3]) {
     const c = cellTexels(tpp);
     assert(Number.isInteger(Math.log2(c)), 'cells are whole powers of two of texels');
-    assert(along(tpp) >= 1.4, 'a cell must be a pixel or so along the channel, or it shimmers');
+    assert(along(tpp) >= 1.2, 'even the finer deep-zoom cell must stay above a screen pixel');
     // The 1/16-texel floor is only reached at extreme magnification (each pixel covering
     // less than a 32nd of a texel), where a cell of ~3 px is still structure, not a gradient.
     assert(along(tpp) <= 3.2, 'and only a couple of pixels: bigger than that is a gradient, not a filament');
@@ -180,6 +191,11 @@ check('the filaments keep their on-screen size, so no zoom makes them a blob or 
   // The cell grows in whole steps, so within a zoom step the pattern is fixed to the artwork.
   assert.strictEqual(cellTexels(0.3), cellTexels(0.28), 'the cell must not slide with a small zoom change');
   assert(cellTexels(0.05) < cellTexels(0.3), 'but it must follow the zoom in steps');
+  const oldDeepCell = Math.pow(2, Math.floor(Math.log2(Math.max(2 * 0.05, 1 / 16)) + 0.5));
+  assert(cellTexels(0.05) < oldDeepCell,
+    'deep close-up must reveal finer artwork structure than the former two-pixel cell');
+  assert.strictEqual((detail.match(/boltDetailNoise\(/g) || []).length, 1,
+    'the detail improvement must reuse the existing single noise evaluation, not add strike-time shader taps');
 });
 
 check('the edge is put back at the mask threshold, not replaced by a new profile', () => {
