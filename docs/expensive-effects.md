@@ -1271,3 +1271,25 @@ case; `tests/check-gpu-command-counters.js` (new, 5 groups) pins argument and re
 forwarding, switch-versus-bind, per-frame reset, a context missing a method, and the opt-in wiring.
 The full current suite has the same 50 failing test files as the pre-change run; this includes the
 known baseline failures and GPU/headless checks blocked by the SwiftShader display-shader limit.
+
+## Round 16 — stop carrying strike coverage through seven quiet frames (build 2026-12-20.59)
+
+This is a **code-derived** strike-tail cost reduction, not a claim that a device capture has proven
+or fixed the peak strike hitch. The `.57` phone capture had no strikes, and there is no `.58` strike
+capture in this task. The `.58` code kept lightning coverage enabled for seven quiet rendered frames after
+the last active-lightning answer (the hold counter decremented before that frame's draw). That hold prevents the four-frame asynchronous probe from
+flapping the scene's MRT attachment set, but beyond one full four-frame probe cycle it can only
+keep the extra background and coverage render targets attached on quiet frames. At the phone's
+previously **measured** 11 rendered fps, the three redundant frames can extend that extra work by
+about 0.27 seconds after the last active answer.
+
+The hold is now exactly `GPU_PROBE_SLOTS` (four rendered frames), rather than eight. Active strikes
+still re-arm it; the same held-state scene path avoids attachment flapping; immediate bloom and the
+existing alternate-frame lightning bloom reuse are unchanged. This narrows the expensive MRT tail
+without changing bolt timing, intensity, coverage math, sound, shake, capture or damage. It does not
+remove the peak scene-shader or bloom work while a strike is active, so a fresh `.59` report during
+an actual strike is still needed to tell whether the peak has improved enough.
+
+**Check.** `tests/check-lightning-strike-tail.js` pins the hold to one probe cycle, the active and
+quiet countdown behavior, and the unchanged live-strike bloom path. `tests/check-lightning-strike-hitches.js`
+continues to pass (13 checks).

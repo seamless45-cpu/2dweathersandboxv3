@@ -101,19 +101,19 @@ check('the strike-critical flags are no longer compile-time keys anywhere in the
 /* ------------------------------------------- 2. the attachment set stops flapping */
 
 check('the lightning-active state is held, not applied literally', () => {
-  assert(/const LIGHTNING_COVERAGE_HOLD_FRAMES = (\d+);/.test(app), 'the hold window is gone');
-  const hold = Number(/const LIGHTNING_COVERAGE_HOLD_FRAMES = (\d+);/.exec(app)[1]);
+  assert(/const LIGHTNING_COVERAGE_HOLD_FRAMES = GPU_PROBE_SLOTS;/.test(app), 'the hold must track the probe cycle');
+  const hold = Number(/const GPU_PROBE_SLOTS = (\d+);/.exec(app)[1]);
   assert(hold >= 4, 'the hold must outlast one four-frame probe cycle, or it cannot smooth flicker');
   assert(/if \(lightningActiveForFrame\)\s*\n\s*lightningCoverageHold = LIGHTNING_COVERAGE_HOLD_FRAMES;/.test(app),
     'an active frame must re-arm the hold');
-  assert(/else if \(lightningCoverageHold > 0\)\s*\n\s*lightningCoverageHold--;/.test(app),
-    'a quiet frame must count the hold down');
+  assert(/const lightningCoverageHeldForFrame = lightningCoverageHold > 0;\s*\n\s*if \(!lightningActiveForFrame && lightningCoverageHold > 0\)\s*\n\s*lightningCoverageHold--;/.test(app),
+    'a quiet frame must use the held state before counting down');
 });
 
 check('the scene pass decides coverage from the held state', () => {
   const line = /const lightningStateNeeded = [^;]+;/.exec(app);
   assert(line, 'lightningStateNeeded is gone');
-  assert(/lightningCoverageHold > 0/.test(line[0]), 'the held state must gate the coverage path');
+  assert(/lightningCoverageHeldForFrame/.test(line[0]), 'the held state must gate the coverage path');
   assert(/lightningActiveForFrame/.test(line[0]), 'the live state must still gate it');
   assert(!/const lightningStateNeeded = !SETUP_MODE && lightningActiveForFrame;/.test(app),
     'the literal, flickering form must not come back');

@@ -1005,3 +1005,17 @@ more useful; no lag cause is claimed until then.
 - **Checks:** `tests/check-gpu-frame-budget.js` (new), `tests/check-gpu-command-counters.js` (new).
   The full suite has the same 50 failing test files as before these changes; no new failures.
 - Build bumped `2026-12-20.57` → `2026-12-20.58` in all 20 references.
+
+## 2026-12-20 (round 16) — shorten the post-strike MRT tail (build 2026-12-20.59)
+
+**Code-derived:** the lightning coverage attachment hold was eight rendered frames, but the active
+state probe rotates every four. The excess three quiet frames can keep the scene's two optional
+coverage attachments active after a strike; at the previously measured 11 rendered fps that is up
+to ~0.27 s of avoidable tail work. The hold now matches one probe cycle (4 frames). Active
+lightning still re-arms the hold, preventing attachment flapping. Live-strike bloom cadence and the
+bolt/render behavior are unchanged.
+
+No device strike capture is available here, so this only trims the post-strike tail; it does not
+claim a measured improvement to the peak frame drop. Run `tests/check-lightning-strike-tail.js` and
+`tests/check-lightning-strike-hitches.js`; capture `.59` during an actual strike to verify peak cost.
+- Build bumped `2026-12-20.58` → `2026-12-20.59` in runtime cache/version references.
