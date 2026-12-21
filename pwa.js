@@ -94,7 +94,7 @@
     });
 
     window.addEventListener('load', function () {
-      navigator.serviceWorker.register(SERVICE_WORKER, { scope: './' }).then(function (registration) {
+      navigator.serviceWorker.register(SERVICE_WORKER, { scope: './', updateViaCache: 'none' }).then(function (registration) {
         wireUpdateFlow(registration);
       }).catch(function (error) {
         // file://, private-mode quotas and old browsers all land here; the app
