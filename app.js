@@ -1097,6 +1097,10 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
   let next = 0, selected = null, active = null, pending = null, timerQuery = null, cpuStart = 0, previousFrameStart = null;
   let disjointSamples = 0;
   const results = Object.fromEntries(resultNames.map(name => [name, []]));
+  const strikeResults = Object.fromEntries(resultNames.map(name => [name, []]));
+  const strikeCpuFrames = [];
+  const strikeFrameIntervals = [];
+  let currentStrikeFrame = false, currentStrikeIntervalRecorded = false, selectedStrike = false;
   // A selection whose begin() never arrived (the pass was skipped that frame: bloom off,
   // simulation paused, droplets hidden) shows up as a null stage in the report. Counting
   // them apart from measured samples says whether a null means "not submitted" or
@@ -1129,17 +1133,29 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
     if (!pending || !gl.getQueryParameter(pending.query, gl.QUERY_RESULT_AVAILABLE)) return;
     const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
     const ms = gl.getQueryParameter(pending.query, gl.QUERY_RESULT) / 1e6;
-    if (!disjoint && Number.isFinite(ms)) append(results[pending.name], ms);
-    else if (disjoint) disjointSamples++;
+    if (!disjoint && Number.isFinite(ms)) {
+      append(results[pending.name], ms);
+      if (pending.strike)
+        append(strikeResults[pending.name], ms);
+    } else if (disjoint) disjointSamples++;
     // The result is consumed; retain the query object and reuse it for the next
     // sparse sample instead of creating/deleting driver objects every 4 frames.
     pending = null;
   }
   return {
-    frame(frame) {
+    frame(frame, strikeActive = false) {
       if (!enabled) return;
+      currentStrikeFrame = !!strikeActive;
+      currentStrikeIntervalRecorded = false;
       cpuStart = performance.now();
-      if (previousFrameStart !== null) append(frameIntervals, cpuStart - previousFrameStart);
+      if (previousFrameStart !== null) {
+        const interval = cpuStart - previousFrameStart;
+        append(frameIntervals, interval);
+        if (currentStrikeFrame) {
+          append(strikeFrameIntervals, interval);
+          currentStrikeIntervalRecorded = true;
+        }
+      }
       previousFrameStart = cpuStart;
       if (ext) poll();
       // A selection that never reached begin() would be lost silently; charge it to the
@@ -1154,20 +1170,40 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
       // one stage. It matters because a 67 ms frame whose fifteen stages only account
       // for 25 ms is a question about the total, not about one more stage.
       selected = null;
+      selectedStrike = false;
       if (ext && !pending) {
-        if (frame % 4 === 2)
+        if (currentStrikeFrame) {
+          // During a strike, use the four-frame cycle for the whole draw, the scene's
+          // six-slot lightning shader/MRT writes (twice), and bloom on an even frame when
+          // the pyramid actually runs. Idle frames keep their original full stage rotation.
+          const strikePhase = frame % 4;
+          selected = strikePhase === 0 ? 'frame'
+                   : strikePhase === 2 ? 'bloom' : 'scene';
+          selectedStrike = true;
+        } else if (frame % 4 === 2)
           selected = 'frame';
         else if (frame % 4 === 0)
           selected = scheduledNames[next++ % scheduledNames.length];
       }
+    },
+    markStrikeFrame() {
+      if (!enabled) return;
+      currentStrikeFrame = true;
+      if (!currentStrikeIntervalRecorded && previousFrameStart !== null) {
+        append(strikeFrameIntervals, cpuStart - previousFrameStart);
+        currentStrikeIntervalRecorded = true;
+      }
+      if (active)
+        active.strike = true;
     },
     begin(name) {
       if (name !== selected || active || pending) return;
       const query = timerQuery || (timerQuery = gl.createQuery());
       if (!query) { selected = null; return; }
       gl.beginQuery(ext.TIME_ELAPSED_EXT, query);
-      active = {query, name};
+      active = {query, name, strike : currentStrikeFrame || selectedStrike};
       selected = null;
+      selectedStrike = false;
     },
     end(name) {
       if (!active || active.name !== name) return;
@@ -1185,7 +1221,10 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
     finish() {
       if (!enabled) return;
       if (active) this.end(active.name);
-      append(cpuFrames, performance.now() - cpuStart);
+      const elapsed = performance.now() - cpuStart;
+      append(cpuFrames, elapsed);
+      if (currentStrikeFrame)
+        append(strikeCpuFrames, elapsed);
     },
     report() {
       const summarize = samples => {
@@ -1205,6 +1244,7 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
         if (stage) { stageSum += stage.medianMs; stageCount++; }
       }
       const frameMs = gpu.frame ? gpu.frame.medianMs : null;
+      const strikeGpu = Object.fromEntries(resultNames.map(name => [name, summarize(strikeResults[name])]));
       const budget = frameMs === null && !stageCount ? null : {
         gpuFrameMs : frameMs === null ? null : Math.round(frameMs * 100) / 100,
         stageSumMs : Math.round(stageSum * 100) / 100,
@@ -1216,6 +1256,10 @@ function createGpuPerformanceProfiler(gl, enabled, focus)
               cpuFrame: summarize(cpuFrames),
               cpuSections: Object.fromEntries(Object.entries(cpuSections).map(([name, samples]) => [name, summarize(samples)])),
               gpu, gpuBudget: budget,
+              gpuStrike: {frames : strikeCpuFrames.length,
+                          frameInterval : summarize(strikeFrameIntervals),
+                          cpuFrame : summarize(strikeCpuFrames),
+                          gpu : strikeGpu},
               gpuMissed: Object.keys(missedSamples).length ? {...missedSamples} : null};
     }
   };
@@ -11271,8 +11315,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.60'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.60')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.61'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.61')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12364,6 +12408,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
    * one.
    */
   const LIGHTNING_UPLOAD_BAND_BYTES = 262144;
+  // The original 9 px artwork reads as a hairline on phone screens. A modest 25% stroke
+  // increase makes the main channel and its existing branches legible without adding
+  // geometry, shader work or changing the random lightning path.
+  const LIGHTNING_CHANNEL_WIDTH_SCALE = 1.25;
   let pendingLightningUpload = null;
 
   function generateLightningTexture(i, artwork)
@@ -12473,7 +12521,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.60');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.61');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12511,11 +12559,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // A modest source-resolution increase retains more of the original kinks.
       // Older GPUs that cannot fit the taller tile keep the previous size.
       if (gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 3200)
-        lightningGeneratorWorker.postMessage({width : 1600, height : 3200, logicalScale : 0.64});
+        lightningGeneratorWorker.postMessage({width : 1600, height : 3200, logicalScale : 0.64,
+                                              channelWidthScale : LIGHTNING_CHANNEL_WIDTH_SCALE});
       else
-        lightningGeneratorWorker.postMessage({width : 1250, height : 2500, logicalScale : 0.5});
+        lightningGeneratorWorker.postMessage({width : 1250, height : 2500, logicalScale : 0.5,
+                                              channelWidthScale : LIGHTNING_CHANNEL_WIDTH_SCALE});
     } else
-      lightningGeneratorWorker.postMessage({width : 2500, height : 5000});
+      lightningGeneratorWorker.postMessage({width : 2500, height : 5000,
+                                            channelWidthScale : LIGHTNING_CHANNEL_WIDTH_SCALE});
   }
 
   const emptyLightningTexturePixel = new Uint8Array([0, 0]);
@@ -14074,7 +14125,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     if (gpuCommands)
       gpuCommands.beginFrame();
-    gpuProfiler.frame(frameNum);
+    const strikeLikelyForProfiler = !SETUP_MODE && (lightningActiveDetected ||
+      iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending);
+    gpuProfiler.frame(frameNum, strikeLikelyForProfiler);
     // The whole frame's GPU span, so the stage breakdown can be reconciled against a
     // total instead of being read as if it were one (see createGpuPerformanceProfiler).
     // begin() is a no-op unless the frame timer was the one selected this frame.
@@ -14123,8 +14176,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       precipQueryPending = false;
     }
     const lightningActiveForFrame = !SETUP_MODE && (iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending || lightningActiveDetected);
-    if (lightningActiveForFrame)
+    if (lightningActiveForFrame) {
+      gpuProfiler.markStrikeFrame();
       lightningCoverageHold = LIGHTNING_COVERAGE_HOLD_FRAMES;
+    }
     const lightningCoverageHeldForFrame = lightningCoverageHold > 0;
     if (!lightningActiveForFrame && lightningCoverageHold > 0)
       lightningCoverageHold--;
@@ -16557,7 +16612,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.60');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.61');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

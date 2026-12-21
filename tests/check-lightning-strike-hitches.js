@@ -104,8 +104,8 @@ check('the lightning-active state is held, not applied literally', () => {
   assert(/const LIGHTNING_COVERAGE_HOLD_FRAMES = GPU_PROBE_SLOTS;/.test(app), 'the hold must track the probe cycle');
   const hold = Number(/const GPU_PROBE_SLOTS = (\d+);/.exec(app)[1]);
   assert(hold >= 4, 'the hold must outlast one four-frame probe cycle, or it cannot smooth flicker');
-  assert(/if \(lightningActiveForFrame\)\s*\n\s*lightningCoverageHold = LIGHTNING_COVERAGE_HOLD_FRAMES;/.test(app),
-    'an active frame must re-arm the hold');
+  assert(/if \(lightningActiveForFrame\) \{\s*\n\s*gpuProfiler\.markStrikeFrame\(\);\s*\n\s*lightningCoverageHold = LIGHTNING_COVERAGE_HOLD_FRAMES;\s*\n\s*\}/.test(app),
+    'an active frame must be attributed and re-arm the hold');
   assert(/const lightningCoverageHeldForFrame = lightningCoverageHold > 0;\s*\n\s*if \(!lightningActiveForFrame && lightningCoverageHold > 0\)\s*\n\s*lightningCoverageHold--;/.test(app),
     'a quiet frame must use the held state before counting down');
 });

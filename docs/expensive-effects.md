@@ -1310,3 +1310,35 @@ scale.
 variation without thickening or moving the bolt. `tests/check-frame-drops-and-zoom-detail.js`
 continues to pin the close-up edge, minified identity and channel energy; it now also verifies the
 deep-zoom cell is finer, remains above a screen pixel, and does not add a second noise evaluation.
+
+## Round 18 — bolder channels and a strike-only frame budget (build 2026-12-20.61)
+
+The user's correction was that the new zoom detail was still too fine to read. **Code-derived change:**
+the original artwork generator draws a 9 px leader at its base scale; its path and branch geometry
+are independent of `channelWidthScale`. The worker now rasterizes the same seeded artwork at 1.25x
+stroke width on mobile and desktop (about 25% more channel coverage in the deterministic generator
+fixture). This widens existing branches with the trunk, rather than adding a blur, extra branches or
+extra per-fragment work. Fine close-up filament detail remains in place. Device appearance is not
+measured here, so the target is a bolder, more legible channel, not a claim about a particular
+phone screenshot.
+
+**Strike-drop hunt:** code inspection identifies the high-cost active path, but does not prove which
+part causes the user's drops: the full-screen realistic-scene pass scans up to six active slots and
+writes the lightning coverage/background MRT attachments, and lightning forces the full bloom
+pyramid on alternating strike frames. Round 16 only shortened the quiet-frame MRT tail; it did not
+reduce this peak work. The profiler now treats an active lightning frame differently: the one non-overlapping asynchronous
+GPU query alternates whole-draw timing with targeted `scene` and `bloom` pass timings. It also tags
+active-frame CPU time and presented intervals. The normal per-stage schedule is unchanged on quiet
+frames; no query is synchronously waited on.
+
+For a capture on `.61` with `?gpuProfile=1`, inspect `gpuStrike.frameInterval`, `gpuStrike.cpuFrame`,
+`gpuStrike.gpu.frame` (median/max and sample count), and any non-null `gpuStrike.gpu.scene` / `bloom`
+values. A high strike GPU frame points to GPU draw/driver work; low GPU time with a high CPU frame
+points elsewhere on the main thread; a slow frame interval with both low suggests presentation,
+queueing or time outside the draw. This is instrumentation, not measured attribution. The `.57`
+phone capture had no active strikes, and no `.61` phone report was supplied in this round.
+
+**Checks.** `tests/check-lightning-narrow-artwork.js` verifies 25% greater rasterized coverage with
+the same seeded centerline, `tests/check-gpu-frame-budget.js` drives separate strike CPU/interval/GPU
+samples and verifies active-frame query priority, and `tests/check-lightning-appearance-performance.js`
+keeps the shader appearance invariants.

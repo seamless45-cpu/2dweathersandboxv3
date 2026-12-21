@@ -2,7 +2,7 @@
  * leader intensity. Both come from Niels747's artwork; no unused second bolt
  * is generated. The legacy network API remains for offline compatibility. */
 if (typeof importScripts === 'function')
-  importScripts('./upstreamLightningGenerator.js?v=2026-12-20.60');
+  importScripts('./upstreamLightningGenerator.js?v=2026-12-20.61');
 
 onmessage = (event) => {
   const msg = event.data || {};
@@ -15,7 +15,8 @@ onmessage = (event) => {
     postMessage({width : artwork.width, height : artwork.height, data : artwork.data}, [artwork.data.buffer]);
     return;
   }
-  const original = generateUpstreamLightningBolt(width, height, msg.logicalScale || 1).data;
+  const original = generateUpstreamLightningBolt(width, height, msg.logicalScale || 1,
+                                                  msg.channelWidthScale || 1).data;
   const packed = new Uint8Array(width * height * 2);
   for (let i = 0; i < width * height; i++) {
     const raw = original[i * 4];

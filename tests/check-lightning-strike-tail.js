@@ -15,8 +15,8 @@ assert(Number.isInteger(slots) && slots > 0, 'the GPU probe rotation is named');
 assert(Number.isInteger(hold), 'the lightning coverage hold is named');
 assert.equal(hold, slots,
   'coverage should hold for one four-frame query cycle, not eight idle rendered frames');
-assert(/if \(lightningActiveForFrame\)\s*\n\s*lightningCoverageHold = LIGHTNING_COVERAGE_HOLD_FRAMES;/.test(app),
-  'active lightning must still re-arm the hold');
+assert(/if \(lightningActiveForFrame\) \{\s*\n\s*gpuProfiler\.markStrikeFrame\(\);\s*\n\s*lightningCoverageHold = LIGHTNING_COVERAGE_HOLD_FRAMES;/.test(app),
+  'active lightning must be attributed and still re-arm the hold');
 assert(/const lightningCoverageHeldForFrame = lightningCoverageHold > 0;\s*\n\s*if \(!lightningActiveForFrame && lightningCoverageHold > 0\)\s*\n\s*lightningCoverageHold--;/.test(app),
   'the current frame must consume the hold before it drains');
 assert(/const lightningStateNeeded = !SETUP_MODE && \(lightningActiveForFrame \|\| lightningCoverageHeldForFrame\)/.test(app),
