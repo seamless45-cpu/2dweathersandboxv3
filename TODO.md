@@ -1030,3 +1030,29 @@ minified views at their prior scale, and reuses the same noise sample (no extra 
 - `tests/check-frame-drops-and-zoom-detail.js`: 12 checks pass, including the finer deep-zoom cell,
   minimum screen footprint and unchanged single-noise cost.
 - Build bumped `2026-12-20.59` → `2026-12-20.60` in runtime cache/version references.
+
+## 2026-12-20 (round 18) — bolder lightning and active-strike frame timing (build 2026-12-20.61)
+
+The user said the close-zoom detail still looked too fine and that strike frame drops remain
+constant.
+
+- **Code-derived appearance change:** route `channelWidthScale: 1.25` through the worker for all
+  artwork sizes. This makes the original leader and its branches visibly bolder without changing
+  the seeded geometry, adding blur, or adding shader work. The close-up artwork-anchored filament
+  detail from `.60` stays in place. No device screenshot was available for visual measurement.
+- **Strike diagnosis:** the code-derived active path is expensive by construction: a full-screen scene
+  shader evaluates up to six active slots and writes the lightning coverage/background MRTs; strike
+  bloom forces a pyramid on alternate frames. This inspection is not measured attribution. The `.57`
+  report had zero strikes; the `.59` code only cut the post-strike tail.
+- `gpuStrike` now reports active-frame interval and CPU summaries plus GPU timer results. During
+  active lightning, available asynchronous query slots alternate whole-frame totals with targeted
+  `scene` and `bloom` pass samples; on quiet frames the previous sampling schedule remains. No
+  synchronous query wait and no rendering settings change.
+- **Next evidence:** on `.61`, run `?gpuProfile=1` during repeated strikes and share
+  `gpuStrike.frameInterval`, `gpuStrike.cpuFrame`, `gpuStrike.gpu.frame`, and non-null
+  `gpuStrike.gpu.scene` / `bloom` fields. This will separate GPU time from CPU and presentation,
+  rather than guess.
+- **Checks:** `check-lightning-narrow-artwork.js`, `check-gpu-frame-budget.js`,
+  `check-lightning-appearance-performance.js` pass; full test suite has the same 50 failing files
+  as the clean `.60` baseline (no new failures).
+- Build bumped `2026-12-20.60` → `2026-12-20.61` in runtime cache/version references.

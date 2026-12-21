@@ -11,8 +11,10 @@ const profiler = source.slice(source.indexOf('function createGpuPerformanceProfi
                               source.indexOf('// global framebuffers for measurements'));
 
 // 1. The frame timer is wired around the whole draw, not around one pass.
-assert.ok(/gpuProfiler\.frame\(frameNum\);\s*\n(?:\s*\/\/[^\n]*\n)*\s*gpuProfiler\.begin\('frame'\);/.test(source),
+assert.ok(/gpuProfiler\.frame\(frameNum, strikeLikelyForProfiler\);\s*\n(?:\s*\/\/[^\n]*\n)*\s*gpuProfiler\.begin\('frame'\);/.test(source),
           'the whole-frame GPU query must start right after the profiler cycles the frame');
+assert.ok(/if \(lightningActiveForFrame\) \{\s*\n\s*gpuProfiler\.markStrikeFrame\(\);/.test(source),
+          'the profiler must mark the actual active-lightning frame for strike-only summaries');
 assert.ok(/'post', 'precipitation display'\]/.test(source),
           'the droplet display pass must be a profiled stage');
 assert.ok(/gpuProfiler\.begin\('precipitation display'\);/.test(source), 'droplet display begin');
@@ -22,8 +24,8 @@ assert.ok(/gl\.disable\(gl\.BLEND\);\s*\n\s*gpuProfiler\.end\('precipitation dis
 for (const name of ['velocity', 'boundary', 'advection', 'scene', 'post', 'bloom', 'sky'])
   assert.ok(source.includes(`gpuProfiler.begin('${name}')`), name);
 
-// 2. Drive the profiler the way draw() does: the frame span on even frames, the stage
-//    rotation on odd ones, and one stage that never submits (a hidden pass).
+// 2. Drive the profiler the way draw() does: the normal frame/stage rotation while idle,
+//    strike frame totals alternating with targeted scene/bloom samples while active.
 let now = 0, active = false, queries = 0, deleted = 0;
 const ext = {TIME_ELAPSED_EXT: 1, GPU_DISJOINT_EXT: 2};
 const gl = {QUERY_RESULT_AVAILABLE: 3, QUERY_RESULT: 4, getExtension: () => ext,
@@ -37,8 +39,10 @@ vm.runInContext(profiler, context);
 const p = context.createGpuPerformanceProfiler(gl, true);
 for (let frame = 0; frame < 120; frame++) {
   now = frame * 16;
-  p.frame(frame);
+  const strike = frame >= 48 && frame < 60;
+  p.frame(frame, strike);
   p.begin('frame');                       // no-op unless the frame span was selected
+  if (strike) p.markStrikeFrame();        // active-lightning signal arrives mid-frame
   // A paused scene submits a few passes and never the simulation's or the droplets'.
   for (const name of ['angular', 'lightning render state', 'sky', 'scene', 'bloom', 'post', 'velocity', 'boundary'])
     if (name !== 'angular') { p.begin(name); p.end(name); }
@@ -46,9 +50,20 @@ for (let frame = 0; frame < 120; frame++) {
   p.finish();
 }
 const report = p.report();
-assert(report.gpu.frame && report.gpu.frame.samples >= 20, 'the frame span must be sampled on half the frames');
+assert(report.gpu.frame && report.gpu.frame.samples >= 20, 'the frame span must be sampled on half the quiet frames');
 assert.equal(report.gpu.frame.medianMs, 5, 'the frame span must cover the whole frame, not one pass');
-assert(report.gpu.scene && report.gpu.scene.samples >= 2, 'stage rotation must still sample');
+assert(report.gpu.sky && report.gpu.sky.samples >= 1, 'stage rotation must still sample on quiet frames');
+assert.equal(report.gpuStrike.frames, 12, 'the active strike frames must have a separate CPU sample set');
+assert(report.gpuStrike.frameInterval && report.gpuStrike.frameInterval.samples >= 11,
+       'presented intervals overlapping a strike must be reported separately');
+assert(report.gpuStrike.cpuFrame && report.gpuStrike.cpuFrame.samples === 12,
+       'CPU frame time must be attributed to the active strike window');
+assert(report.gpuStrike.gpu.frame && report.gpuStrike.gpu.frame.samples >= 3,
+       'whole-frame queries must be sampled throughout active strikes');
+assert(report.gpuStrike.gpu.scene && report.gpuStrike.gpu.scene.samples >= 3,
+       'active strike samples must also isolate the full-screen scene pass');
+assert(report.gpuStrike.gpu.bloom && report.gpuStrike.gpu.bloom.samples >= 3,
+       'active strike samples must also isolate the forced bloom pass');
 assert(!active, 'no query may be left open');
 
 // 3. The report does the arithmetic, so a gap cannot be read as "nothing to fix".
@@ -71,9 +86,11 @@ assert(!report.gpuMissed['scene'], 'a sampled stage must not also be counted as 
 
 // 5. Without the timer extension nothing changes: no queries, no fabricated numbers.
 const noTimer = context.createGpuPerformanceProfiler({...gl, getExtension: () => null}, true);
-noTimer.frame(0); noTimer.begin('frame'); noTimer.finish();
+noTimer.frame(0, true); noTimer.begin('frame'); noTimer.markStrikeFrame(); noTimer.finish();
 assert.equal(noTimer.report().gpuTimerSupported, false);
 assert.equal(noTimer.report().gpu.frame, null);
 assert.equal(noTimer.report().gpuBudget, null);
+assert.equal(noTimer.report().gpuStrike.frames, 1, 'CPU strike attribution must work without GPU timer support');
+assert.equal(noTimer.report().gpuStrike.gpu.frame, null);
 
-console.log('GPU profiler times the whole frame, reports the unaccounted remainder, and names stages that never submit.');
+console.log('GPU profiler reconciles the frame budget and captures strike-only CPU, interval, frame, scene and bloom samples.');

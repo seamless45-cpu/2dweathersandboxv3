@@ -85,8 +85,8 @@ assert.equal(partialCounters.report().perFrame.draws, 1);
 // 5. Wiring: only with profiling on, once per rendered frame, and in the report.
 assert.ok(/const gpuCommands = gpuProfilerEnabled \? createGpuCommandCounters\(gl\) : null;/.test(source),
           'the wrappers must be installed only while profiling is enabled');
-assert.ok(/if \(gpuCommands\)\s*\n\s*gpuCommands\.beginFrame\(\);\s*\n\s*gpuProfiler\.frame\(frameNum\);/.test(source),
-          'the counters must discard setup commands at the start of a rendered frame');
+assert.ok(/if \(gpuCommands\)\s*\n\s*gpuCommands\.beginFrame\(\);[\s\S]{0,250}gpuProfiler\.frame\(frameNum, strikeLikelyForProfiler\);/.test(source),
+          'the counters must discard setup commands before starting the rendered-frame profiler');
 assert.ok(/gpuProfiler\.finish\(\);\s*\n\s*if \(gpuCommands\)\s*\n\s*gpuCommands\.frame\(\);/.test(source),
           'the counters must close with the frame, in the same place the profiler does');
 assert.ok(/gpuCommands: gpuCommands \? gpuCommands\.report\(\) : null,/.test(source),
