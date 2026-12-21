@@ -9,10 +9,9 @@ assert.match(ground,/textureLod\(lightningTex, lightningTexCoord, 0\.0\)\.g/);
 assert.match(ground,/const float branchShowFactor = 2\.5/);
 assert.match(ground,/const float leaderBrightness = 50000\.0/);
 assert.match(ground,/const float mainBoltBrightness = 100000\.0/);
-// Round 10: the coverage sample goes through the close-up reconstruction before it is
-// scaled, so a magnified channel keeps the mask's own edge instead of a filtered ramp.
+// Original Niels747 return-stroke artwork and gain are sampled directly at every zoom.
 assert.match(ground,/float boltCoverage = textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r;/);
-assert.match(ground,/boltCoverage = boltCloseUpCoverage\(boltCoverage, lightningTexCoord/);
+assert.doesNotMatch(ground,/boltCloseUpCoverage|boltDetailNoise/);
 assert.match(ground,/pixVal = boltCoverage \* 0\.05;/);
 assert.match(ground,/pixVal = max\(raw - threshold, 0\.0\) \* leaderBrightness/);
 assert.doesNotMatch(ground,/groundChannelStage|fractalLateralJag|ccEvalBranch/);

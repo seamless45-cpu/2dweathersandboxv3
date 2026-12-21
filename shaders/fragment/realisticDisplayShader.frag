@@ -25,7 +25,6 @@ uniform sampler2D lightningTex;        // the bolt: one channel, for a stroke
 uniform sampler2D lightningDataTex;
 uniform sampler2D lightningRenderStateTex;
 uniform sampler2D lightningActiveTex; // 1 x 1 flag from the render-state pass: is any slot animating?
-uniform sampler2D boltDetailNoiseTex; // small cached value-noise field for close-up filaments
 uniform sampler2D lightningIlluminationTex; // half-resolution smooth lightning-light field
 uniform bool lightningIlluminationEnabled; // false uses the exact per-pixel fallback
 uniform vec2 lightningIlluminationSceneTexelSize;
@@ -477,72 +476,6 @@ vec2 ccEvalBranch(vec2 target, vec2 bStart, vec2 bDir, float bLen, float curveSi
   return vec2(core * fade, (core + halo) * fade);
 }
 
-// --------------------------------------------------------------------------
-// Close-up reconstruction of the bolt artwork.
-//
-// The tile stores a thresholded coverage mask about nine texels across a channel.
-// Minified, the mip chain is a faithful average of that mask and nothing here applies
-// (the whole block is skipped once a texel spans less than a pixel). Magnified,
-// the same mask is reconstructed by bilinear filtering over tens of screen pixels per
-// texel, so a hard edge becomes a wide ramp: the channel looked like a soft ribbon that
-// changed shape as it grew, instead of a channel seen from close up.
-//
-// Two corrections, both keyed to *artwork* space so the channel's silhouette is
-// identical at every zoom - only what is resolvable changes:
-//   * the mask's own edge is reconstructed instead of the filtered ramp it became;
-//   * the interior gets the filamentary brightness a real channel has, which the
-//     thresholded mask cannot carry.
-// Close-up filaments use the same smooth value-noise character as the former
-// four-hash reconstruction, but read a small precomputed tile. The tile is sampled
-// once per covered pixel instead of running four hashes and several mixes in the
-// full-screen scene shader. The field is periodic over 128 cells; only the subtle
-// interior modulation changes, never the lightning mask, silhouette, or radiance.
-float boltDetailNoise(vec2 p)
-{
-  const float noisePeriod = 256.0;
-  const float halfTexel = 0.5 / 1024.0;
-  return textureLod(boltDetailNoiseTex, fract(p / noisePeriod + vec2(halfTexel)), 0.0).r;
-}
-
-// coverage: the sampled mask value. texSize/gradX/gradY describe the pixel footprint in
-// artwork texels, so magnification - not zoom, which also changes the world scale of the
-// bolt - decides whether the reconstruction applies.
-float boltCloseUpCoverage(float coverage, vec2 uv, vec2 texSize, vec2 gradX, vec2 gradY)
-{
-  if (coverage <= 0.0)
-    return coverage;
-  float texelsPerPixel = max(length(gradX * texSize), length(gradY * texSize));
-  float closeUp = 1.0 - smoothstep(0.35, 1.4, texelsPerPixel);
-  if (closeUp <= 0.0)
-    return coverage;
-  // 0.5 is the mask's own threshold, so this puts the boundary back where the artwork
-  // drew it instead of spreading it over the filtered ramp.
-  float sharpened = smoothstep(0.5 - 0.18, 0.5 + 0.18, coverage);
-  coverage = mix(coverage, sharpened, closeUp);
-  float filamentWeight = closeUp * sharpened;
-  // The filtered edge ramps far outside the actual channel when magnified. Once
-  // sharpening has made a pixel's interior weight zero, the filament mix is an
-  // exact identity; skip the four-corner noise hash instead of running it across
-  // those now-transparent edge fragments.
-  if (filamentWeight <= 0.0)
-    return coverage;
-  // Filaments. Normally one noise cell spans about two screen pixels along the channel
-  // and eight across it. At extreme magnification, use a finer power-of-two cell to reveal
-  // more of the artwork's interior structure; the smooth deep-detail ramp keeps cells above
-  // one screen pixel, avoiding shimmer. The pattern stays in artwork space, so it does not
-  // crawl with the camera, and the single noise evaluation keeps the strike shader cost flat.
-  float deepDetail = 1.0 - smoothstep(0.04, 0.08, texelsPerPixel);
-  float cellScale = mix(1.5, 2.0, 1.0 - deepDetail);
-  float cellTexels = exp2(floor(log2(max(cellScale * texelsPerPixel, 1.0 / 16.0)) + 0.5));
-  vec2 boltTexel = uv * texSize;
-  float filament = 0.68 + 0.62 * boltDetailNoise(vec2(boltTexel.x / (cellTexels * 4.0),
-                                                       boltTexel.y / cellTexels));
-  // Only the interior gains structure: across the reconstructed edge (sharpened -> 0) the
-  // filaments fade out, so the boundary stays exactly where the mask drew it.
-  coverage *= mix(1.0, filament, closeUp * sharpened);
-  return clamp(coverage, 0.0, 1.0);
-}
-
 // The cloud-to-ground channel: fires immediately on trigger with no fixed
 // pre-strike latency, written at the stroke's own curve times mainBoltBrightness.
 // The light it throws is the bolt itself plus one tight lobe on the cloud around
@@ -609,7 +542,6 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
       gradY.x += shearSlope * gradY.y;
     }
     float boltCoverage = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).r;
-    boltCoverage = boltCloseUpCoverage(boltCoverage, lightningTexCoord, vec2(textureSize(lightningTex, 0)), gradX, gradY);
     pixVal = boltCoverage * 0.05;
     sampledStrikeCoverage = boltCoverage;
     currentLightningIntensity *= mainBoltBrightness;
@@ -661,9 +593,6 @@ float sampleArtworkCoverage(sampler2D artworkTex, float u, float t, vec2 gradX, 
   if (u < 0.01 || u > 0.99 || t < 0.01 || t > 0.99)
     return 0.0;
   float coverage = textureGrad(artworkTex, vec2(u, t), gradX, gradY).r;
-  // Same close-up reconstruction as the ground channel: the artwork has no more texels to
-  // give, so a magnified projection of it is sharpened back to the mask's own edge.
-  coverage = boltCloseUpCoverage(coverage, vec2(u, t), vec2(textureSize(artworkTex, 0)), gradX, gradY);
   sampledStrikeCoverage = coverage;
   return sampledStrikeCoverage;
 }
