@@ -528,6 +528,13 @@ float boltCloseUpCoverage(float coverage, vec2 uv, vec2 texSize, vec2 gradX, vec
   // drew it instead of spreading it over the filtered ramp.
   float sharpened = smoothstep(0.5 - 0.18, 0.5 + 0.18, coverage);
   coverage = mix(coverage, sharpened, closeUp);
+  float filamentWeight = closeUp * sharpened;
+  // The filtered edge ramps far outside the actual channel when magnified. Once
+  // sharpening has made a pixel's interior weight zero, the filament mix is an
+  // exact identity; skip the four-corner noise hash instead of running it across
+  // those now-transparent edge fragments.
+  if (filamentWeight <= 0.0)
+    return coverage;
   // Filaments. Normally one noise cell spans about two screen pixels along the channel
   // and eight across it. At extreme magnification, use a finer power-of-two cell to reveal
   // more of the artwork's interior structure; the smooth deep-detail ramp keeps cells above
