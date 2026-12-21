@@ -3839,6 +3839,85 @@ function updateLightningRodStatus()
   vaporGeneratorStatus.placed = String(vapor);
 }
 
+function createSaveDataArrayView(data, offset, ArrayType, count, label)
+{
+  const byteLength = ArrayType.BYTES_PER_ELEMENT * count;
+  if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(byteLength) || byteLength < 0 ||
+      !Number.isSafeInteger(offset) || offset < 0 || offset + byteLength > data.byteLength)
+    throw new Error(`The save file is incomplete or invalid (${label}).`);
+  const byteOffset = data.byteOffset + offset;
+  if (byteOffset % ArrayType.BYTES_PER_ELEMENT !== 0)
+    throw new Error(`The save file is misaligned (${label}).`);
+  // The inflated save buffer already owns all payload bytes. Typed-array views
+  // avoid copying each multi-megabyte field before WebGL uploads it.
+  return new ArrayType(data.buffer, byteOffset, count);
+}
+
+function inflateSaveOnMainThread(compressedData)
+{
+  return {data: window.pako.inflate(compressedData), wallFlags: null};
+}
+
+function inflateSaveData(compressedData)
+{
+  if (typeof Worker !== 'function')
+    return Promise.resolve(inflateSaveOnMainThread(compressedData));
+
+  return new Promise((resolve, reject) => {
+    let worker;
+    try {
+      worker = new Worker(new URL('./workers/inflateSaveFile.worker.js?v=' + encodeURIComponent(APP_BUILD || 'dev'), document.baseURI));
+    } catch (error) {
+      // Blob/file restrictions can block workers on some hosts; retain the
+      // original synchronous path as a compatibility fallback.
+      try { resolve(inflateSaveOnMainThread(compressedData)); }
+      catch (inflateError) { reject(inflateError); }
+      return;
+    }
+
+    const finish = (callback, value) => {
+      worker.terminate();
+      callback(value);
+    };
+    worker.onmessage = event => {
+      if (event.data && event.data.error) {
+        // The original compressed bytes are still available for an exact
+        // main-thread fallback if the worker could not initialize pako.
+        try { finish(resolve, inflateSaveOnMainThread(compressedData)); }
+        catch (error) { finish(reject, error); }
+        return;
+      }
+      if (!(event.data && event.data.buffer instanceof ArrayBuffer)) {
+        finish(reject, new Error('The save decompression worker returned invalid data.'));
+        return;
+      }
+      const wallFlags = event.data.wallFlags;
+      finish(resolve, {
+        data: new Uint8Array(event.data.buffer),
+        wallFlags: wallFlags && typeof wallFlags.hasFireOrBuiltWalls === 'boolean' &&
+          typeof wallFlags.hasUrbanIndusWalls === 'boolean' && typeof wallFlags.hasRunwayWalls === 'boolean'
+          ? wallFlags : null,
+      });
+    };
+    worker.onerror = event => {
+      event.preventDefault?.();
+      try { finish(resolve, inflateSaveOnMainThread(compressedData)); }
+      catch (error) { finish(reject, error); }
+    };
+
+    // Transfer a copy: if the worker fails to start, the original remains for
+    // the fallback without duplicating the much larger decompressed payload.
+    const transferBuffer = compressedData.buffer.slice(
+      compressedData.byteOffset, compressedData.byteOffset + compressedData.byteLength);
+    try {
+      worker.postMessage(transferBuffer, [transferBuffer]);
+    } catch (error) {
+      try { finish(resolve, inflateSaveOnMainThread(compressedData)); }
+      catch (inflateError) { finish(reject, inflateError); }
+    }
+  });
+}
+
 let simulationStartInProgress = false;
 
 async function loadData()
@@ -3947,16 +4026,15 @@ async function startSimulationFromUserAction()
     const compressedData = new Uint8Array(await file.slice(Uint32Array.BYTES_PER_ELEMENT).arrayBuffer());
     await new Promise(resolve => requestAnimationFrame(resolve));
     await loadingBar.set(3, 'Decompressing simulation data');
-    const data = window.pako.inflate(compressedData);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const inflatedSave = await inflateSaveData(compressedData);
+    const data = inflatedSave.data;
     await loadingBar.set(5, 'Restoring simulation grid and precipitation');
     await new Promise(resolve => requestAnimationFrame(resolve));
     let offset = 0;
     const readArray = (ArrayType, count, label) => {
-      const byteLength = ArrayType.BYTES_PER_ELEMENT * count;
-      if (!Number.isSafeInteger(byteLength) || byteLength < 0 || offset + byteLength > data.byteLength)
-        throw new Error(`The save file is incomplete or invalid (${label}).`);
-      const values = new ArrayType(data.slice(offset, offset + byteLength).buffer);
-      offset += byteLength;
+      const values = createSaveDataArrayView(data, offset, ArrayType, count, label);
+      offset += ArrayType.BYTES_PER_ELEMENT * count;
       return values;
     };
 
@@ -4011,7 +4089,10 @@ async function startSimulationFromUserAction()
     if (!hasStructuredMetadata)
       alert('Save File from older version, settings will not be loaded');
 
-    await mainScript(baseTexture, waterTexture, wallTexture, precipitation);
+    // Keep the saved precipitation seed for the in-simulation reload shortcut,
+    // but detach it from the large shared inflate buffer so the air/water/wall
+    // views can be reclaimed after their texture uploads finish.
+    await mainScript(baseTexture, waterTexture, wallTexture, precipitation.slice(), inflatedSave.wallFlags);
   } catch (error) {
     console.error('The simulation save could not be loaded.', error);
     loadingBar?.remove();
@@ -4186,7 +4267,7 @@ async function prepareSounding()
     soundingData = nextSoundingData;
 }
 
-async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initialRainDrops)
+async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initialRainDrops, initialWorldFlags = null)
 {
   // A rod belongs to the terrain it was planted on, so a new simulation (or a
   // loaded save file) starts without any.
@@ -11315,8 +11396,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.62'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.62')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.63'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.63')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12026,18 +12107,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     bloomPyramidFrameNum = -1;
     if (typeof resetDrawGateQueries === 'function') resetDrawGateQueries();
     if (initialWallTex != null) {
-      for (let k = 0; k < initialWallTex.length; k += 4) {
-        if (initialWallTex[k + 1] !== 0)
-          continue;
-        const wt = initialWallTex[k];
-        if (wt === 3) {
-          hasFireOrBuiltWalls = true;
-        } else if (wt === 4 || wt === 6) {
-          hasFireOrBuiltWalls = true;
-          hasUrbanIndusWalls = true;
-        } else if (wt === 5) {
-          hasFireOrBuiltWalls = true;
-          hasRunwayWalls = true;
+      if (initialWorldFlags) {
+        hasFireOrBuiltWalls = initialWorldFlags.hasFireOrBuiltWalls;
+        hasUrbanIndusWalls = initialWorldFlags.hasUrbanIndusWalls;
+        hasRunwayWalls = initialWorldFlags.hasRunwayWalls;
+      } else {
+        // Compatibility fallback for hosts without Web Workers. The normal save
+        // path scans this large wall array in the inflation worker instead.
+        for (let k = 0; k < initialWallTex.length; k += 4) {
+          if (initialWallTex[k + 1] !== 0)
+            continue;
+          const wt = initialWallTex[k];
+          if (wt === 3) {
+            hasFireOrBuiltWalls = true;
+          } else if (wt === 4 || wt === 6) {
+            hasFireOrBuiltWalls = true;
+            hasUrbanIndusWalls = true;
+          } else if (wt === 5) {
+            hasFireOrBuiltWalls = true;
+            hasRunwayWalls = true;
+          }
         }
       }
     }
@@ -12518,7 +12607,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.62');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.63');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13268,26 +13357,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         break;
     }
   }
-  // The 48 keys a frame can request are queued and started two per frame, not all at load.
-  // Only with KHR_parallel_shader_compile: a build's completion can then be polled without blocking.
-  // Without it every queued build is a synchronous compile on the frame that commits it. Measured on
-  // a driver without the extension: all 76 blocking status queries after the click came from this
-  // queue (pumpRealisticBuildQueue -> getRealisticDisplayVariant -> lazyFragmentVariant), 2 builds per
-  // frame for ~30 frames, most of them for keys nothing draws. There the keys are queued on first
-  // use instead (getRealisticDisplayVariant's unbuilt path), and the frame draws the layout-matched
-  // fallback while that one key builds.
-  for (let mask = 0; mask < 16; mask++) {
-    if (!parallelShaderCompileExt) break;
-    const lightning = (mask & 1) !== 0, rods = (mask & 2) !== 0;
-    const cursor = (mask & 4) !== 0, power = (mask & 8) !== 0;
-    // The frame sets canSplit only with the cursor off (its key drops the subsurface split when
-    // the cursor is drawn), and disableAboveSky follows the camera.
-    for (const canSplit of (cursor ? [false] : [true, false]))
-      for (const disableAboveSky of [true, false])
-        queueRealisticBuild(realisticBandDefs({
-          singleMrt: !lightning, lightning, rods, cursor, power, canSplit, disableAboveSky
-        }), false);
-  }
+  // Do not eagerly compile the full 48-key matrix of rod/power/cursor/layout
+  // combinations. The common fresh-scene keys (including lightning) above are
+  // prepared before play; every other key is requested on demand and draws a
+  // structural-layout-safe fallback while its build completes. This avoids
+  // spending the loading screen compiling combinations the simulation may never use.
 
   gl.useProgram(precipitationProgram);
   gl.uniform1i(gl.getUniformLocation(precipitationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
@@ -15375,7 +15449,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         bindRealisticCommonUniforms(realisticDisplayProgram);
         if (cursorType !== 0) setBrushCursor(realisticDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
         gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'displayVectorField'), vectorsActiveNow ? displayVectorField : 0.0);
-        if (hasLightningBloom) gl.uniform1i(getUniformLoc(realisticDisplayProgram, 'lightningBloomEnabled'), hasLightningBloom);
         if (lightningStateNeeded) gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
         if (rodsActiveNow) {
           uploadLightningRodUniforms(realisticDisplayProgram);
@@ -15395,7 +15468,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         bindRealisticCommonUniforms(realisticDisplayProgram);
         setBrushCursor(realisticDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
         gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'displayVectorField'), vectorsActiveNow ? displayVectorField : 0.0);
-        gl.uniform1i(getUniformLoc(realisticDisplayProgram, 'lightningBloomEnabled'), hasLightningBloom);
         if (lightningStateNeeded) gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
         if (rodsActiveNow) {
           uploadLightningRodUniforms(realisticDisplayProgram);
@@ -15444,14 +15516,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // Force bloom from the first visible strike frame. The draw-query gate
         // is asynchronous and can lag flash onset by a frame; lightning's bright
         // core must not depend on that delayed result.
-        // A tool being *selected* used to force the whole pyramid every frame, because the
-        // display shader draws its brush outline in the scene pass and that outline can be
-        // bright. The brush only exists while it is being applied, and the outline's bloom
-        // is not worth 20 draws a frame: force it while the button is down, plus the cases
-        // where the scene really does emit light (lightning, fire, built walls, the plane).
-        const brushApplyingNow = leftMousePressed && cursorType !== 0;
+        // Cursor outlines top out at linear intensity 1.0, below the bright-pass
+        // threshold (1.05). They do not justify forcing the full blur pyramid on
+        // every painted frame; genuine bright pixels are still caught by the
+        // asynchronous bright-pass gate below. Keep forced bloom for effects that
+        // are known to emit light regardless of the gate's one-frame latency.
         const bloomForcedActive = !drawGateQuerySupported || lightningActiveForFrame ||
-                                  airplaneMode || brushApplyingNow || hasFireOrBuiltWalls || fireOrBuiltThisFrame;
+                                  airplaneMode || hasFireOrBuiltWalls || fireOrBuiltThisFrame;
         // Rods and power lines do not force the full pyramid either: the same gate
         // catches their strikes and arcs, and an idle rod or line leaves it skipped.
         const bloomFullNeeded = bloomForcedActive || bloomDetectedBright;
@@ -16606,7 +16677,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.62');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.63');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

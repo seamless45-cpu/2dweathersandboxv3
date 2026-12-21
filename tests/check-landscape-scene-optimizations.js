@@ -78,7 +78,7 @@ check('final composite skips sunlight, ambientLightTex, flashlight, and softHdrC
   /if \(opacity > 0\.0\)/.test(realistic) &&
   /if \(texCoord\.y > -1\.0 \/ 15\.0\)/.test(realistic) &&
   /if \(texCoord\.y >= 0\.0\) \{\s*\n\s*onLight \+= ambientLight;/.test(realistic) &&
-  /if \(opacity == 0\.0 && all\(equal\(emittedLight, vec3\(0\.0\)\)\) && all\(equal\(rodGlow, vec3\(0\.0\)\)\) && all\(equal\(lightningBloomLight, vec3\(0\.0\)\)\)\)[\s\S]{0,300}discard;/.test(realistic));
+  /if \(opacity == 0\.0 && all\(equal\(emittedLight, vec3\(0\.0\)\)\) && all\(equal\(rodGlow, vec3\(0\.0\)\)\)[\s\S]{0,300}discard;/.test(realistic));
 
 check('transcendental pow() replaced by exact algebraic forms in soil, deep rock, ambient decay, and sky',
   !/pow\(vec3\(0\.85/.test(realistic) &&

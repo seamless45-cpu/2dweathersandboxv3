@@ -55,9 +55,10 @@ check('unbuilt realistic band keys are queued, never compiled inside a frame; bu
   /while \(realisticBuildQueue\.length && started < REALISTIC_BUILDS_PER_FRAME\)/.test(app) &&
   /pumpLazyFragmentVariants\(\);\s*pumpRealisticBuildQueue\(\);/.test(app));
 
-check('without parallel shader compile, the 48 realistic band keys are not pre-queued: each is built on first use',
-  /for \(let mask = 0; mask < 16; mask\+\+\) \{\s*if \(!parallelShaderCompileExt\) break;/.test(app) &&
-  /if \(!starting && !lazyFragmentVariants\.has\('real:' \+ key\)\) \{\s*queueRealisticBuild\(defs, true\);/.test(app));
+check('the unused 48-key display matrix is not compiled during startup; variants build on demand',
+  !/for \(let mask = 0; mask < 16; mask\+\+\)/.test(app) &&
+  /if \(!starting && !lazyFragmentVariants\.has\('real:' \+ key\)\) \{\s*queueRealisticBuild\(defs, true\);/.test(app) &&
+  /getRealisticDisplayVariant\(bandDefs, false\) \|\| realisticFallbackProgram\(bandDefs\)/.test(app));
 
 check('the eight structural realistic layouts are queued at load, and draw() starts one per frame',
   /for \(const singleMrt of \[false, true\]\)\s*for \(const canSplit of \[false, true\]\)\s*for \(const disableAboveSky of \[false, true\]\)\s*loadPrecompileQueue\.push\(\(\) => getRealisticDisplayVariant\(/.test(app) &&

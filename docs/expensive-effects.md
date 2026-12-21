@@ -1361,11 +1361,58 @@ appearance formulas, rod capture and output are unchanged; this avoids repeated 
 slot state rather than skipping live strikes. No extra target, draw call, readback, or synchronous
 work is added.
 
-This directly removes avoidable work from the active strike scene path, but no device run is
-available to quantify the resulting frame-time change. The `.61` strike-specific `gpuStrike` data is
-still present if a future report is possible; it is not required for this optimization to operate.
+This directly removes avoidable work from the active strike scene path, but no paired device run
+was available to quantify the resulting frame-time change. In a subsequent user-reported lightning-
+strike test, an Adreno 610 ran at **6–8 FPS during the strike**. The build and test settings were not
+specified, so this is evidence of continuing poor strike-time performance, not a before/after result
+or a diagnosis of the remaining bottleneck. The `.61` strike-specific `gpuStrike` data remains
+available if a future report is possible; it is not required for this optimization to operate.
 
 **Checks.** `tests/check-lightning-active-slot-budget.js` checks the gate encoding, both loop bounds,
 startup safety and hole/final-slot cases. `tests/check-lightning-world-boundary.js` now pins the
 bounded display loop. `tests/check-lightning-narrow-artwork.js` pins the original width and seeded
 geometry again. The full suite has the same 50 failing files as the clean `.61` baseline.
+
+
+## Round 20 — remove brush-triggered bloom work and smooth save loading (build 2026-12-20.63)
+
+The user reports that lightning lag remains even on PC, brush-input lag spikes still occur, and loading
+the simulation is excessively slow. A separate user-reported strike test measured 6–8 FPS on an
+Adreno 610; its build and settings were not supplied, so it is not a controlled before/after result.
+
+**Brush input, code-derived:** the full bloom pyramid was explicitly forced whenever a brush was held,
+even though cursor outline colors top out at linear intensity 1.0 and the bright-pass threshold is
+1.05. That made ordinary painting pay the whole multi-draw bloom cost on every rendered frame. The
+brush-only force is removed; true bright scene pixels still activate the existing bright-pass query,
+and lightning, aircraft, fire and built walls retain their forced paths. This leaves simulation and
+strike rendering unchanged. `tests/check-tool-drag-and-strike-spikes.js` and
+`tests/check-lightning-bloom-gate.js` pin that contract. No real-device brush timing is available,
+so the reduction is code-derived, not an FPS claim.
+
+**Lightning shader, code-derived:** the scene shader still carried a per-fragment chromatic bloom
+accumulator and radiance transform guarded by `lightningBloomEnabled`, even though the app always
+calls `ensureLightningBloomTarget(false)` and uses the shared scene bright-pass instead. That dead
+branch was removed from the strike loop; the unused MRT output remains explicitly zero. The shared
+bloom source, bolt color, channel coverage and effects are unchanged. This is redundant arithmetic
+removal, not a measured strike-FPS result.
+
+**Save loading, code-derived:** save decompression now runs in a dedicated worker when workers are
+available, with the existing main-thread inflater as a compatibility fallback. The compressed
+payload transfer is copied (typically much smaller than the inflated save) so fallback remains
+possible; the decompressed buffer and a small summary of built-wall flags are transferred back. Air,
+water and terrain arrays are views into that shared buffer instead of each being copied with
+`Uint8Array.slice()` before upload. Precipitation is intentionally copied once because the in-sim
+reload shortcut retains its seed array; this prevents that small retained view from pinning the whole
+inflated save buffer. The worker also moves the full wall scan off the UI thread. These changes reduce
+main-thread decompression/scanning stalls and avoid several large duplicate allocations while
+preserving the byte layout. New-simulation startup also no longer
+waits to compile the entire 48-key realistic-display matrix for rod/power/cursor combinations that
+may never be used. Fresh-scene idle and strike keys remain queued at load; other keys request a
+layout-safe fallback and compile on demand. `tests/check-save-load-performance.js` checks worker/
+offline wiring, buffer bounds and shared backing storage; `check-realistic-variant-keys.js` pins the
+fallback and startup-key contract. These changes are code-derived and do not measure wall-clock load
+time or peak memory on a device.
+
+The Adreno 610 strike report also confirms that the `.62` highest-active-slot bound alone was not
+sufficient to demonstrate a fix. This round does not alter lightning appearance or claim a strike FPS
+improvement; the peak strike scene and bloom costs still need an on-device measurement to attribute.

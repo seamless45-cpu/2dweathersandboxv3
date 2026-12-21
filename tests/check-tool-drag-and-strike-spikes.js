@@ -248,16 +248,17 @@ check('the brush still paints from the same coordinates', () => {
     'the press itself must set y, or a lake is planted at the last hovered height');
 });
 
-/* --------------------------------- 5. a selected tool no longer forces bloom */
+/* --------------------------------- 5. brush input does not force full bloom */
 
-check('bloom is forced by a brush that is applying, not by a tool being selected', () => {
+check('painting does not force a full-screen bloom pyramid for a sub-threshold cursor', () => {
   const line = /const bloomForcedActive = [^;]+;/.exec(app);
   assert(line, 'bloomForcedActive is gone');
-  assert(!/\|\| cursorType !== 0 \|\|/.test(line[0]),
-    'a merely selected tool must not cost the full bloom pyramid on every frame');
-  assert(/brushApplyingNow/.test(line[0]), 'the applying brush must still force it');
-  assert(/const brushApplyingNow = leftMousePressed && cursorType !== 0;/.test(app),
-    'brushApplyingNow must mean the button is down with a tool in hand');
+  assert(!/brushApplyingNow|leftMousePressed/.test(line[0]),
+    'painting must not force the full bloom pyramid');
+  assert(/below the bright-pass/.test(app),
+    'the code must document why the cursor itself does not require forced bloom');
+  assert(/const bloomFullNeeded = bloomForcedActive \|\| bloomDetectedBright;/.test(app),
+    'real scene highlights must still trigger bloom through the normal bright-pass gate');
   assert(/lightningActiveForFrame/.test(line[0]), 'a strike must still force the full pyramid');
   assert(/hasFireOrBuiltWalls/.test(line[0]), 'fire and built walls still emit light');
 });

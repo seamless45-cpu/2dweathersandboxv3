@@ -6,11 +6,10 @@ const app = fs.readFileSync('app.js','utf8');
 const scene = fs.readFileSync('shaders/fragment/realisticDisplayShader.frag','utf8');
 const bright = fs.readFileSync('shaders/fragment/isolateBrightPartsShader.frag','utf8');
 const post = fs.readFileSync('shaders/fragment/postProcessingShader.frag','utf8');
-assert.match(scene, /layout\(location = 1\) out vec4 lightningBloomOutput/);
-assert.match(scene, /strikePeak \* upstreamLightningColor/);
-assert.match(scene, /lightningBloomLight \* \(1\.0 - terrainOcclusion\)/);
-assert.match(scene, /lightningBloomOutput = vec4\(bloomSource, bloomPeak\)/);
-assert.match(scene, /lightningBloomOutput = vec4\(0\.0\)/);
+assert.doesNotMatch(scene, /lightningBloomEnabled|lightningBloomLight/,
+  'the disabled per-pixel chromatic-bloom accumulator is removed from the strike shader');
+assert.match(scene, /lightningBloomOutput = vec4\(0\.0\)/,
+  'the unused MRT slot remains explicitly zero for framebuffer compatibility');
 assert.match(bright, /max\(peak - 1\.05, 0\.0\)/);
 assert.doesNotMatch(bright, /lightningBloomTex/);
 assert.match(post, /if \(bloomEnabled\)/);
@@ -20,7 +19,8 @@ assert.match(scene, /textureGrad\(artworkTex, vec2\(u, t\), gradX, gradY\)\.r/);
 assert.match(scene, /adaptedUpstreamArtwork\(u, t, gradX, gradY\)/);
 assert.match(app, /configureLightningAnisotropy\(gl\)/);
 assert.match(app, /gl\.clearBufferfv\(gl\.COLOR, 1, clearLightningBloom\)/);
-assert.match(app, /lightningBloomEnabled'\), hasLightningBloom/);
+assert.doesNotMatch(app, /lightningBloomEnabled/,
+  'app.js no longer uploads an always-false shader uniform');
 // Actual optional-attachment implementation exercised with a stateful GL fake:
 // reuse, disposal, disabling, failed attachment, and retry after disable.
 const source=app.slice(app.indexOf('function ensureLightningBloomTarget('),app.indexOf('\nconst clearLightningBloom'));
