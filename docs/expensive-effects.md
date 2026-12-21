@@ -1462,3 +1462,17 @@ The user clarified the terrain issue happens on the **terrain setup** screen, be
 **Behavior change:** setup now treats a movement of at least 6 CSS pixels as a preview drag and remains in setup, allowing the moving pointer to continue changing the terrain seed/height. A click/tap with less movement still starts the simulation. Multi-touch gestures and canceled touches cannot accidentally trigger start. The setup prompt now states these controls. This concerns setup interaction only; it does not change active-simulation camera panning or lightning.
 
 **Checks:** `check-setup-terrain-navigation.js`, `check-tool-drag-and-strike-spikes.js` (16 passed), `check-startup.js` (expected shader-load count updated for the `.65` optional illumination shader), `check-pwa.js` and syntax checks. Device confirmation is still needed, and the user previously reported being unsure whether the `.66` page had loaded.
+
+## Round 25 — drag to select and pan setup terrain (build 2026-12-20.68)
+
+The setup gesture now separates *terrain choice* from *view navigation*. The pointer position at the start of a drag locks the procedural seed and height profile; the drag then pans the camera over that selected terrain without changing the locked profile. A click/tap without a drag still starts the simulation. Touch coordinates are mapped through the canvas display rectangle before applying the same camera pan scale. The setup hint describes this explicitly.
+
+This is a correction to Round 24: keeping setup open while the pointer changed the generated terrain was not the requested interaction. `tests/check-setup-terrain-navigation.js` now checks that the terrain seed/profile lock on drag, camera movement consumes pointer deltas, and a tap still starts.
+
+The user's separate zoomed-in lightning lag report remains unresolved. Prior source-level lightning changes have no real-device frame-time measurements, and this update does not claim to improve lightning performance. The display path still evaluates strike artwork in the per-pixel lightning loop; further optimization must retain the current bolt appearance and be validated on the affected hardware.
+
+## Round 26 — cache close-up bolt detail noise (build 2026-12-20.69)
+
+The user's zoom-in lag report was still open. The close-up-only shader path ran four hash evaluations and several interpolation operations for each lightning-covered fragment, and the number of covered fragments grows as a bolt is magnified. Keep the artwork mask, sharpening, silhouette, exposure and filament envelope unchanged, but move value-noise reconstruction out of the full-screen shader: generate a seamless 1024×1024 R8 smooth-value-noise field once, then sample it once per covered fragment. At the existing minimum cell size the tile spans 256 noise cells; only the subtle interior noise values repeat/change, while the bolt shape, width and radiance calculations are untouched. The texture adds about 1 MiB.
+
+This is a targeted shader-work reduction, not a measured FPS claim. Checks cover sampler wiring, the single lookup, the existing close-up silhouette/energy invariants, shader-source regressions, lightning behavior and PWA versioning. Real-device GPU timing is not available in this workspace.

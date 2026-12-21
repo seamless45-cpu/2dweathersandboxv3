@@ -25,6 +25,7 @@ uniform sampler2D lightningTex;        // the bolt: one channel, for a stroke
 uniform sampler2D lightningDataTex;
 uniform sampler2D lightningRenderStateTex;
 uniform sampler2D lightningActiveTex; // 1 x 1 flag from the render-state pass: is any slot animating?
+uniform sampler2D boltDetailNoiseTex; // small cached value-noise field for close-up filaments
 uniform sampler2D lightningIlluminationTex; // half-resolution smooth lightning-light field
 uniform bool lightningIlluminationEnabled; // false uses the exact per-pixel fallback
 uniform vec2 lightningIlluminationSceneTexelSize;
@@ -491,26 +492,16 @@ vec2 ccEvalBranch(vec2 target, vec2 bStart, vec2 bDir, float bLen, float curveSi
 //   * the mask's own edge is reconstructed instead of the filtered ramp it became;
 //   * the interior gets the filamentary brightness a real channel has, which the
 //     thresholded mask cannot carry.
-// Hash without a sine: this runs up to four times per fragment on a magnified channel,
-// which at deep zoom can cover most of the screen, and sin() is four instructions on the
-// GPUs this app targets (Dave Hoskins' hash12).
-float boltDetailHash(vec2 p)
-{
-  p = fract(p * vec2(0.1031, 0.1030));
-  p += dot(p, p + 33.33);
-  return fract((p.x + p.y) * p.x);
-}
-
+// Close-up filaments use the same smooth value-noise character as the former
+// four-hash reconstruction, but read a small precomputed tile. The tile is sampled
+// once per covered pixel instead of running four hashes and several mixes in the
+// full-screen scene shader. The field is periodic over 128 cells; only the subtle
+// interior modulation changes, never the lightning mask, silhouette, or radiance.
 float boltDetailNoise(vec2 p)
 {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float a = boltDetailHash(i);
-  float b = boltDetailHash(i + vec2(0.0, 1.0));
-  float c = boltDetailHash(i + vec2(1.0, 0.0));
-  float d = boltDetailHash(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, f.y), mix(c, d, f.y), f.x);
+  const float noisePeriod = 256.0;
+  const float halfTexel = 0.5 / 1024.0;
+  return textureLod(boltDetailNoiseTex, fract(p / noisePeriod + vec2(halfTexel)), 0.0).r;
 }
 
 // coverage: the sampled mask value. texSize/gradX/gradY describe the pixel footprint in

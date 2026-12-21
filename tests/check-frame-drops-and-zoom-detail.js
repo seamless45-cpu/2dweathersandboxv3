@@ -127,7 +127,7 @@ check('the 1 Hz performance readout runs in idle time, not in a frame budget', (
 
 const detail = sliceBlock(shader, 'float boltCloseUpCoverage(');
 const noise = sliceBlock(shader, 'float boltDetailNoise(');
-const hash = sliceBlock(shader, 'float boltDetailHash(');
+const noiseCache = sliceBlock(app, 'function createBoltDetailNoiseTexture()');
 
 check('magnified artwork is reconstructed, minified artwork is untouched', () => {
   const bounds = /float closeUp = 1\.0 - smoothstep\(([0-9.]+), ([0-9.]+), texelsPerPixel\);/.exec(detail);
@@ -149,11 +149,15 @@ check('the reconstruction is keyed to artwork space, so the shape does not follo
     'the filaments must live in artwork texel space, or they crawl when the camera moves');
   assert(/boltTexel\.x \/ \(cellTexels \* [0-9.]+\)/.test(detail) && /boltTexel\.y \/ cellTexels/.test(detail),
     'and be finer along the channel than across it');
-  assert(/fract\(p \* vec2\(0\.1031, 0\.1030\)\)/.test(hash), 'the detail needs its own hash (rand() is declared later)');
-  assert(!/\brand\(/.test(detail + noise + hash), 'using rand() here would not compile: it is declared after this point');
-  assert(!/sin\(/.test(detail + noise + hash), 'a magnified channel fills the screen, so the hash must not use sin()');
-  assert(/float boltDetailHash\(vec2 p\)/.test(hash) && /mix\(mix\(a, b, f\.y\), mix\(c, d, f\.y\), f\.x\)/.test(noise),
-    'the noise must interpolate its corners, or the filaments would be blocky');
+  assert(/textureLod\(boltDetailNoiseTex, fract\(p \/ noisePeriod \+ vec2\(halfTexel\)\), 0\.0\)/.test(noise),
+    'close-up noise must use one cached, filtered lookup instead of four fragment hashes');
+  assert(!/boltDetailHash/.test(shader), 'per-fragment corner hashing must be removed from the close-up path');
+  assert(!/\brand\(/.test(detail + noise), 'using rand() here would not compile: it is declared after this point');
+  assert(!/sin\(/.test(detail + noise), 'the cached field must not add transcendental work to the shader');
+  assert(/const latticeSize = 256;[\s\S]*?const samplesPerCell = 4;[\s\S]*?gl\.texImage2D\(gl\.TEXTURE_2D, 0, gl\.R8, textureSize, textureSize, 0, gl\.RED, gl\.UNSIGNED_BYTE, data\)/.test(noiseCache),
+    'the cache must reproduce smooth value-noise at subcell resolution in a small 8-bit texture');
+  assert(/uniform sampler2D boltDetailNoiseTex/.test(shader) && /uniform1i\(getUniformLoc\(program, 'boltDetailNoiseTex'\), 14\)/.test(app),
+    'the cache sampler must be wired to the realistic display shader');
 });
 
 check('the filaments keep their on-screen size, so no zoom makes them a blob or a shimmer', () => {
