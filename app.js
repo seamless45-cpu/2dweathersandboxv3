@@ -11271,8 +11271,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.58'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.58')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.59'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.59')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -11915,9 +11915,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // *inside one strike*: every flip is a draw-buffer/attachment change, i.e. a new driver
   // pipeline configuration for the whole-scene pass, and those reconfigurations are the
   // expensive part of a strike that no per-pass GPU timer shows. The state is held for a
-  // few frames past the last active answer instead, so one strike costs one transition in
-  // and one out.
-  const LIGHTNING_COVERAGE_HOLD_FRAMES = 8;
+  // just long enough to cover one full four-frame probe cycle instead, so a strike costs
+  // one transition in and one out without paying for seven idle MRT frames after it ends.
+  const LIGHTNING_COVERAGE_HOLD_FRAMES = GPU_PROBE_SLOTS;
   let lightningCoverageHold = 0;
   let lightningCoverageOn = false;
   const strikeFrameStats = {
@@ -12473,7 +12473,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.58');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.59');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -14125,7 +14125,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const lightningActiveForFrame = !SETUP_MODE && (iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 || manualLightningReadbackPending || lightningActiveDetected);
     if (lightningActiveForFrame)
       lightningCoverageHold = LIGHTNING_COVERAGE_HOLD_FRAMES;
-    else if (lightningCoverageHold > 0)
+    const lightningCoverageHeldForFrame = lightningCoverageHold > 0;
+    if (!lightningActiveForFrame && lightningCoverageHold > 0)
       lightningCoverageHold--;
     if (lightningActiveForFrame)
       fireOrBuiltTransient = true;
@@ -15039,7 +15040,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     previousZoomSupersampleActive = zoomSupersampleActive;
     if (guiControls.displayMode == 'DISP_REAL') {
       // Held, not literal: see LIGHTNING_COVERAGE_HOLD_FRAMES.
-      const lightningStateNeeded = !SETUP_MODE && (lightningActiveForFrame || lightningCoverageHold > 0);
+      const lightningStateNeeded = !SETUP_MODE && (lightningActiveForFrame || lightningCoverageHeldForFrame);
       if (!SETUP_MODE && (lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048 || !lightningRenderStateCleared)) {
         // Only 24 fragments compute strike age, lifetime, flicker, intensity
         // and variant curves; scene pixels consume the resulting state directly.
@@ -16556,7 +16557,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.58');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.59');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

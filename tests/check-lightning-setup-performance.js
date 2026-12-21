@@ -10,7 +10,7 @@ assert.match(app, /const lightningReadbackTick = !SETUP_MODE &&/,
 // Round 9: the live state is held for a few frames past the last active answer, so one
 // strike costs one attachment-configuration change instead of several (see
 // LIGHTNING_COVERAGE_HOLD_FRAMES). Setup mode still suppresses all of it.
-assert.match(app, /const lightningStateNeeded = !SETUP_MODE && \(lightningActiveForFrame \|\| lightningCoverageHold > 0\)/,
+assert.match(app, /const lightningStateNeeded = !SETUP_MODE && \(lightningActiveForFrame \|\| lightningCoverageHeldForFrame\)/,
   'scene setup must not consume lightning rendering state, and the live state is held');
 assert.match(app, /if \(!SETUP_MODE && \(lightningStateNeeded \|\| guiControls\.enablePrecipitation/,
   'skip the full-screen lightning render-state pass during terrain setup');
