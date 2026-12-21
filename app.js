@@ -9115,11 +9115,22 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       prevMouseY = mouseY;
     }
   }
-  window.addEventListener('mousemove', function(event) {
+  function queuePointerPreviewPosition(event)
+  {
     pendingPointerClientX = event.clientX;
     pendingPointerClientY = event.clientY;
     if (SETUP_MODE && setupMousePress && setupPointerDragged(setupMousePress, event.clientX, event.clientY))
       setupMouseMoved = true;
+  }
+  // Pointer Events cover mouse, pen, and modern touch input consistently;
+  // retain mousemove as a fallback for older browsers and compatibility events.
+  window.addEventListener('pointermove', queuePointerPreviewPosition);
+  window.addEventListener('mousemove', queuePointerPreviewPosition);
+  window.addEventListener('pointerdown', function(event) {
+    if (!SETUP_MODE) return;
+    pendingPointerClientX = event.clientX;
+    pendingPointerClientY = event.clientY;
+    pendingPointerForcesY = true;
   });
 
   canvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
@@ -11518,8 +11529,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.74'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.74')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.75'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.75')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12739,7 +12750,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.74');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.75');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -16863,7 +16874,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.74');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.75');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
