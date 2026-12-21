@@ -9021,6 +9021,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   var mouseY = 0;
   const SETUP_DRAG_THRESHOLD_PX = 6;
   let setupMousePress = null;
+  let setupStartPending = false;
   let setupMouseMoved = false;
   let setupTouchPress = null;
   let setupTouchMoved = false;
@@ -11101,8 +11102,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         setupMousePress = null;
         setupMouseMoved = false;
         middleMousePressed = false;
+        // Commit the current terrain preview first. The draw loop consumes the
+        // final pointer coordinates, writes both initial-condition buffers, and
+        // only then transitions out of setup mode.
         if (shouldStart)
-          startSimulation();
+          setupStartPending = true;
       }
     } else if (event.button == 1) {
       // middle mouse button
@@ -11123,10 +11127,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const touch = event.touches[0];
       setupTouchPress = { x : touch.clientX, y : touch.clientY };
       setupTouchMoved = false;
+      // Touch devices have no hover event to seed the terrain preview.
+      pendingPointerClientX = touch.clientX;
+      pendingPointerClientY = touch.clientY;
+      pendingPointerForcesY = true;
     } else if (event.touches.length > 1) {
       // A pinch/multi-touch gesture is navigation, never the setup start tap.
       setupTouchPress = null;
       setupTouchMoved = true;
+      pendingPointerClientX = null;
+      pendingPointerClientY = null;
+      pendingPointerForcesY = false;
     }
   }, {passive : false});
 
@@ -11143,7 +11154,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         setupTouchPress = null;
         setupTouchMoved = false;
         if (shouldStart)
-          startSimulation();
+          setupStartPending = true;
       } else if (guiControls.tool == 'TOOL_STATION' && event.changedTouches.length) {
         placeWeatherStationAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_BALLOON' && event.changedTouches.length) {
@@ -11164,6 +11175,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     leftMousePressed = false;
     setupTouchPress = null;
     setupTouchMoved = false;
+    if (SETUP_MODE) {
+      pendingPointerClientX = null;
+      pendingPointerClientY = null;
+      pendingPointerForcesY = false;
+    }
     previousTouches = null;
     wasTwoFingerTouchBefore = false;
   }, {passive : true});
@@ -11178,8 +11194,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (!wasTwoFingerTouchBefore) {
         const touch = event.touches[0];
         leftMousePressed = true; // treat just like holding left mouse button
-        mouseX = touch.clientX - rect.left;
-        mouseY = touch.clientY - rect.top;
+        if (SETUP_MODE) {
+          pendingPointerClientX = touch.clientX;
+          pendingPointerClientY = touch.clientY;
+          pendingPointerForcesY = true;
+        } else {
+          mouseX = touch.clientX - rect.left;
+          mouseY = touch.clientY - rect.top;
+        }
         if (SETUP_MODE && setupTouchPress && setupPointerDragged(setupTouchPress, touch.clientX, touch.clientY))
           setupTouchMoved = true;
       }
@@ -11496,8 +11518,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.73'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.73')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.74'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.74')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12717,7 +12739,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.73');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.74');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -16148,6 +16170,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gpuProfiler.cpuEnd('station UI and contrast');
 
     updateDiagnosticOverlays();
+    if (setupStartPending && SETUP_MODE) {
+      setupStartPending = false;
+      startSimulation();
+    }
     frameNum++;
     drawFrameErrorStreak = 0;
     const frameFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -16837,7 +16863,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.73');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.74');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
