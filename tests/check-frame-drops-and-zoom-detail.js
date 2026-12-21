@@ -206,6 +206,17 @@ check('the edge is put back at the mask threshold, not replaced by a new profile
   assert(/return clamp\(coverage, 0\.0, 1\.0\);/.test(detail), 'coverage stays a mask');
   assert(/coverage \*= mix\(1\.0, filament, closeUp \* sharpened\);/.test(detail),
     'the filaments must be gated to the interior, or they would move the edge they just restored');
+  assert(/float filamentWeight = closeUp \* sharpened;[\s\S]*?if \(filamentWeight <= 0\.0\)\s*\n\s*return coverage;[\s\S]*?boltDetailNoise\(/.test(detail),
+    'fully transparent sharpened edge pixels must skip the procedural noise work');
+  for (const coverage of [0.0, 0.1, 0.31]) {
+    const sharpened = coverage <= 0.32 ? 0 : 1;
+    const closeUp = 0.5;
+    const afterEdge = coverage * (1 - closeUp) + sharpened * closeUp;
+    const filamentWeight = closeUp * sharpened;
+    const oldFinal = afterEdge * (1 + (0.73 - 1) * filamentWeight);
+    const earlyOut = filamentWeight <= 0 ? afterEdge : NaN;
+    assert.strictEqual(earlyOut, oldFinal, 'the noise-free early return must leave exact edge coverage unchanged');
+  }
 });
 
 check('both the ground channel and the projected artwork use it', () => {
