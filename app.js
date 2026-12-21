@@ -9115,10 +9115,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       prevMouseY = mouseY;
     }
   }
+  function updateSetupPointerPosition(clientX, clientY)
+  {
+    const rect = getCanvasDisplayRect();
+    // Match upstream's immediate pointer-to-preview update. The setup preview
+    // is visual feedback, so don't wait for the simulation input queue to drain.
+    mouseX = clientX - rect.left;
+    mouseY = clientY - rect.top;
+    pendingPointerClientX = null;
+    pendingPointerClientY = null;
+    pendingPointerForcesY = false;
+  }
   function queuePointerPreviewPosition(event)
   {
-    pendingPointerClientX = event.clientX;
-    pendingPointerClientY = event.clientY;
+    if (SETUP_MODE)
+      updateSetupPointerPosition(event.clientX, event.clientY);
+    else {
+      pendingPointerClientX = event.clientX;
+      pendingPointerClientY = event.clientY;
+    }
     if (SETUP_MODE && setupMousePress && setupPointerDragged(setupMousePress, event.clientX, event.clientY))
       setupMouseMoved = true;
   }
@@ -9127,10 +9142,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   window.addEventListener('pointermove', queuePointerPreviewPosition);
   window.addEventListener('mousemove', queuePointerPreviewPosition);
   window.addEventListener('pointerdown', function(event) {
-    if (!SETUP_MODE) return;
-    pendingPointerClientX = event.clientX;
-    pendingPointerClientY = event.clientY;
-    pendingPointerForcesY = true;
+    if (SETUP_MODE)
+      updateSetupPointerPosition(event.clientX, event.clientY);
   });
 
   canvas.addEventListener('mousedown', function(e) { mouseDownEvent(e); });
@@ -11139,9 +11152,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       setupTouchPress = { x : touch.clientX, y : touch.clientY };
       setupTouchMoved = false;
       // Touch devices have no hover event to seed the terrain preview.
-      pendingPointerClientX = touch.clientX;
-      pendingPointerClientY = touch.clientY;
-      pendingPointerForcesY = true;
+      updateSetupPointerPosition(touch.clientX, touch.clientY);
     } else if (event.touches.length > 1) {
       // A pinch/multi-touch gesture is navigation, never the setup start tap.
       setupTouchPress = null;
@@ -11206,9 +11217,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         const touch = event.touches[0];
         leftMousePressed = true; // treat just like holding left mouse button
         if (SETUP_MODE) {
-          pendingPointerClientX = touch.clientX;
-          pendingPointerClientY = touch.clientY;
-          pendingPointerForcesY = true;
+          updateSetupPointerPosition(touch.clientX, touch.clientY);
         } else {
           mouseX = touch.clientX - rect.left;
           mouseY = touch.clientY - rect.top;
@@ -11529,8 +11538,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.75'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.75')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.76'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.76')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12750,7 +12759,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.75');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.76');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -16874,7 +16883,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.75');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.76');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

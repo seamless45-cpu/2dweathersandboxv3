@@ -8,7 +8,7 @@ const drawStart = app.indexOf('function draw(frameTimestamp)');
 const draw = app.slice(drawStart);
 const mouseDown = app.slice(app.indexOf('function mouseDownEvent(e)'), app.indexOf("window.addEventListener('mouseup'"));
 const mouseUp = app.slice(app.indexOf("window.addEventListener('mouseup'"), app.indexOf('var wasTwoFingerTouchBefore'));
-const mouseMoveStart = app.indexOf('function queuePointerPreviewPosition(event)');
+const mouseMoveStart = app.indexOf('function updateSetupPointerPosition(clientX, clientY)');
 const mouseMove = app.slice(mouseMoveStart, app.indexOf("canvas.addEventListener('mousedown'", mouseMoveStart));
 const touchStart = app.slice(app.indexOf("canvas.addEventListener('touchstart'"), app.indexOf("canvas.addEventListener('touchend'"));
 const touchEnd = app.slice(app.indexOf("canvas.addEventListener('touchend'"), app.indexOf("canvas.addEventListener('touchcancel'"));
@@ -21,8 +21,8 @@ assert.match(mouseUp, /const shouldStart = !setupMouseMoved && !setupPointerDrag
   'a click requests a start only after a setup frame consumes the final pointer, while a drag stays in setup');
 assert.match(draw, /if \(setupStartPending && SETUP_MODE\) \{\s*setupStartPending = false;\s*startSimulation\(\);\s*\}/,
   'the initial buffers are drawn from the latest terrain preview before simulation mode begins');
-assert.match(mouseMove, /pendingPointerClientX = event\.clientX;\s*pendingPointerClientY = event\.clientY;[\s\S]*?if \(SETUP_MODE && setupMousePress && setupPointerDragged[\s\S]*?setupMouseMoved = true;[\s\S]*?window\.addEventListener\('pointermove', queuePointerPreviewPosition\);[\s\S]*?window\.addEventListener\('mousemove', queuePointerPreviewPosition\);/,
-  'mouse, pen and touch-compatible pointer movement all update the terrain preview');
+assert.match(mouseMove, /function updateSetupPointerPosition\(clientX, clientY\)[\s\S]*?mouseX = clientX - rect\.left;\s*mouseY = clientY - rect\.top;[\s\S]*?function queuePointerPreviewPosition\(event\)[\s\S]*?if \(SETUP_MODE\)\s*updateSetupPointerPosition\(event\.clientX, event\.clientY\);[\s\S]*?window\.addEventListener\('pointermove', queuePointerPreviewPosition\);[\s\S]*?window\.addEventListener\('mousemove', queuePointerPreviewPosition\);/,
+  'mouse, pen and touch-compatible pointer movement updates setup immediately using upstream-style coordinates');
 assert.match(draw, /const setupSeed = Number\.isFinite\(mouseXinSim\) \? mouseXinSim : sim_res_x \* 0\.5;[\s\S]*?const setupHeightMult = Number\.isFinite\(mouseY\)[\s\S]*?clamp\(\(\(displayHeight - mouseY\) \/ displayHeight\) \* 2\.0, 0\.0, 2\.0\)/,
   'setup seed and terrain profile follow the pointer as in the upstream terrain preview');
 assert.doesNotMatch(app, /setupTerrainChoiceLocked|panSetupViewByPixels|lockSetupTerrainChoice/,
@@ -30,12 +30,12 @@ assert.doesNotMatch(app, /setupTerrainChoiceLocked|panSetupViewByPixels|lockSetu
 assert.match(html, /Move or drag over the preview to explore terrain/,
   'the setup instruction describes pointer-driven terrain exploration');
 
-assert.match(touchStart, /event\.touches\.length === 1[\s\S]*?setupTouchPress = \{ x : touch\.clientX, y : touch\.clientY \};[\s\S]*?pendingPointerClientX = touch\.clientX;\s*pendingPointerClientY = touch\.clientY;\s*pendingPointerForcesY = true;/,
+assert.match(touchStart, /event\.touches\.length === 1[\s\S]*?setupTouchPress = \{ x : touch\.clientX, y : touch\.clientY \};[\s\S]*?updateSetupPointerPosition\(touch\.clientX, touch\.clientY\);/,
   'a stationary touch seeds the terrain preview even without hover or touchmove');
 assert.match(touchStart, /event\.touches\.length > 1[\s\S]*?setupTouchPress = null;\s*setupTouchMoved = true;/,
   'multi-touch navigation cannot accidentally start the simulation');
-assert.match(touchMove, /if \(SETUP_MODE\) \{\s*pendingPointerClientX = touch\.clientX;\s*pendingPointerClientY = touch\.clientY;\s*pendingPointerForcesY = true;/,
-  'touch drags keep the setup preview on the frame-coalesced pointer path');
+assert.match(touchMove, /if \(SETUP_MODE\) \{\s*updateSetupPointerPosition\(touch\.clientX, touch\.clientY\);/,
+  'touch drags update the preview immediately instead of waiting on input coalescing');
 assert.match(touchEnd, /const shouldStart = !!setupTouchPress && !setupTouchMoved;[\s\S]*?if \(shouldStart\)\s*setupStartPending = true;/,
   'a touch tap requests a start after the setup draw while a touch drag remains in setup');
 assert.match(setupShader, /height \+= noise\(var \* i \+ rand\(safeSeed \+ i\) \* 10\.\) \* 0\.5 \/ i;/,
