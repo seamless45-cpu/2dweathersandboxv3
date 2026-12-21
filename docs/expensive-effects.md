@@ -1342,3 +1342,30 @@ phone capture had no active strikes, and no `.61` phone report was supplied in t
 the same seeded centerline, `tests/check-gpu-frame-budget.js` drives separate strike CPU/interval/GPU
 samples and verifies active-frame query priority, and `tests/check-lightning-appearance-performance.js`
 keeps the shader appearance invariants.
+
+## Round 19 — restore the original bolt width and skip empty strike slots per pixel (build 2026-12-20.62)
+
+The user asked for the channel width back at Niels747's original setting and said the strike lag was
+still happening, without being able to capture a profiler report. The `.61` width override is
+removed; the worker now uses the generator default `channelWidthScale = 1`, preserving the original
+9 px leader and branch widths exactly.
+
+**Code-derived strike optimization:** the scene shader previously visited all six strike slots for
+every rendered scene pixel whenever any slot was active. The existing 1x1 active-gate pass already
+scans the six slots once per frame; it now also writes the exclusive end of the highest active slot
+into the green byte of its existing RGBA8 result. The two full-screen lightning loops (main channel
+and rod strike glow) stop at that bound. With the common case of only slot 0 active, each loop drops
+from six slot iterations to one per scene pixel; if slot 5 is live, the scan remains six. Holes are
+safe because the bound is the highest live slot plus one. The actual strike data, order, lifetime,
+appearance formulas, rod capture and output are unchanged; this avoids repeated reads of known-empty
+slot state rather than skipping live strikes. No extra target, draw call, readback, or synchronous
+work is added.
+
+This directly removes avoidable work from the active strike scene path, but no device run is
+available to quantify the resulting frame-time change. The `.61` strike-specific `gpuStrike` data is
+still present if a future report is possible; it is not required for this optimization to operate.
+
+**Checks.** `tests/check-lightning-active-slot-budget.js` checks the gate encoding, both loop bounds,
+startup safety and hole/final-slot cases. `tests/check-lightning-world-boundary.js` now pins the
+bounded display loop. `tests/check-lightning-narrow-artwork.js` pins the original width and seeded
+geometry again. The full suite has the same 50 failing files as the clean `.61` baseline.
