@@ -523,14 +523,14 @@ float boltCloseUpCoverage(float coverage, vec2 uv, vec2 texSize, vec2 gradX, vec
   // drew it instead of spreading it over the filtered ramp.
   float sharpened = smoothstep(0.5 - 0.18, 0.5 + 0.18, coverage);
   coverage = mix(coverage, sharpened, closeUp);
-  // Filaments. One noise cell is about two screen pixels along the channel and eight
-  // across it, so the interior keeps the same fine structure at any magnification instead
-  // of becoming a smooth ribbon at one zoom and a slow gradient at the next. The island of
-  // detail is procedural, so its cell can be a fraction of a texel at deep zoom; it is a
-  // power of two of texels so that within a zoom step the pattern is fixed to the artwork
-  // (it cannot crawl while the camera moves) and only re-anchors when the zoom crosses a
-  // step, the way a mip level does.
-  float cellTexels = exp2(floor(log2(max(2.0 * texelsPerPixel, 1.0 / 16.0)) + 0.5));
+  // Filaments. Normally one noise cell spans about two screen pixels along the channel
+  // and eight across it. At extreme magnification, use a finer power-of-two cell to reveal
+  // more of the artwork's interior structure; the smooth deep-detail ramp keeps cells above
+  // one screen pixel, avoiding shimmer. The pattern stays in artwork space, so it does not
+  // crawl with the camera, and the single noise evaluation keeps the strike shader cost flat.
+  float deepDetail = 1.0 - smoothstep(0.04, 0.08, texelsPerPixel);
+  float cellScale = mix(1.5, 2.0, 1.0 - deepDetail);
+  float cellTexels = exp2(floor(log2(max(cellScale * texelsPerPixel, 1.0 / 16.0)) + 0.5));
   vec2 boltTexel = uv * texSize;
   float filament = 0.68 + 0.62 * boltDetailNoise(vec2(boltTexel.x / (cellTexels * 4.0),
                                                        boltTexel.y / cellTexels));

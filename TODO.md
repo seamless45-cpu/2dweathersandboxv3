@@ -1019,3 +1019,14 @@ No device strike capture is available here, so this only trims the post-strike t
 claim a measured improvement to the peak frame drop. Run `tests/check-lightning-strike-tail.js` and
 `tests/check-lightning-strike-hitches.js`; capture `.59` during an actual strike to verify peak cost.
 - Build bumped `2026-12-20.58` → `2026-12-20.59` in runtime cache/version references.
+
+## 2026-12-20 (round 17) — finer artwork detail at extreme lightning close-up (build 2026-12-20.60)
+
+The close-up reconstruction already sharpened the original thresholded edge and added filament
+variation. Its detail cell still resolved at roughly two screen pixels. At extreme magnification
+(`texelsPerPixel < 0.08`), use a finer power-of-two cell that bottoms out above one screen pixel;
+fade to it below 0.04. This is artwork-anchored, leaves the bolt outline/width unchanged, keeps
+minified views at their prior scale, and reuses the same noise sample (no extra shader samples).
+- `tests/check-frame-drops-and-zoom-detail.js`: 12 checks pass, including the finer deep-zoom cell,
+  minimum screen footprint and unchanged single-noise cost.
+- Build bumped `2026-12-20.59` → `2026-12-20.60` in runtime cache/version references.
