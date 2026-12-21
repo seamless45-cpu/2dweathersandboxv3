@@ -1438,3 +1438,11 @@ per-slot state pass, but the amount of FPS improvement is not known.
 but could not run here because `playwright-core` is not installed; no GLSL validator or phone/PC
 benchmark was available. The user still needs to confirm the build on phone and PC. No profiler data
 is required to try it, and no FPS gain is claimed.
+
+## Round 22 — half-resolution lightning illumination field (build 2026-12-20.65)
+
+The user reports build `.64` still runs at mobile **8–9 FPS** and PC **13–15 FPS** during strikes. No GPU-profiler data is required for this attempt, and those reported values are not a controlled benchmark.
+
+**Code-derived optimization, not a measured result:** the realistic scene shader previously evaluated each active strike's smooth cloud/ground-light distance lobes at every full-resolution HDR fragment. A new half-resolution `RGBA16F` pass evaluates those lobes into a screen-aligned field, then the scene samples the filtered result once per pixel. Bolt generation, strike state, full-resolution channel geometry, HDR coverage, bloom isolation and post-processing remain on their existing paths. If the optional target cannot be allocated, the original full-resolution calculation remains enabled. The pass is restricted to realistic display while a strike/coverage state is active. The intent is to preserve the smooth lighting appearance while reducing repeated per-pixel math; visual parity and performance are not established without browser/device testing.
+
+**Checks:** `tests/check-lightning-illumination.js`, `node --check app.js`, `node --check sw.js`, `check-pwa.js` (153 passed), `check-lightning-rods.js` (63 passed) and `check-external-cg.js` (18 passed). The existing `check-superbolt-fullscreen-perf.js` still reports two unrelated stale source-pattern failures recorded in the investigation notes. No GLSL validator or browser GPU harness is available in this environment. This build must be tested on the public app with real strikes; do not infer an FPS gain from the source change.
