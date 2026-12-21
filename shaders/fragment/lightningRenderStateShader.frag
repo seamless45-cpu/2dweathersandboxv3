@@ -210,7 +210,12 @@ void main()
     if (row == 0) {
       stateOutput = vec4(lightningTime, currentLightningIntensity, effectiveLightningTime, 1.0);
     } else if (row == 1) {
-      stateOutput = vec4(ccIntensityGain, ccTailFade, extCurve, 0.0);
+      // Row 1's spare component carries the captured mast tip. Resolve the
+      // sorted rod lookup once per strike here instead of binary-searching the
+      // rod table for every scene pixel in the full-screen lightning shader.
+      float capturedRodTipY = (ordinaryCG || isExternalPositive)
+        ? findCapturedRodTipY(lightningPos.x) : -1.0;
+      stateOutput = vec4(ccIntensityGain, ccTailFade, extCurve, capturedRodTipY);
     } else if (isExternalPositive) {
       float rodTipY = findCapturedRodTipY(lightningPos.x);
       float endY = rodTipY >= 0.0 ? rodTipY : 0.0;

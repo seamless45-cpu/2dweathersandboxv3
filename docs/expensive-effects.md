@@ -1416,3 +1416,25 @@ time or peak memory on a device.
 The Adreno 610 strike report also confirms that the `.62` highest-active-slot bound alone was not
 sufficient to demonstrate a fix. This round does not alter lightning appearance or claim a strike FPS
 improvement; the peak strike scene and bloom costs still need an on-device measurement to attribute.
+
+## Round 21 — cache rod capture per strike instead of per scene pixel (build 2026-12-20.64)
+
+After build `.63`, the user reports the lightning result is still unchanged: mobile **8–9 FPS** and
+PC **13–15 FPS**. These are user-reported device results, not a controlled before/after benchmark.
+
+**Code-derived optimization:** the full-screen scene shader resolved a captured rod tip by binary
+searching the sorted rod texture separately for every pixel of an ordinary or external CG strike.
+The existing six-slot/four-row lightning state pass already binds that same rod table and has an
+unused float component in row 1. It now resolves the tip once per relevant strike and stores it in
+that component; the scene shader reuses the cached value for the channel geometry. Non-CG slots store
+`-1`, the same “no captured rod” sentinel as before. Rod snap position, channel geometry, coverage,
+lighting, timing and other lightning effects are intended to remain unchanged; no live strike or
+appearance is removed. This moves the binary search from the full-screen pixel loop into the tiny
+per-slot state pass, but the amount of FPS improvement is not known.
+
+**Checks:** `check-lightning-render-state.js`, `check-lightning-rods.js` (63 checks),
+`check-external-cg.js` (18 checks), `check-artificial-super-rod.js`, `check-cloud-to-cloud.js`, and
+`check-lightning-strikes.js` pass. Synthetic GPU parity scripts were updated for the cached input,
+but could not run here because `playwright-core` is not installed; no GLSL validator or phone/PC
+benchmark was available. The user still needs to confirm the build on phone and PC. No profiler data
+is required to try it, and no FPS gain is claimed.

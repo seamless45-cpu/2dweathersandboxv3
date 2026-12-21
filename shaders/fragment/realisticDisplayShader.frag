@@ -134,6 +134,9 @@ vec3 rodGlow = vec3(0.0); // the rod's own light (tip corona, strike surge): dra
 vec2 screenTexDx, screenTexDy;
 vec4 lightningArcSeeds01, lightningArcSeeds23;
 vec4 lightningCloudShape, lightningCloudCurve;
+// Captured rod tip is resolved once per strike in the tiny render-state pass,
+// then shared by every scene pixel that shades that slot.
+float capturedStrikeRodTipY = -1.0;
 
 
 const vec3 bareDrySoilCol = vec3(0.85, 0.60, 0.40) * vec3(0.85, 0.60, 0.40);
@@ -550,7 +553,7 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
 {
   if (!inLightningWorldTile())
     return vec3(0.0);
-  float rodTipY = findCapturedRodTipY(pos.x);
+  float rodTipY = capturedStrikeRodTipY;
   bool rodHit = rodTipY >= 0.0;
   if (rodHit && texCoord.y < rodTipY)
     return vec3(0);
@@ -763,7 +766,7 @@ vec3 displayExternalLightning(vec2 groundPos, float originX, float lightningTime
   if (!inLightningWorldTile())
     return vec3(0.0);
   float hScale = lightningHeightScale();
-  float rodTipY = findCapturedRodTipY(groundPos.x);
+  float rodTipY = capturedStrikeRodTipY;
   float endY = rodTipY >= 0.0 ? rodTipY : 0.0;
   float relX = texCoord.x - groundPos.x;
   float dxWrap = originX - groundPos.x;
@@ -986,6 +989,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
     float ccIntensityGain = strikeStateExtra.x;
     float ccTailFade = strikeStateExtra.y;
     float extCurve = strikeStateExtra.z;
+    capturedStrikeRodTipY = strikeStateExtra.w;
     bool ordinaryCG = lightningData[INTENSITY] > LIGHTNING_IC_MAX_INTENSITY && abs(lightningMeta.y) < 0.25;
     bool isFlash = lightningData[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY;
     bool isPositiveIC = isFlash && lightningMeta.y >= 3.5;
