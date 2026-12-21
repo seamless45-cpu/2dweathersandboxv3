@@ -53,7 +53,6 @@ uniform vec4 cursor; // Xpos   Ypos  Size   type
 uniform float displayVectorField;
 
 uniform float iterNum;
-uniform bool lightningBloomEnabled;
 
 layout(location = 0) out vec4 fragmentColor;
 #ifndef SINGLE_MRT_DISPLAY
@@ -116,7 +115,6 @@ vec3 color;
 float opacity = 1.0;
 
 vec3 emittedLight = vec3(0.); // pure light, like lightning
-vec3 lightningBloomLight = vec3(0.0); // chromatic source before core whitening
 // Coverage is tracked separately from HDR radiance for display compositing.
 float sampledStrikeCoverage = 0.0;
 float lightningPixelCoverage = 0.0;
@@ -1057,9 +1055,6 @@ vec4 computeAirColor(vec2 bndFragCoord)
       upstreamGroundLight += strikeChannel;
     else
       lightningBoltLight += upstreamColorize(strikeChannel);
-    if (lightningBloomEnabled)
-      lightningBloomLight += strikePeak * upstreamLightningColor;
-
     // Transparent, unobstructed air has no surface for this illumination to
     // light. Keep the channel and bloom above, and retain lighting anywhere a
     // later terrain, vegetation, powerline or rod overlay can make the pixel opaque.
@@ -1119,13 +1114,6 @@ vec4 computeAirColor(vec2 bndFragCoord)
   vec3 visibleGroundLightning = upstreamGroundLight / channelAttenuation;
   lightningEmission = visibleLightning + visibleGroundLightning;
   emittedLight += visibleLightning + visibleGroundLightning;
-  if (lightningBloomEnabled) {
-    vec3 glowColor = displayLightningRadiance(lightningBloomLight / channelAttenuation);
-    float glowPeak = max(glowColor.r, max(glowColor.g, glowColor.b));
-    float visiblePeak = max(max(visibleLightning.r, max(visibleLightning.g, visibleLightning.b)),
-                            max(visibleGroundLightning.r, max(visibleGroundLightning.g, visibleGroundLightning.b)));
-    lightningBloomLight = glowColor * (visiblePeak / max(glowPeak, 1e-6));
-  }
 #endif
 
   return vec4(color, opacity);
@@ -1168,7 +1156,6 @@ void main()
   color = vec3(0.0);
   opacity = 1.0;
   emittedLight = vec3(0.0);
-  lightningBloomLight = vec3(0.0);
   lightningBloomOutput = vec4(0.0);
   lightningBackgroundOutput = vec4(0.0);
   lightningCoverageOutput = vec4(0.0);
@@ -2208,7 +2195,7 @@ void main()
   }
 #endif
   opacity = clamp(opacity, 0.0, 1.0);
-  if (opacity == 0.0 && all(equal(emittedLight, vec3(0.0))) && all(equal(rodGlow, vec3(0.0))) && all(equal(lightningBloomLight, vec3(0.0)))) {
+  if (opacity == 0.0 && all(equal(emittedLight, vec3(0.0))) && all(equal(rodGlow, vec3(0.0)))) {
     // Transparent clear air: skip lightTex, ambientLightTex, softHdrClamp, and all three MRT framebuffer blends.
     fragmentColor = vec4(0.0);
 #ifdef DISABLE_CURSOR_DISPLAY
@@ -2287,12 +2274,6 @@ void main()
   lightningBackgroundOutput = vec4(sceneWithoutLightning, opacity);
   lightningCoverageOutput = vec4(lightningPixelCoverage * (1.0 - terrainOcclusion), 0.0, 0.0, 0.0);
 
-  // Preserve a chromatic bloom source independently of the white-hot channel.
-  // Alpha stores its peak so the bright pass can replace the core's white
-  // contribution, rather than adding coloured light on top of white bloom.
-  vec3 bloomSource = lightningBloomLight * (1.0 - terrainOcclusion);
-  float bloomPeak = max(bloomSource.r, max(bloomSource.g, bloomSource.b));
-  lightningBloomOutput = vec4(bloomSource, bloomPeak);
   cursorBaseScene = sceneWithLightning;
   }
   }

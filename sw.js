@@ -48,7 +48,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-20.62';
+const VERSION = '2026-12-20.63';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -69,6 +69,7 @@ const PRECACHE = [
   './favicon.ico',
   './app.js',
   './pwa.js',
+  './workers/inflateSaveFile.worker.js',
   './lightningGenerator.js',
   './upstreamLightningGenerator.js',
   './libraries/chart.js',
