@@ -11315,8 +11315,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.61'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.61')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.62'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.62')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12227,7 +12227,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
 
   gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 0, 0, 255]));
+  // Start with all slots enabled until the first active-gate pass publishes a bound.
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 6, 0, 255]));
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -12408,10 +12409,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
    * one.
    */
   const LIGHTNING_UPLOAD_BAND_BYTES = 262144;
-  // The original 9 px artwork reads as a hairline on phone screens. A modest 25% stroke
-  // increase makes the main channel and its existing branches legible without adding
-  // geometry, shader work or changing the random lightning path.
-  const LIGHTNING_CHANNEL_WIDTH_SCALE = 1.25;
   let pendingLightningUpload = null;
 
   function generateLightningTexture(i, artwork)
@@ -12521,7 +12518,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.61');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.62');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12559,14 +12556,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // A modest source-resolution increase retains more of the original kinks.
       // Older GPUs that cannot fit the taller tile keep the previous size.
       if (gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 3200)
-        lightningGeneratorWorker.postMessage({width : 1600, height : 3200, logicalScale : 0.64,
-                                              channelWidthScale : LIGHTNING_CHANNEL_WIDTH_SCALE});
+        lightningGeneratorWorker.postMessage({width : 1600, height : 3200, logicalScale : 0.64});
       else
-        lightningGeneratorWorker.postMessage({width : 1250, height : 2500, logicalScale : 0.5,
-                                              channelWidthScale : LIGHTNING_CHANNEL_WIDTH_SCALE});
+        lightningGeneratorWorker.postMessage({width : 1250, height : 2500, logicalScale : 0.5});
     } else
-      lightningGeneratorWorker.postMessage({width : 2500, height : 5000,
-                                            channelWidthScale : LIGHTNING_CHANNEL_WIDTH_SCALE});
+      lightningGeneratorWorker.postMessage({width : 2500, height : 5000});
   }
 
   const emptyLightningTexturePixel = new Uint8Array([0, 0]);
@@ -16612,7 +16606,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     // version tag: browsers otherwise happily serve a stale .vert/.frag from
     // cache after the sources change (e.g. the cloud-density lightning tuning)
-    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.61');
+    var shaderSource = await loadSourceFile(filename + '?v=2026-12-20.62');
     if (shaderSource.includes('#include "common.glsl"')) {
       shaderSource = shaderSource.replace('#include "common.glsl"', commonSource);
     }

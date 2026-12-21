@@ -1056,3 +1056,23 @@ constant.
   `check-lightning-appearance-performance.js` pass; full test suite has the same 50 failing files
   as the clean `.60` baseline (no new failures).
 - Build bumped `2026-12-20.60` → `2026-12-20.61` in runtime cache/version references.
+
+## 2026-12-20 (round 19) — restore original channel width and bound strike pixel loops (build 2026-12-20.62)
+
+The user requested Niels747's original channel width back and cannot spend time collecting profile
+data. The `.61` 1.25x override is removed; generator default `channelWidthScale = 1` is active again.
+
+**Code-derived optimization for repeated strike cost:** when any strike was active, both the main
+lightning display loop and rod strike-glow loop walked six slots for every scene pixel, including
+known-empty slots. The existing per-frame 1x1 active-gate pass already reads all six state texels;
+it now also encodes the highest active slot + 1 into the green byte of its RGBA8 output. Both
+full-screen loops use that bound. For the common single strike in slot 0, the per-pixel slot walk
+shrinks from six to one; holes and later slots remain correct. No live strike is dropped and no
+extra draw, target, or readback is introduced. This is code-derived cost reduction; no FPS gain is
+claimed without device timing.
+
+- `tests/check-lightning-active-slot-budget.js`: gate encoding, both shader loop guards, startup-safe
+  limit, holes and slot-5 fallback. `check-lightning-world-boundary.js` updated for the bounded loop.
+- `tests/check-lightning-narrow-artwork.js`: pins original 9 px Niels747 width again.
+- Full suite: same 50 failing test files as the clean `.61` baseline (no new failures).
+- Build bumped `2026-12-20.61` → `2026-12-20.62` in runtime cache/version references.

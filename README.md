@@ -308,9 +308,11 @@ node tests/check-lightning-glow-latency.js # round 13: the two expensive-pass qu
 node tests/check-bloom-follows-render-scale.js # round 14: the bloom pyramid follows the smaller of Bloom Quality and the HDR target in use
 node tests/check-thunder-never-decodes-on-strike.js # round 14: a strike plays from the decoded pool and never starts an mp3 decode
 node tests/check-gpu-frame-budget.js # rounds 15/18: whole-frame budget plus strike-only CPU/GPU timing, with active strikes prioritized
+node tests/check-lightning-active-slot-budget.js # round 19: limit full-screen strike scans to the highest live slot
 node tests/check-gpu-command-counters.js # round 15: opt-in per-frame draw / framebuffer-switch / program-switch / download counts
 node tests/check-lightning-strike-tail.js # round 16: remove three redundant post-strike coverage frames without changing live-strike bloom cadence
-node tests/check-lightning-narrow-artwork.js # round 18: visibly bolder 25% lightning stroke, same seeded path and branch structure
+node tests/check-lightning-narrow-artwork.js # round 19: retain Niels747's exact original 9 px lightning channel
+node tests/check-lightning-active-slot-budget.js # round 19: stop per-pixel strike scans at the highest active slot
 node tests/check-realtime-cycle-motion-blur.js # Real Time Cycle sun pacing and the post-pass motion blur shutter integral
 node tests/check-lightning-scale.js   # lightning variant sizes: resolution / sim-height invariance
 node tests/check-cc-jaggedness.js     # CC-family fractal jag on all lightning channels, amplitude bounds

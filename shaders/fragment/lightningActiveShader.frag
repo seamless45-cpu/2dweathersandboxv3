@@ -16,11 +16,19 @@ layout(location = 0) out vec4 activeOutput;
 void main()
 {
   float anyActive = 0.0;
-  for (int slot = 0; slot < 6; slot++)
-    anyActive = max(anyActive, texelFetch(lightningRenderStateTex, ivec2(slot, 0), 0).w);
+  float activeSlotLimit = 0.0;
+  for (int slot = 0; slot < 6; slot++) {
+    float slotActive = texelFetch(lightningRenderStateTex, ivec2(slot, 0), 0).w;
+    anyActive = max(anyActive, slotActive);
+    if (slotActive > 0.5)
+      activeSlotLimit = float(slot + 1);
+  }
 #ifdef DISCARD_QUIET
   if (anyActive < 0.5)
     discard;
 #endif
-  activeOutput = vec4(anyActive, 0.0, 0.0, 1.0);
+  // RGBA8 stores the exclusive end of the highest live slot in the green byte.
+  // The full-screen scene pass can then stop at that slot instead of fetching
+  // all six state texels for every pixel when only the first slot is occupied.
+  activeOutput = vec4(anyActive, activeSlotLimit / 255.0, 0.0, 1.0);
 }

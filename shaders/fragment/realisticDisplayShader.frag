@@ -125,10 +125,11 @@ vec3 lightningEmission = vec3(0.0);
 float shadowLight;
 
 vec3 onLight; // extra light that lights up objects, just like sunlight and shadowlight
-// Whether any strike slot is animating this frame. Read once per fragment from
-// the tiny flag texture, so the per-pixel scan of all six slots is skipped
-// entirely when the sky is quiet.
+// Whether any strike slot is animating and the exclusive upper bound of the
+// highest live slot, read from the tiny gate texture. Quiet scenes skip the scan;
+// a single early slot also avoids fetching known-empty slots for every pixel.
 bool lightningStrikeActive = true;
+int lightningStrikeSlotLimit = LIGHTNING_SLOTS;
 vec3 rodGlow = vec3(0.0); // the rod's own light (tip corona, strike surge): drawn over whatever stands in front of it
 // Derivatives captured before any divergent strike, terrain or cloud branches.
 // These describe one actual HDR render-target pixel, including render scale/zoom.
@@ -968,7 +969,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
   vec3 upstreamGroundLight = vec3(0.0); // ordinary CG retains upstream radiance
 #ifndef DISABLE_LIGHTNING_DISPLAY
   // Quiet sky: six texelFetches across every scene pixel saved for free.
-  for (int slot = 0; lightningStrikeActive && slot < LIGHTNING_SLOTS; slot++) {
+  for (int slot = 0; lightningStrikeActive && slot < lightningStrikeSlotLimit; slot++) {
     if (!inLightningWorldTile())
       break; // no channel, crawler or lightning illumination in repeated tiles
     // The per-strike timeline is calculated once for each slot in the tiny
@@ -1253,7 +1254,9 @@ void main()
       skipAboveSky = true;
     } else {
 #ifndef DISABLE_LIGHTNING_DISPLAY
-      lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
+      vec2 lightningGateState = texelFetch(lightningActiveTex, ivec2(0, 0), 0).rg;
+      lightningStrikeActive = lightningGateState.r > 0.5;
+      lightningStrikeSlotLimit = int(round(lightningGateState.g * 255.0));
 #endif
       opacity = 0.0;
       lightIntensity = 0.0;
@@ -1294,7 +1297,9 @@ void main()
 #endif
   else {
 #ifndef DISABLE_LIGHTNING_DISPLAY
-    lightningStrikeActive = texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5;
+    vec2 lightningGateState = texelFetch(lightningActiveTex, ivec2(0, 0), 0).rg;
+      lightningStrikeActive = lightningGateState.r > 0.5;
+      lightningStrikeSlotLimit = int(round(lightningGateState.g * 255.0));
 #endif
     vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
     vec2 nearestCellUV;
@@ -1746,7 +1751,7 @@ void main()
     // A captured strike energizes only the canonical mast, never a repeated copy.
     float strikeGlow = 0.0;
 #ifndef DISABLE_LIGHTNING_DISPLAY
-    for (int slot = 0; lightningStrikeActive && slot < LIGHTNING_SLOTS; slot++) {
+    for (int slot = 0; lightningStrikeActive && slot < lightningStrikeSlotLimit; slot++) {
       if (!inLightningWorldTile() || abs(texCoord.x - rod.x) > 0.5)
         break;
       vec4 strikeData = texelFetch(lightningDataTex, ivec2(slot, 0), 0);
