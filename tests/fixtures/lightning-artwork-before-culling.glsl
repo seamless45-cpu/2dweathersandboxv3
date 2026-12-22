@@ -79,22 +79,34 @@ vec3 displayPositiveFlash(vec2 pos, float lightningTime, float currentLightningI
   return displayAdaptedFlash(pos, lightningTime, currentLightningIntensity, true);
 }
 
+float extArcBend(float Hw, float V)
+{
+  return mix(-1.0, 0.7, min(Hw * Hw / (V * V), 1.0));
+}
+
 vec2 evalExtArc(float t, float Hw, float V)
 {
-  float om = max(1.0 - t, 1e-5);
-  float tc = max(t, 1e-5);
-  float x = Hw * pow(om, 1.3);
-  float y = V * (1.0 - pow(tc, 2.8)) + 0.14 * V * sin(PI * t) * (1.0 - t);
-  return vec2(x, y);
+  float b = extArcBend(Hw, V);
+  return vec2(Hw * (1.0 - t) * (1.0 - 0.3 * t), V * (1.0 + t * (b - (1.0 + b) * t)));
 }
 
 vec2 evalExtArcDeriv(float t, float Hw, float V)
 {
-  float om = max(1.0 - t, 1e-5);
-  float tc = max(t, 1e-5);
-  float dx = -1.3 * Hw * pow(om, 0.3);
-  float dy = -2.8 * V * pow(tc, 1.8) + 0.14 * V * (PI * cos(PI * t) * (1.0 - t) - sin(PI * t));
-  return vec2(dx, dy);
+  float b = extArcBend(Hw, V);
+  return vec2(Hw * (0.6 * t - 1.3), V * (b - 2.0 * (1.0 + b) * t));
+}
+
+// Start of the nearest-point search: the t where the arc, projected on a direction it only
+// ever moves down, passes the pixel. Closed form and continuous across pixels, so the
+// search cannot jump from one part of the arc to another.
+float extArcStart(vec2 p, float Hw, float V)
+{
+  float reach = abs(Hw), b = extArcBend(Hw, V);
+  vec2 d = normalize(vec2(min(reach, V), V));
+  float P = d.x * reach, Q = d.y * V;
+  float qa = 0.3 * P - Q * (1.0 + b), qb = Q * b - 1.3 * P; // qb < 0
+  float qc = P + Q - dot(vec2(p.x * sign(Hw), p.y), d);
+  return clamp(2.0 * qc / (sqrt(max(qb * qb - 4.0 * qa * qc, 0.0)) - qb), 0.0, 1.0);
 }
 
 vec3 displayExternalLightning(vec2 groundPos, float originX, float lightningTime, float currentLightningIntensity, vec3 lightningColor, float branchTime)
@@ -118,24 +130,10 @@ vec3 displayExternalLightning(vec2 groundPos, float originX, float lightningTime
     return vec3(0.0);
 
   vec2 target = vec2(pxw, pyw);
-  float bestT = 0.0;
-  float bestD2 = 1e9;
-  for (int k = 0; k < 4; k++) {
-    float tc = float(k) / 3.0;
-    vec2 diff = evalExtArc(tc, Hw, V) - target;
-    float d2 = dot(diff, diff);
-    if (d2 < bestD2) {
-      bestD2 = d2;
-      bestT = tc;
-    }
-  }
-
-  float t = bestT;
-  for (int it = 0; it < 3; it++) {
-    vec2 r = evalExtArc(t, Hw, V) - target;
+  float t = extArcStart(target, Hw, V);
+  for (int it = 0; it < 2; it++) {
     vec2 dC = evalExtArcDeriv(t, Hw, V);
-    float denom = dot(dC, dC) + 1e-6;
-    t = clamp(t - dot(r, dC) / denom, 0.0, 1.0);
+    t = clamp(t + dot(target - evalExtArc(t, Hw, V), dC) / dot(dC, dC), 0.0, 1.0);
   }
 
   vec2 c = evalExtArc(t, Hw, V);

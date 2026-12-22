@@ -120,13 +120,13 @@ check('the 1 Hz performance readout runs in idle time, not in a frame budget', (
 
 /* ------------------------------------- 3. original channel path and zoom budget */
 
-check('the original artwork is sampled directly without zoom-only reconstruction work', () => {
+check('the original artwork is sampled once, pre-thresholded, without zoom-only reconstruction work', () => {
   assert(!/boltCloseUpCoverage|boltDetailNoise|boltDetailHash|boltDetailNoiseTex/.test(shader),
     'the non-upstream close-up path and its per-pixel work must stay removed');
-  assert(/float raw = textureLod\(lightningTex, lightningTexCoord, 0\.0\)\.g;[\s\S]*?const float returnThreshold = 0\.95;[\s\S]*?max\(raw - returnThreshold, 0\.0\)/.test(shader),
-    'sample level 0 (Niels747 has no mip chain) before applying its return-stroke threshold');
-  assert(!/leaderFootprint|leaderScale|textureGrad\(lightningTex, lightningTexCoord/.test(shader),
-    'no zoom-only broadening, mip-averaged channel sample, or conditional second lookup may remain');
+  assert(/float trunk = boltTrunkCoverage\(textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\);/.test(shader),
+    'return coverage must come from the pre-cut red channel: mipmapping green first blanks the stroke');
+  assert(!/leaderFootprint|leaderScale/.test(shader) && (shader.match(/textureLod\(lightningTex/g) || []).length === 1,
+    'the trunk is never point sampled (dots when minified); only the leader forks are');
   assert(/sampledStrikeCoverage = coverage;/.test(shader), 'projected strikes must preserve the sampled artwork coverage');
   assert(/gl\.generateMipmap\(gl\.TEXTURE_2D\);/.test(app), 'the mip chain remains for the projected strike variants');
 });

@@ -34,11 +34,19 @@ for (const scale of [1, .5]) {
   assert.equal(bytes.length, width*height*2);
   let lit = 0;
   for(let i=0;i<width*height;i++) {
-    assert.equal(bytes[i*2],Math.round(Math.max(original.data[i*4] - 255 * .95, 0) * 20));
-    assert.equal(bytes[i*2+1],original.data[i*4]);
+    const raw=original.data[i*4], trunk=Math.round(Math.max(raw - 255 * .95, 0) * 20); // the stub has no alpha
+    assert.equal(bytes[i*2],trunk);
+    assert.equal(bytes[i*2+1],raw > 255 * .95 ? trunk : raw);
     if(bytes[i*2+1]) lit++;
   }
   assert(lit>height, 'original bolt was not drawn');
+}
+{
+  // The canvas anti-aliases through alpha: the trunk is weighted by it, forks keep their colour.
+  const sandbox = context(1);
+  sandbox.generateUpstreamLightningBolt = () => ({data:new Uint8ClampedArray([255,255,255,128, 108,108,108,64, 255,255,255,0])});
+  sandbox.onmessage({data:{width:32,height:32}});
+  assert.deepStrictEqual([...sandbox.result.data.slice(0,6)], [128,128, 0,108, 0,0]);
 }
 restore();
 console.log('Upstream raw leader and filtered-coverage worker packing passed at desktop and mobile scales');

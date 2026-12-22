@@ -229,7 +229,7 @@ check('the slot count agrees between app.js, common.glsl and this test',
 
   check('ordinary CG uses the upstream leader and return-stroke transition',
     /if \(lightningTime > 1\.0\)/.test(displayShader) &&
-    /max\(raw - threshold, 0\.0\) \* leaderBrightness/.test(displayShader),
+    /pixVal = sampledStrikeCoverage \* \(1\.0 - threshold\) \* leaderBrightness;/.test(displayShader),
     'the leader precedes the original return stroke');
 
   check('both IC and CG sample the curve directly from the strike trigger iteration',
@@ -267,11 +267,11 @@ check('the slot count agrees between app.js, common.glsl and this test',
     !/cgChannelFalloff/.test(displayShader) && !/curveShare/.test(displayShader) &&
     !/channelBrightness/.test(displayShader) && !/lightningCurvePeak/.test(displayShader),
     'the curve goes straight into the gain, as it did in the shipped shader');
-  // niels747 samples the raw artwork at level 0 (no mip chain), then applies the
-  // clamped moving threshold for the leader and the 0.95 cutoff for the return.
+  // The clamped moving threshold drives the leader. The return stroke's 0.95 cutoff is
+  // already baked into the red channel, so it is filtered after the cut.
   check('CG uses the upstream leader threshold and return-stroke cutoff',
-    /float raw = textureLod\(lightningTex, lightningTexCoord, 0\.0\)\.g;/.test(cgSection) &&
-    /pixVal = max\(raw - returnThreshold, 0\.0\);/.test(cgSection) &&
+    /float trunk = boltTrunkCoverage\(textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\);/.test(cgSection) &&
+    /pixVal = trunk \* \(1\.0 - returnThreshold\);/.test(cgSection) &&
     /const float returnThreshold = 0\.95;/.test(cgSection) &&
     /float threshold = clamp\(1\.0 - lightningTime \* branchShowFactor \+ lightningTexCoord\.y \* branchShowFactor, 0\.0, 1\.0\);/.test(cgSection) &&
     /branchShowFactor = 2\.5;/.test(cgSection));

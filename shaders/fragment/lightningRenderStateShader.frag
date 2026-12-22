@@ -86,16 +86,6 @@ float findCapturedRodTipY(float strikeX)
   return -1.0;
 }
 
-vec2 evalExtArc(float t, float Hw, float V)
-{
-  float om = max(1.0 - t, 1e-5);
-  float tc = max(t, 1e-5);
-  float x = Hw * pow(om, 1.3);
-  float y = V * (1.0 - pow(tc, 2.8)) + 0.14 * V * sin(PI * t) * (1.0 - t);
-  return vec2(x, y);
-}
-
-
 out vec4 stateOutput;
 void main()
 {
@@ -203,9 +193,8 @@ void main()
           extCurve = max(extCurve, firstReturnIntensity(lightningTime, lightningData[INTENSITY], 0.10, 0.26) * extIntensityGain);
       }
     }
-    // Rows 0–1 retain the exact timeline. Rows 2–3 cache the four coarse
-    // samples of an external CG arc or the seeded IC/CC shape parameters.
-    // These depend on the strike, not the screen pixel drawing the channel.
+    // Rows 0–1 retain the exact timeline. Rows 2–3 cache the seeded IC, CC and
+    // generator shape parameters, which depend on the strike, not the pixel.
     int row = int(gl_FragCoord.y);
     if (row == 0) {
       stateOutput = vec4(lightningTime, currentLightningIntensity, effectiveLightningTime, 1.0);
@@ -216,16 +205,6 @@ void main()
       float capturedRodTipY = (ordinaryCG || isExternalPositive)
         ? findCapturedRodTipY(lightningPos.x) : -1.0;
       stateOutput = vec4(ccIntensityGain, ccTailFade, extCurve, capturedRodTipY);
-    } else if (isExternalPositive) {
-      float rodTipY = findCapturedRodTipY(lightningPos.x);
-      float endY = rodTipY >= 0.0 ? rodTipY : 0.0;
-      float topY = rodTipY >= 0.0 ? max(lightningPos.y, endY + 0.04) : lightningPos.y;
-      float V = max(topY - endY, 0.05);
-      float Hw = (lightningMeta.x - lightningPos.x) * aspectRatios.x;
-      int first = (row - 2) * 2;
-      vec2 p0 = evalExtArc(float(first) / 3.0, Hw, V);
-      vec2 p1 = evalExtArc(float(first + 1) / 3.0, Hw, V);
-      stateOutput = vec4(p0, p1);
     } else if (isFlash || isCloudToCloud) {
       float seed, shape;
       if (isFlash) {

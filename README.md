@@ -284,6 +284,8 @@ node tests/gpu-lightning-culling-parity.js # generated-artwork visual parity for
 node tests/check-lightning-bolt.js # the channel's shape, drawn and measured
 node tests/check-lightning-strikes.js # how often lightning may strike, and when
 node tests/check-external-cg.js # positive external CG far clear-air targeting, 200000 brightness, smooth fade, single-stroke timing, and arc geometry
+node tests/gpu-external-arc-continuity.js # positive CG draws one unbroken channel at every origin offset
+node tests/check-wheel-zoom.js # wheel zoom keeps every notch while frames are slow
 node tests/check-cloud-to-cloud.js # reworked organic cubic/fractal CC targeting & polarity (-CC vs +CC)
 node tests/check-positive-ic.js # positive intra-cloud (+IC) anvil flash triggering, brightness, and rod isolation
 node tests/check-artificial-super-rod.js # rod/trigger integration for both masts, and the crawler/GC shader structure

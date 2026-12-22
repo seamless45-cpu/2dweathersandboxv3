@@ -369,13 +369,34 @@ function resolveStrike(incoming, stormScoreFn, rods = [], resX = 2000, resY = 30
 
 /* ------------------------------------------- 3. display arc math checks */
 
+// JS model of the shader arc; the formulas are pinned so the two cannot drift apart.
+check('positive CG arc formulas match the model below',
+  /return mix\(-1\.0, 0\.7, min\(Hw \* Hw \/ \(V \* V\), 1\.0\)\);/.test(displayShader) &&
+  /return vec2\(Hw \* \(1\.0 - t\) \* \(1\.0 - 0\.3 \* t\), V \* \(1\.0 \+ t \* \(b - \(1\.0 \+ b\) \* t\)\)\);/.test(displayShader));
+
 function evalExtArc(t, Hw, V) {
-  const om = Math.max(1.0 - t, 1e-5);
-  const tc = Math.max(t, 1e-5);
-  return [
-    Hw * Math.pow(om, 1.3),
-    V * (1.0 - Math.pow(tc, 2.8)) + 0.14 * V * Math.sin(Math.PI * t) * (1.0 - t)
-  ];
+  const b = -1.0 + 1.7 * Math.min(Hw * Hw / (V * V), 1.0);
+  return [Hw * (1.0 - t) * (1.0 - 0.3 * t), V * (1.0 + t * (b - (1.0 + b) * t))];
+}
+
+{
+  // Monotonic along extArcStart's direction, so the arc never comes back over itself, and a
+  // manual click (origin above the strike point) is a straight vertical channel.
+  let monotonic = true, straight = true;
+  const V = 0.5;
+  for (const r of [0, 0.02, 0.2, 0.5, 0.77, 1, 2, 8]) {
+    const reach = r * V, len = Math.hypot(Math.min(reach, V), V);
+    const d = [Math.min(reach, V) / len, V / len];
+    let prev = Infinity;
+    for (let k = 0; k <= 200; k++) {
+      const pt = evalExtArc(k / 200, reach, V), along = pt[0] * d[0] + pt[1] * d[1];
+      if (along >= prev) monotonic = false;
+      prev = along;
+      if (r === 0 && (pt[0] !== 0 || Math.abs(pt[1] - V * (1 - k / 200)) > 1e-12)) straight = false;
+    }
+  }
+  check('positive CG arc never doubles back, and is straight when the origin is over the target',
+    monotonic && straight);
 }
 
 {
