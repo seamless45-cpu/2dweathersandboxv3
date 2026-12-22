@@ -13,6 +13,12 @@ uniform float cellHeight;
 
 layout(location = 0) out vec4 illuminationOutput;
 
+// common.glsl's helpers read these globals; nothing this pass calls uses them,
+// but without declarations the whole shader fails to compile and the app
+// silently drops to the full-resolution fallback.
+vec2 texelSize;
+float dryLapse;
+
 #include "common.glsl"
 
 float lightningHeightScale()

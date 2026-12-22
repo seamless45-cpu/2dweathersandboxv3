@@ -267,9 +267,14 @@ check('the slot count agrees between app.js, common.glsl and this test',
     !/cgChannelFalloff/.test(displayShader) && !/curveShare/.test(displayShader) &&
     !/channelBrightness/.test(displayShader) && !/lightningCurvePeak/.test(displayShader),
     'the curve goes straight into the gain, as it did in the shipped shader');
+  // niels747 samples the raw artwork at level 0 (no mip chain), then applies the
+  // clamped moving threshold for the leader and the 0.95 cutoff for the return.
   check('CG uses the upstream leader threshold and return-stroke cutoff',
-    /textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r/.test(cgSection) &&
-    /pixVal = boltCoverage \* 0\.05;/.test(cgSection) && /branchShowFactor = 2\.5;/.test(cgSection));
+    /float raw = textureLod\(lightningTex, lightningTexCoord, 0\.0\)\.g;/.test(cgSection) &&
+    /pixVal = max\(raw - returnThreshold, 0\.0\);/.test(cgSection) &&
+    /const float returnThreshold = 0\.95;/.test(cgSection) &&
+    /float threshold = clamp\(1\.0 - lightningTime \* branchShowFactor \+ lightningTexCoord\.y \* branchShowFactor, 0\.0, 1\.0\);/.test(cgSection) &&
+    /branchShowFactor = 2\.5;/.test(cgSection));
 
   // the channel, iteration by iteration, from the strike's booking to one past its end
   const channelOverTime = (strike) => {

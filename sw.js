@@ -47,7 +47,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-20.76';
+const VERSION = '2026-12-20.77';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -66,6 +66,7 @@ const PRECACHE = [
   './index.html',
   './manifest.webmanifest',
   './favicon.ico',
+  './igra.js',
   './app.js',
   './pwa.js',
   './workers/inflateSaveFile.worker.js',

@@ -123,14 +123,12 @@ check('the 1 Hz performance readout runs in idle time, not in a frame budget', (
 check('the original artwork is sampled directly without zoom-only reconstruction work', () => {
   assert(!/boltCloseUpCoverage|boltDetailNoise|boltDetailHash|boltDetailNoiseTex/.test(shader),
     'the non-upstream close-up path and its per-pixel work must stay removed');
-  assert(/float raw = textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.g;[\s\S]*?const float returnThreshold = 0\.95;[\s\S]*?pixVal = max\(raw - returnThreshold, 0\.0\);/.test(shader),
-    'filter raw Niels747 artwork before applying its original return-stroke threshold');
-  assert(/float raw = textureGrad\(lightningTex, lightningTexCoord, leaderGradX, leaderGradY\)\.g;/.test(shader),
-    'the moving leader uses the same raw artwork with derivative-selected mip filtering');
-  assert(!/leaderFootprint|leaderScale|textureLod\(lightningTex, lightningTexCoord, 0\.0\)/.test(shader),
-    'no zoom-only broadening, LOD-zero sample, or conditional second lookup may remain');
+  assert(/float raw = textureLod\(lightningTex, lightningTexCoord, 0\.0\)\.g;[\s\S]*?const float returnThreshold = 0\.95;[\s\S]*?max\(raw - returnThreshold, 0\.0\)/.test(shader),
+    'sample level 0 (Niels747 has no mip chain) before applying its return-stroke threshold');
+  assert(!/leaderFootprint|leaderScale|textureGrad\(lightningTex, lightningTexCoord/.test(shader),
+    'no zoom-only broadening, mip-averaged channel sample, or conditional second lookup may remain');
   assert(/sampledStrikeCoverage = coverage;/.test(shader), 'projected strikes must preserve the sampled artwork coverage');
-  assert(/gl\.generateMipmap\(gl\.TEXTURE_2D\);/.test(app), 'the original mip chain remains available when artwork is minified');
+  assert(/gl\.generateMipmap\(gl\.TEXTURE_2D\);/.test(app), 'the mip chain remains for the projected strike variants');
 });
 
 check('lightning source width and color remain the upstream values', () => {

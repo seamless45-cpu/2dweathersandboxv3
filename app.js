@@ -347,97 +347,54 @@ function mixGeneric(a, b, t, {clamp = false} = {})
   throw new TypeError('Unsupported types for mixGeneric');
 }
 
-const corsUrl = 'https://my-cors-proxy.nielsdaemen747.workers.dev/?url='; // my own proxy worker on cloudfare
-
-async function getSoundingGraphImgUrl(url)
+// Real soundings come from NOAA's IGRA archive (igra.js, loaded before this file).
+// Returns null when a newer request has superseded this one, and [] when there is no sounding.
+async function loadSounding(stationID, timeStamp, requestId)
 {
+  const superseded = () => requestId !== soundingRequestId;
+  setSoundingStatus('Loading sounding...');
   try {
-    const response = await fetch(corsUrl + encodeURIComponent(url));
-    if (!response.ok)
-      throw new Error(`Sounding graph request failed with HTTP ${response.status}`);
-
-    const html = await response.text();
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, 'text/html');
-    const img = doc.querySelectorAll('img')[0];
-    const imageSrc = img && img.getAttribute('src');
-    if (!imageSrc)
-      throw new Error('Sounding graph image was not found in the response');
-
-    return new URL(imageSrc, 'https://www.meteociel.fr/').href;
-  } catch (error) {
-    console.error('Error fetching the data:', error);
-    return null;
-  }
-}
-
-// Function to scrape table data from the given URL
-async function scrapeTableData(url)
-{
-  try {
-    const response = await fetch(corsUrl + encodeURIComponent(url));
-    if (!response.ok)
-      throw new Error(`Sounding data request failed with HTTP ${response.status}`);
-
-    const html = await response.text();
-
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, 'text/html');
-
-    // Select the rows of the main table (starting at line 51)
-    const rows = doc.querySelectorAll('table:nth-of-type(2) tr:not(:first-child)');
-
-    const tableData = [];
-
-    rows.forEach(row => {
-      const cells = row.querySelectorAll('td');
-      if (cells.length < 7)
-        return;
-
-      const rowData = {
-        alt : parseFloat(cells[0].textContent),
-        p : parseFloat(cells[1].textContent),
-        t : parseFloat(cells[2].textContent),
-        tw : parseFloat(cells[3].textContent),
-        td : parseFloat(cells[4].textContent),
-        rh : parseFloat(cells[5].textContent),
-        vel : parseFloat(cells[6].textContent.split(' / ')[1]),
-        angle : parseFloat(cells[6].textContent.split(' / ')[0]),
-      };
-
-      const hasNaN = Object.values(rowData).some(v => Number.isNaN(v));
-
-      if (!hasNaN) // discard if the row contains any NaN
-        tableData.push(rowData);
+    const rows = await loadIgraSounding(+stationID, new Date(timeStamp * 1000), message => {
+      if (!superseded())
+        setSoundingStatus(message);
     });
-    return tableData;
-
+    if (superseded())
+      return null;
+    // IGRA soundings can lack a whole field (often the wind); such rows cannot force the simulation.
+    const usableRows = rows.filter(row => !sampleIsInvalid(row));
+    if (usableRows.length <= 10)
+      throw new Error('This sounding lacks temperature, humidity or wind data');
+    showSoundingPreview(usableRows);
+    setSoundingStatus('');
+    return usableRows;
   } catch (error) {
-    console.error('Error fetching the data:', error);
+    if (superseded())
+      return null;
+    console.warn('Sounding unavailable:', error.message);
+    showSoundingPreview(null);
+    // fetch() and the unzip stream report failures as a bare TypeError ("Failed to fetch").
+    const reason = error instanceof TypeError ? 'Could not download from the NOAA IGRA archive' : error.message;
+    setSoundingStatus(reason + '. Please select a different time or station.');
     return [];
   }
 }
 
-async function loadSounding(stationID, timeStamp, requestId)
+// The preview lives in the start menu, which is gone once a simulation is running.
+function showSoundingPreview(rows)
 {
+  const preview = document.getElementById('soundingPreview');
+  if (!preview)
+    return;
+  preview.hidden = !rows;
+  if (rows)
+    drawSoundingPreview(preview, rows);
+}
 
-  const imgMapType = 1; // 0 = large classic emagram   1 = small emagram
-  const graphPageUrl = 'https://www.meteociel.fr/cartes_obs/sondage_display.php?id=' + stationID + '&map=' + imgMapType + '&date=' + timeStamp;
-  const tablePageUrl = 'https://www.meteociel.fr/cartes_obs/sondage_display.php?id=' + stationID + '&map=4&date=' + timeStamp;
-
-  const soundingGraphImgUrl = await getSoundingGraphImgUrl(graphPageUrl);
-  if (requestId !== soundingRequestId)
-    return null;
-
-  const soundingImgEl = document.getElementById('soundingPreview');
-  if (soundingGraphImgUrl)
-    soundingImgEl.src = soundingGraphImgUrl;
-  else
-    soundingImgEl.removeAttribute('src');
-
-  // console.log(graphPageUrl, SoundingGraphImgUrl, tablePageUrl);
-
-  return scrapeTableData(tablePageUrl);
+function setSoundingStatus(message)
+{
+  const status = document.getElementById('soundingStatus');
+  if (status)
+    status.textContent = message;
 }
 
 function sampleIsInvalid(s)
@@ -1359,6 +1316,15 @@ const timePerIteration = 0.00008; // in hours (0.00008 = 0.288 sec, at 40m cell 
 var NUM_DROPLETS;
 const NUM_DROPLETS_DEVIDER = 25; // 25
 
+// The initial-temperature / real-world sounding texture is bound once and read by
+// the setup, advection, velocity and boundary passes for the life of the
+// simulation. It needs a unit that no other pass ever binds: the realistic scene
+// pass binds its own textures to units 0-15 (unit 15 held baseTexture_1 there,
+// so advection read the fluid state as the temperature profile and its draw into
+// frameBuff_1 became a feedback loop that WebGL silently dropped). WebGL2
+// guarantees at least 32 combined units.
+const SOUNDING_TEXTURE_UNIT = 16;
+
 let hdrFBO;
 let lightningIlluminationFBO = null;
 let lightningIlluminationProgram = null;
@@ -1775,7 +1741,11 @@ class Vec2D // simple 2D vector
 
   angle()                                                        // get angle of vector
   {
-    return Math.atan2(this.y, -this.x);
+    // Deliberately atan, not atan2: applyForce's torque, the stereo panning and the autoland
+    // glideslope expect the vector's slope whichever way it points along x.
+    if (this.x === 0 && this.y === 0)
+      return 0; // a stationary plane has no slope; 0 / -0 is NaN
+    return Math.atan(this.y / -this.x);
   }
 }
 
@@ -4279,7 +4249,7 @@ async function setLoadingBar(task)
 var soundingData;
 var soundingRequestId = 0;
 // True only when the load-time sounding rows hold real observations. With no
-// sounding (offline, proxy down, station without data) the rows are zeros, and
+// sounding (offline, archive unreachable, station without data) the rows are zeros, and
 // the advection pass would relax temperature toward 0 K and humidity and wind
 // toward zero every iteration. effectiveSoundingForcing() keeps that off.
 var soundingRowsValid = false;
@@ -4293,7 +4263,8 @@ async function prepareSounding()
   const station = stationSelector.options[stationSelector.selectedIndex];
   if (!dateSel.value || !Number.isFinite(date.getTime()) || !station) {
     soundingData = [];
-    document.getElementById('soundingPreview').removeAttribute('src');
+    showSoundingPreview(null);
+    setSoundingStatus('');
     return;
   }
 
@@ -4303,7 +4274,8 @@ async function prepareSounding()
   const hour = Number(hourSelector.value);
   if (!Number.isFinite(hour)) {
     soundingData = [];
-    document.getElementById('soundingPreview').removeAttribute('src');
+    showSoundingPreview(null);
+    setSoundingStatus('');
     return;
   }
 
@@ -6356,6 +6328,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     #aircraftSamplePbos = null;
     #aircraftSampleSync = null;
     #aircraftSampleReady = false;
+    #aircraftRequestCell = null; // cell the pending readback is from
+    #aircraftSampleCell = null;  // cell the current samples are from
     #runwayWallSample = null;
     #icingLoad = 0.0;
     #hazardAlert = '';
@@ -6474,7 +6448,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       this.#icingLoad = 0.0;
       this.#hazardAlert = '';
       this.#hazardAlertUntil = -1;
-      soundSystem.jetEngineSound.start();
+      // Samples left from an earlier flight are from somewhere else: wait for fresh ones.
+      if (this.#aircraftSampleSync)
+        gl.deleteSync(this.#aircraftSampleSync);
+      this.#aircraftSampleSync = null;
+      this.#aircraftSampleReady = false;
+      soundSystem?.jetEngineSound.start();
     }
 
     changeDirection()
@@ -6508,7 +6487,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'planePos'), 0.0, -10.0, 0.0);
       this.#instrumentPanel.remove();
       document.body.style.cursor = 'default';
-      soundSystem.jetEngineSound.stop();
+      soundSystem?.jetEngineSound.stop();
     }
 
     getN1() { return this.jetEngine ? this.jetEngine.N1 : 0.0; }
@@ -6584,6 +6563,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.#aircraftSamplePbos[1]);
           gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.#wallSample);
           gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          this.#aircraftSampleCell = this.#aircraftRequestCell;
           this.#aircraftSampleReady = true;
         }
       }
@@ -6618,6 +6598,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         else if (Xpos === sim_res_x - 1)
           gl.readPixels(0, Ypos, 2, 1, gl.RGBA_INTEGER, gl.BYTE, 4);
         this.#aircraftSampleSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        this.#aircraftRequestCell = {x : Xpos, y : Ypos};
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, oldPackBuffer);
         gl.bindFramebuffer(gl.FRAMEBUFFER, oldFramebuffer);
         gl.readBuffer(oldReadBuffer);
@@ -6647,7 +6628,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       var baseTextureValues = this.#baseSample;
 
-      let temperature = KtoC(potentialToRealT(baseTextureValues[3], Ypos));
+      // The samples are a frame or more old: measure from the cell they were read at. Using
+      // the current cell, a climb into the next row read a radar altitude of about zero and
+      // crashed the plane just after takeoff.
+      const sampled = this.#aircraftSampleCell;
+      const sampleU = fractX + mod(Xpos - sampled.x + sim_res_x / 2, sim_res_x) - sim_res_x / 2;
+      const sampleV = fractY + Ypos - sampled.y;
+
+      let temperature = KtoC(potentialToRealT(baseTextureValues[3], sampled.y));
 
       function fract(f) { return f % 1.; }
       function mix(x, y, a) { return x * (1. - a) + y * a; }
@@ -6661,8 +6649,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
 
       // Linearly interpolatate velocity
-      let Vx = bilerp(baseTextureValues, 0, fractX, fractY);
-      let Vy = bilerp(baseTextureValues, 1, fractX, fractY);
+      let Vx = bilerp(baseTextureValues, 0, sampleU, sampleV);
+      let Vy = bilerp(baseTextureValues, 1, sampleU, sampleV);
 
       let airVel = new Vec2D(this.directionIsLeft ? Vx : -Vx, Vy);
 
@@ -6677,14 +6665,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       var waterTextureValues = this.#waterSample;
       var wallTextureValues = this.#wallSample;
 
-      let radarAltL = (wallTextureValues[0 * 4 + 2] + fractY - 1.) * cellHeight;
-      let radarAltM = (wallTextureValues[1 * 4 + 2] + fractY - 1.) * cellHeight;
-      let radarAltR = (wallTextureValues[2 * 4 + 2] + fractY - 1.) * cellHeight;
+      let radarAltL = (wallTextureValues[0 * 4 + 2] + sampleV - 1.) * cellHeight;
+      let radarAltM = (wallTextureValues[1 * 4 + 2] + sampleV - 1.) * cellHeight;
+      let radarAltR = (wallTextureValues[2 * 4 + 2] + sampleV - 1.) * cellHeight;
 
 
-      let radarAltFrontGear = this.directionIsLeft ? mix(radarAltL, radarAltM, Math.min(fractX + 0.14, 1.)) : mix(radarAltM, radarAltR, Math.min(fractX, 1.));
+      let radarAltFrontGear = this.directionIsLeft ? mix(radarAltL, radarAltM, Math.min(sampleU + 0.14, 1.)) : mix(radarAltM, radarAltR, Math.min(sampleU, 1.));
 
-      this.#radarAltitude = Math.min(mix(radarAltL, radarAltM, fractX), mix(radarAltM, radarAltR, fractX));
+      this.#radarAltitude = Math.min(mix(radarAltL, radarAltM, sampleU), mix(radarAltM, radarAltR, sampleU));
 
       // console.log(Xpos, Ypos, radarAltL.toFixed(1), radarAltM.toFixed(1), radarAltR.toFixed(1), fractX);
 
@@ -6724,7 +6712,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             guiControls.IterPerFrame = 1;
             guiControls.auto_IterPerFrame = false;
             this.#framesSinceCrash = 0;
-            soundSystem.jetEngineSound.stop();
+            soundSystem?.jetEngineSound.stop();
           }
 
           this.phys.applyForce(new Vec2D(waterDragForce, 0.));
@@ -6769,7 +6757,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         guiControls.auto_IterPerFrame = false;
         this.#framesSinceCrash = 0;
         fireOrBuiltTransient = true;
-        soundSystem.jetEngineSound.stop();
+        soundSystem?.jetEngineSound.stop();
       }
 
       this.#groundSpeed = this.phys.vel.mag();
@@ -6785,7 +6773,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // this.phys.angle += this.elevator * 0.001; // simple pitch control for testing
 
       // this.#relVelAngle = this.phys.vel.angle(); // ignore air movement for testing
-      this.#relVelAngle = relVel.angle();
+      this.#relVelAngle = Math.atan2(relVel.y, -relVel.x); // full circle: a tailwind can put the airflow behind
 
 
       let AOA = this.phys.angle - this.#relVelAngle;
@@ -6887,7 +6875,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             guiControls.IterPerFrame = 1;
             guiControls.auto_IterPerFrame = false;
             this.#framesSinceCrash = 0;
-            soundSystem.jetEngineSound.stop();
+            soundSystem?.jetEngineSound.stop();
             break;
           }
         }
@@ -11066,6 +11054,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // back" report. Restricting it to the canvas keeps every control on the panel working.
     if (e.target === canvas || e.target === graphCanvas)
       e.preventDefault();
+    // preventDefault also keeps focus on the last panel control, which would then swallow the
+    // keyboard shortcuts and leave a typed number uncommitted. Blur it, as a normal click would.
+    if ((e.target === canvas || e.target === graphCanvas) && document.activeElement !== document.body)
+      document.activeElement?.blur?.();
     if (e.button == 0) { // left
       leftMousePressed = true;
       // The press point is a pointer update too. Queue it for the next frame (where the
@@ -11538,8 +11530,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.76'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.76')
+    loadSourceFile('shaders/common.glsl?v=2026-12-20.77'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.77')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12759,7 +12751,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.76');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.77');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12912,7 +12904,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   soundingTextureData.set(realWorldSounding_Vel, 1512); // row 3
 
   var soundingTexture = gl.createTexture();
-  gl.activeTexture(gl.TEXTURE15); // units 0-10 are used per pass; 15 stays untouched
+  gl.activeTexture(gl.TEXTURE0 + SOUNDING_TEXTURE_UNIT);
   gl.bindTexture(gl.TEXTURE_2D, soundingTexture);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -12928,7 +12920,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1f(gl.getUniformLocation(setupProgram, 'dryLapse'), dryLapse);
   gl.uniform1f(gl.getUniformLocation(setupProgram, 'simHeight'), guiControls.simHeight);
 
-  gl.uniform1i(gl.getUniformLocation(setupProgram, 'soundingTex'), 15);
+  gl.uniform1i(gl.getUniformLocation(setupProgram, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
 
   // Fragment variants. A variant is started (shader and program created, link requested)
   // without waiting for the driver. It is finished once the driver reports completion,
@@ -13087,6 +13079,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.uniform1f(getUniformLoc(program, 'waterTemperature'), waterTempK);
       s.waterTempK = waterTempK;
     }
+    // Used by the aircraft water dump too, which runs in variants that never see a brush stroke.
+    if (s.wrap !== guiControls.wrapHorizontally) {
+      gl.uniform1i(getUniformLoc(program, 'wrapHorizontally'), guiControls.wrapHorizontally);
+      s.wrap = guiControls.wrapHorizontally;
+    }
     if (s.ax !== cachedAirplaneValues[0] || s.ay !== cachedAirplaneValues[1] ||
         s.az !== cachedAirplaneValues[2] || s.aw !== cachedAirplaneValues[3]) {
       gl.uniform4f(getUniformLoc(program, 'airplaneValues'),
@@ -13106,7 +13103,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1i(getUniformLoc(program, 'wallTex'), 2);
     gl.uniform2f(getUniformLoc(program, 'texelSize'), texelSizeX, texelSizeY);
     gl.uniform2f(getUniformLoc(program, 'resolution'), sim_res_x, sim_res_y);
-    gl.uniform1i(getUniformLoc(program, 'soundingTex'), 15);
+    gl.uniform1i(getUniformLoc(program, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
     gl.uniform1f(getUniformLoc(program, 'dryLapse'), dryLapse);
     gl.uniform1f(getUniformLoc(program, 'waterTemperature'), CtoK(guiControls.waterTemperature));
     gl.uniform1i(getUniformLoc(program, 'userInputType'), -1);
@@ -13134,7 +13131,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(advectionProgram, 'wallTex'), 2);
   gl.uniform2f(gl.getUniformLocation(advectionProgram, 'texelSize'), texelSizeX, texelSizeY);
   gl.uniform2f(gl.getUniformLocation(advectionProgram, 'resolution'), sim_res_x, sim_res_y);
-  gl.uniform1i(gl.getUniformLocation(advectionProgram, 'soundingTex'), 15);
+  gl.uniform1i(gl.getUniformLocation(advectionProgram, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
   gl.uniform1f(gl.getUniformLocation(advectionProgram, 'dryLapse'), dryLapse);
   gl.uniform1f(gl.getUniformLocation(advectionProgram, 'waterTemperature'),
                CtoK(guiControls.waterTemperature)); // can be changed by GUI input
@@ -13154,7 +13151,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(velocityProgram, 'wallTex'), 1);
   gl.uniform2f(gl.getUniformLocation(velocityProgram, 'texelSize'), texelSizeX, texelSizeY);
 
-  gl.uniform1i(gl.getUniformLocation(velocityProgram, 'soundingTex'), 15);
+  gl.uniform1i(gl.getUniformLocation(velocityProgram, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
 
   gl.useProgram(vorticityProgram);
   gl.uniform2f(gl.getUniformLocation(vorticityProgram, 'texelSize'), texelSizeX, texelSizeY);
@@ -13175,7 +13172,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'waterTemperature'),
                CtoK(guiControls.waterTemperature)); // can be changed by GUI input
   gl.uniform1f(gl.getUniformLocation(boundaryProgram, 'dryLapse'), dryLapse);
-  gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'soundingTex'), 15);
+  gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
   gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'powerLineDataTex'), 13);
   gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'powerLineCount'), 0);
   gl.uniform1i(gl.getUniformLocation(boundaryProgram, 'allowCaves'), guiControls.allowCaves ? 1 : 0);
@@ -13627,7 +13624,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform2f(getUniformLoc(program, 'resolution'), sim_res_x, sim_res_y);
     gl.uniform2f(getUniformLoc(program, 'texelSize'), texelSizeX, texelSizeY);
     gl.uniform1f(getUniformLoc(program, 'dryLapse'), dryLapse);
-    gl.uniform1i(getUniformLoc(program, 'soundingTex'), 15);
+    gl.uniform1i(getUniformLoc(program, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
     gl.uniform1i(getUniformLoc(program, 'powerLineDataTex'), 13);
     gl.uniform1i(getUniformLoc(program, 'powerLineCount'), 0);
     gl.uniform1i(getUniformLoc(program, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
@@ -15003,10 +15000,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gpuProfiler.cpuEnd('lightning event query poll');
         if (lightningSoundDue || rodCaptureCheckDue || powerLineStrikeDue || superboltCheckDue) {
           gpuProfiler.cpuBegin('lightning event query request');
-          // If this is the only consumer, query only the rare superbolt class;
-          // avoid routine lightning readbacks that add GPU stalls on mobile.
-          const lightningSuperboltOnly = !guiControls.sound && lightningRods.length === 0 && guiControls.cameraShakeEnabled !== false;
-          lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, lightningSuperboltOnly);
+          // The same asynchronous event snapshot feeds ordinary, superbolt and
+          // hyperbolt camera impulses and power-line damage; never filter the GPU
+          // predicate to exceptional strike classes, or ordinary strikes are lost.
+          lightningEventGate.request(lightningDataTextures[lightningDataSrc], iterNum, lightningReadbackGeneration, false);
           gpuProfiler.cpuEnd('lightning event query request');
         }
         if (!completedLightning && lightningEventReady &&
@@ -16382,7 +16379,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return slot.array;
     };
     const enqueueRead = (array, framebuffer, attachment, format, type, x, y, w, h) => {
-      const slot = pendingSlots[batch.packs.length];
+      // The pack buffer sized for this array. Reads are not in allocation order.
+      const slot = pendingSlots.find(s => s.array === array);
       if (!array || !slot) return false;
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.readBuffer(attachment);
@@ -16420,12 +16418,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     for (const region of geometry.rainRegions) {
       const width = region.xEnd - region.xStart + 1;
       const height = region.yEnd - region.yStart + 1;
-      const rainReadChannels = fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? 4 : 1;
-      const dataLength = width * height * rainReadChannels;
+      // RGBA on every tier: the gauge is RGBA32F or fixed-point RGBA, and WebGL2 rejects RED reads of it.
+      const dataLength = width * height * 4;
       const FixedArray = globalThis[precipitationFixed ? precipitationFixed.arrayType : 'Float32Array'];
       const regionData = allocSlot(precipitationFixed ? FixedArray : Float32Array, dataLength);
-      if (!enqueueRead(regionData, precipitationFeedbackFrameBuff, gl.COLOR_ATTACHMENT2,
-                       fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? gl.RGBA : gl.RED,
+      if (!enqueueRead(regionData, precipitationFeedbackFrameBuff, gl.COLOR_ATTACHMENT2, gl.RGBA,
                        precipitationFixed ? gl[precipitationFixed.type] : gl.FLOAT,
                        region.xStart, region.yStart, width, height)) return abortStationBatch(batch);
       region.data = regionData;
@@ -16478,16 +16475,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     for (const region of rainRegions) {
       const width = region.xEnd - region.xStart + 1;
       const height = region.yEnd - region.yStart + 1;
-      const rainReadChannels = fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? 4 : 1;
-      const dataLength = width * height * rainReadChannels;
+      const dataLength = width * height * 4;
       const FixedArray = globalThis[precipitationFixed ? precipitationFixed.arrayType : 'Float32Array'];
       region.data = precipitationFixed ? new FixedArray(dataLength) : new Float32Array(dataLength);
       region.width = width;
       region.height = height;
       gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
       gl.readBuffer(gl.COLOR_ATTACHMENT2);
-      gl.readPixels(region.xStart, region.yStart, width, height,
-                    fixedPointPrecipitationFeedback || compactPrecipitationFeedback ? gl.RGBA : gl.RED,
+      gl.readPixels(region.xStart, region.yStart, width, height, gl.RGBA,
                     precipitationFixed ? gl[precipitationFixed.type] : gl.FLOAT, region.data);
     }
     clearRainGaugeAccumulation();
@@ -16550,7 +16545,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         ? decodeFixedPrecipitationAccumulation(region.data, regionWidth, regionHeight,
                                                precipitationFixed.depositionScale, precipitationFixed.denominator)
         : region.data;
-      const rainReadChannels = fixedPointPrecipitationFeedback ? 1 : (compactPrecipitationFeedback ? 4 : 1);
+      const rainReadChannels = fixedPointPrecipitationFeedback ? 1 : 4; // the decoder keeps R only
       region.data = rainSource;
       const prefixLength = regionHeight * (regionWidth + 1);
       const prefixes = new Float64Array(prefixLength);
@@ -16883,7 +16878,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.76');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.77');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

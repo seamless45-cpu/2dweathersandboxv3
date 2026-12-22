@@ -206,6 +206,21 @@ check('mousedown suppresses the browser default on the canvas only', () => {
     'the old blanket call is commented out, not restored');
 });
 
+check('a canvas press takes focus off panel controls, so shortcuts keep working', () => {
+  // preventDefault stops the press from moving focus, and the keydown handler ignores
+  // keys while a form control has focus, so the handler has to blur it itself.
+  let blurred = 0, prevented = 0;
+  const canvas = {}, graphCanvas = {};
+  const document = { body: {}, activeElement: { blur: () => blurred++ } };
+  const handler = new Function('canvas', 'graphCanvas', 'document', `return (${mouseDown});`)(canvas, graphCanvas, document);
+  const press = target => handler({ target, button: 3, preventDefault: () => prevented++ });
+  press(canvas);
+  assert.strictEqual(blurred, 1, 'a press on the simulation canvas must blur the focused control');
+  press({});
+  assert.strictEqual(blurred, 1, 'presses elsewhere must leave focus alone');
+  assert.strictEqual(prevented, 1);
+});
+
 check('the canvas cannot be dragged or selected at all', () => {
   assert(/canvas\.addEventListener\('dragstart', function\(e\) \{ e\.preventDefault\(\); \}\)/.test(app),
     'a dragstart that slips past mousedown must still be refused');
@@ -219,12 +234,13 @@ check('the canvas cannot be dragged or selected at all', () => {
 });
 
 check('pointer moves are coalesced to one update per frame', () => {
-  const listener = /window\.addEventListener\('mousemove', function\(event\) \{([\s\S]*?)\n  \}\);/.exec(app);
-  assert(listener, 'the mousemove listener is gone');
-  assert(!/getCanvasDisplayRect\(\)/.test(listener[1]),
+  assert(/window\.addEventListener\('mousemove', queuePointerPreviewPosition\);/.test(app), 'the mousemove listener is gone');
+  const listener = sliceBlock(app, 'function queuePointerPreviewPosition(event)');
+  assert(!/getCanvasDisplayRect\(\)/.test(listener),
     'the listener must not resolve the canvas rect per event; a 240 Hz pen does that 240 times a second');
-  assert(/pendingPointerClientX = event\.clientX;/.test(listener[1]), 'the position must be recorded');
-  assert(/pendingPointerClientY = event\.clientY;/.test(listener[1]), 'the position must be recorded');
+  // Terrain setup previews immediately; while simulating the position is only recorded.
+  assert(/else \{\s*pendingPointerClientX = event\.clientX;\s*pendingPointerClientY = event\.clientY;/.test(listener),
+    'the position must be recorded');
   const apply = sliceBlock(app, 'function applyPendingPointerPosition()');
   assert(/if \(pendingPointerClientX === null\)/.test(apply), 'an unchanged pointer is not a move');
   assert(/TOOL_WALL_SEA/.test(apply) && /TOOL_SUPER_LAKE/.test(apply),

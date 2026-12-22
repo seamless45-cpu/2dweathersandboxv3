@@ -65,7 +65,9 @@ assert.match(app,/gl\.uniform1f\(gl\.getUniformLocation\(precipitationProgram, '
 assert.match(precip,/compactFeedback \? 1\.0 : iterNum/);
 assert.match(precip,/compactFeedback \? vec4\(2\.0, 2\.0, 0\.0, 1\.0\)/);
 assert.match(location,/compactFeedback \? 1\.0 : max\(iterNum, 1\.0\)/);
-assert.match(app,/fixedPointPrecipitationFeedback \|\| compactPrecipitationFeedback \? gl.RGBA : gl.RED,/);
+// The rain gauge is RGBA32F or fixed-point RGBA: WebGL2 rejects RED reads of it.
+assert.match(app,/regionData, precipitationFeedbackFrameBuff, gl\.COLOR_ATTACHMENT2, gl\.RGBA,/);
+assert.doesNotMatch(app,/precipitationFeedbackFrameBuff[\s\S]{0,300}?gl\.RED\b/);
 assert.match(app,/precipitationFixed \? gl\[precipitationFixed\.type\] : gl.FLOAT/);
 assert.match(app,/new FixedArray\(dataLength\) : new Float32Array\(dataLength\)/);
 assert.match(app,/enqueueRead\(cloudWallData, wallFrameBuff, gl.COLOR_ATTACHMENT2/);

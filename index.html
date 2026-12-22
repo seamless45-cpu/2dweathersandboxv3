@@ -24,21 +24,22 @@
     {"@context":"https://schema.org","@type":"WebApplication","name":"2D Weather Sandbox","url":"https://seamless45-cpu.github.io/2dweathersandboxv3/","description":"An interactive 2D weather simulation for exploring clouds, precipitation, wind and lightning.","applicationCategory":"EducationalApplication","operatingSystem":"Web browser"}
     </script>
     <meta name="theme-color" content="#0e2a44" />
-    <meta name="app-version" content="2026-12-20.76" />
+    <meta name="app-version" content="2026-12-20.77" />
     <link rel="manifest" href="manifest.webmanifest" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Weather Sandbox" />
-    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-20.76" />
-    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-20.76" />
-    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-20.76"></script>
-    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-20.76"></script>
-    <script type="text/javascript" src="libraries/chart.js?v=2026-12-20.76"></script>
-    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-20.76"></script>
-    <script type="text/javascript" src="app.js?v=2026-12-20.76"></script>
-    <script type="text/javascript" src="pwa.js?v=2026-12-20.76"></script>
-    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-20.76">
+    <link rel="apple-touch-icon" sizes="180x180" href="resources/icons/app/apple-touch-icon.png?v=2026-12-20.77" />
+    <link rel="icon" type="image/png" sizes="192x192" href="resources/icons/app/icon-192.png?v=2026-12-20.77" />
+    <script type="text/javascript" src="libraries/dat.gui.min.js?v=2026-12-20.77"></script>
+    <script type="text/javascript" src="libraries/pako.min.js?v=2026-12-20.77"></script>
+    <script type="text/javascript" src="libraries/chart.js?v=2026-12-20.77"></script>
+    <script type="text/javascript" src="libraries/chartjs-adapter-date-fns.js?v=2026-12-20.77"></script>
+    <script type="text/javascript" src="igra.js?v=2026-12-20.77"></script>
+    <script type="text/javascript" src="app.js?v=2026-12-20.77"></script>
+    <script type="text/javascript" src="pwa.js?v=2026-12-20.77"></script>
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico?v=2026-12-20.77">
     <style>
         :root {
             --text-color: #ffffff;
@@ -86,6 +87,9 @@
         body.simulation-started {
             animation: none;
             background-position: 0% 50%, center bottom;
+            /* The body has no height here and hides overflow: left positioned, it clips the
+               clock, airplane panel and droplet box instead of letting them use the viewport. */
+            position: static;
         }
 
         @keyframes liveWeatherBackdrop {
@@ -181,8 +185,10 @@
 
         .sounding-picker { position: relative; }
         .sounding-picker::after { content: ""; display: block; clear: both; }
-        .sounding-picker > div { float: left; margin-right: 100px; }
-        .sounding-picker img { float: left; height: 500px; max-width: 100%; }
+        .sounding-controls { float: left; margin-right: 100px; }
+        .sounding-chart { float: left; max-width: 100%; }
+        .sounding-chart canvas { display: block; width: 500px; max-width: 100%; height: auto; }
+        .sounding-chart canvas[hidden] { display: none; } /* nothing to show until a sounding loads */
 
         .intro-lede {
             color: rgba(255, 255, 255, 0.85);
@@ -540,6 +546,7 @@
             position: absolute;
             top: -3px;
             transform: translate(-50%, 0);
+            white-space: nowrap;
             z-index: 2;
         }
 
@@ -763,9 +770,10 @@
         }
 
         @media (max-width: 700px) {
-            .sounding-picker > div,
-            .sounding-picker img { float: none; margin-right: 0; }
-            .sounding-picker img { height: auto; width: 100%; }
+            .sounding-controls,
+            .sounding-chart { float: none; margin-right: 0; }
+            .sounding-chart canvas { width: 100%; }
+            #presetSelect { max-width: calc(100% - 20px); } /* long preset names overflowed phones */
             .main-nav { padding: 0 1rem; }
             .nav-icons { gap: 0.75rem; }
             .nav-icons img { height: 38px; }
@@ -816,7 +824,7 @@
                 Daemen</a> for the original simulation.</p>
 
         <div class="sounding-picker">
-            <div>
+            <div class="sounding-controls">
                 <div>
                     Preset:<select id="presetSelect" style="margin: 10px;"></select>
                 </div>
@@ -834,8 +842,11 @@
                     <p>Select a real world sounding to use as forcing in the simulation</p>
                 </div>
             </div>
-            <img id="soundingPreview"
-                alt="Sounding not available, Please select a different time.">
+            <div class="sounding-chart">
+                <canvas id="soundingPreview" width="500" height="500" role="img"
+                    aria-label="Skew-T chart of the selected sounding: temperature in red, dew point in blue" hidden></canvas>
+                <p id="soundingStatus" role="status"></p>
+            </div>
         </div>
 
         <form id="startBtn" oninput="updateSetupSliders();">

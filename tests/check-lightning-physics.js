@@ -99,8 +99,9 @@ check('both CC polarities use artwork forks rather than procedural forks',
 
 /* ------------------------------------------- precipitation fall physics */
 
-check('precipitation uses upstream niels747 fall speed scaled by density and sqrt(totalMass / surfaceArea)',
-  /newPos\.y -= fallSpeed \* newDensity \* sqrt\(totalMass \/ surfaceArea\);/.test(precip) &&
+check('precipitation uses upstream niels747 fall speed scaled by density and sqrt(totalMass / surfaceArea); only dense ice (hail) falls faster',
+  /newPos\.y -= fallSpeed \* newDensity \* sqrt\(totalMass \/ surfaceArea\) \* mix\(1\.0, 1\.9, hailness\);/.test(precip) &&
+  /float hailness = smoothstep\(0\.55, 0\.85, newDensity\) \* smoothstep\(0\.5, 0\.9, iceFraction\);/.test(precip) &&
   !/float terminalVel = 6\.0;/.test(precip));
 
 check('fallSpeed defaults to 0.0005 (0.0001-0.002 slider) with legacy save migration',

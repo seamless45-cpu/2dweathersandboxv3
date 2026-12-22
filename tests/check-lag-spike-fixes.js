@@ -138,11 +138,13 @@ check('weather stations, CAPE hover, soundingGraph, generator rods, and airplane
 
 /* ----------------- 4. Lightning superboltOnly & Tornado clear-sky gate */
 
-check('lightning event gate avoids routine readbacks when the only consumer needs superbolt shake',
+// Filtering to superbolts when sound is off dropped ordinary-strike camera shake and
+// power-line damage (and marked those strikes as already handled), so the probe asks
+// for every class; the shader filter stays available.
+check('lightning event gate reports every strike class, so ordinary strikes still shake and damage lines',
   /uniform bool superboltOnly;/.test(eventFrag) &&
-  /if \(superboltOnly && texelFetch\(lightningDataTex, ivec2\(slot, 1\), 0\)\.w < 0\.5\)/.test(eventFrag) &&
-  /const lightningSuperboltOnly = !guiControls\.sound && lightningRods\.length === 0 && guiControls\.cameraShakeEnabled !== false;/.test(app) &&
-  /lightningEventGate\.request\(lightningDataTextures\[lightningDataSrc\], iterNum, lightningReadbackGeneration, lightningSuperboltOnly\);/.test(app));
+  /lightningEventGate\.request\(lightningDataTextures\[lightningDataSrc\], iterNum, lightningReadbackGeneration, false\);/.test(app) &&
+  !/lightningSuperboltOnly/.test(app));
 
 check('weather balloon readings batch into one fenced PBO snapshot instead of one blocking readPixels per balloon',
   /function updateWeatherBalloons\(\)[\s\S]*?gl\.bindBuffer\(gl\.PIXEL_PACK_BUFFER, weatherBalloonReadbackPbo\)[\s\S]*?gl\.fenceSync/.test(app) &&
