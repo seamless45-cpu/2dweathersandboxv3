@@ -84,7 +84,7 @@ check('a flash lights the slab it lives in and a stroke lights the cloud under i
   /float cgDx = lightningPos\.x - texCoord\.x;\s*\n\s*vec2 dist = vec2\(cgDx, max\(\(abs\(lightningPos\.y \/ 2\. - texCoord\.y\) - 0\.1 \* lightningHeightScale\(\)\), 0\.\)\);/.test(displayShader),
   'the shipped lobe is a point below the strike (clipped at the tile edge); a network is a slab');
 check('stroke uses explicit screen-space gradients and preserves its own bolt artwork',
-  /textureLod\(lightningTex, lightningTexCoord, 0\.0\)/.test(displayShader) &&
+  /textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\)/.test(displayShader) &&
   /screenTexDx = dFdx\(texCoord\)/.test(displayShader) &&
   !/flash \? texture/.test(displayShader));
 check('bolt artwork has mipmaps and bounded anisotropic filtering when supported',
@@ -263,7 +263,7 @@ const softHdrClamp = (value) => {
     !/brightGain/.test(brightParts) && !/ambientGain/.test(brightParts),
     'no knee, no ceiling, no second gain');
   check('the bloom composite adds HDR light before tone mapping',
-    /bloom = safeSample\(texture\(bloomTex, uv\)\.rgb\) \* 0\.990;/.test(post));
+    /bloom = safeSample\(texture\(bloomTex, uv \+ uv \* bloomReprojection\.xy \+ bloomReprojection\.zw\)\.rgb\) \* 0\.990;/.test(post));
   check('the tonemap reads both buffers through a NaN and infinity guard',
     /vec3 safeSample\(vec3 value\)/.test(post) &&
     /scene = safeSample\(texture\(hdrTex, uv\)\.rgb\);/.test(post),

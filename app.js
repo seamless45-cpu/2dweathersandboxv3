@@ -2365,6 +2365,7 @@ let bloomDetectedBright = false;
 // occlusion query says something is bright, and skipped frames draw no bloom.
 const bloomGateFrames = {forced : 0, gated : 0, skippedNoBloom : 0, reusedPyramid : 0, heldPyramid : 0};
 let lightningBloomCacheValid = false;
+const lightningBloomView = [0, 0, 1]; // render view (x, y, zoom) the bloom pyramid was built for
 // The last frame whose bloom pyramid was completed, so a frame that decides "nothing is
 // bright" can reuse it instead of dropping the glow. See BLOOM_PYRAMID_HOLD_FRAMES.
 let bloomPyramidFrameNum = -1;
@@ -9051,7 +9052,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       delta *= -1;
     if (typeof lastWheel == 'undefined')
       lastWheel = 0; // init static variable
-    const now = new Date().getTime();
+    // While frames are slow the browser holds wheel events back and merges them. So count the
+    // notches in an event from its size (100 px each, or 3 lines in line mode), and rate limit
+    // by the time each event happened: queued events are handled back-to-back, and timing
+    // them by the clock here threw most of a scroll away.
+    const notchSize = event.deltaMode === 1 ? 3 : event.deltaMode === 2 ? 1 : 100;
+    const notches = Math.min(8, Math.max(1, Math.floor(Math.abs(event.deltaY) / notchSize + 0.25)));
+    const now = event.timeStamp;
 
     if (bPressed) {
       const activeBrushControl = guiControls.wholeWidth ? 'wholeWidthBrushWidth' : 'brushSize';
@@ -9065,7 +9072,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // change zoom
         lastWheel = now;
 
-        cam.zoomAtMousePos(delta);
+        for (let i = 0; i < notches; i++)
+          cam.zoomAtMousePos(delta);
       }
     }
   }, {passive : false});
@@ -11530,8 +11538,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-20.77'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-20.77')
+    loadSourceFile('shaders/common.glsl?v=2026-12-21.78'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.78')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12751,7 +12759,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-20.77');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.78');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -15708,6 +15716,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // saved off; alternate cached frames halve the expensive blur pyramid cost.
       if (!SETUP_MODE && (guiControls.bloomEnabled || lightningActiveForFrame) && !skipLightningBloomFrame) {
         if (bloomFBOs.length) {
+        lightningBloomView[0] = renderViewX;
+        lightningBloomView[1] = renderViewY;
+        lightningBloomView[2] = cam.curZoom;
         // bloomDetectedBright was collected at the top of the frame (see the probe block in
         // draw()), so it is as fresh as this frame's first instruction can make it.
         // Force bloom from the first visible strike frame. The draw-query gate
@@ -15895,6 +15906,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.uniform1f(getUniformLoc(postProcessingProgram, 'motionBlurIterPerFrame'), motionBlurSimulationSteps);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurWrap'), guiControls.wrapHorizontally);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'bloomEnabled'), bloomActiveThisFrame);
+      // A pyramid reused from the previous view is in that view's screen space: without
+      // this remap a zoom, pan or shake leaves its glow beside the bolt as a ghost.
+      let bloomScale = 0, bloomOffsetX = 0, bloomOffsetY = 0;
+      if (skipLightningBloomFrame) {
+        bloomScale = lightningBloomView[2] / cam.curZoom - 1;
+        let dx = lightningBloomView[0] - renderViewX;
+        dx -= 2 * Math.round(dx / 2); // the horizontal view position wraps
+        const dy = lightningBloomView[1] - renderViewY;
+        bloomOffsetX = 0.5 * (dx * lightningBloomView[2] - bloomScale);
+        bloomOffsetY = 0.5 * (dy * canvas_aspect * lightningBloomView[2] - bloomScale);
+      }
+      gl.uniform4f(getUniformLoc(postProcessingProgram, 'bloomReprojection'), bloomScale, bloomScale, bloomOffsetX, bloomOffsetY);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'toneMappingEnabled'), guiControls.filmicToneMapping);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'zoomSupersampleEnabled'), zoomSupersampleActive);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'spatialUpscalingEnabled'), guiControls.spatialUpscalingEnabled && (sceneHdrFBO.width < canvas.width || sceneHdrFBO.height < canvas.height));
@@ -16878,7 +16901,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-20.77');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.78');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

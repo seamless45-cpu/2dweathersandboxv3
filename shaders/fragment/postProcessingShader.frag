@@ -87,6 +87,11 @@ vec3 mapRadiance(vec3 color)
   return clamp(pow(max(color, vec3(0.0)), ONE_OVER_GAMMA), 0.0, 1.0);
 }
 
+// A reused lightning bloom was built for the previous view. This maps a screen position of
+// this frame into that one (xy = scale - 1, zw = offset; all zero for a fresh pyramid), so
+// the glow stays on the bolt through a zoom, pan or shake.
+uniform vec4 bloomReprojection;
+
 vec3 sourceMappedColor(vec2 uv)
 {
   vec3 scene = safeSample(texture(hdrTex, uv).rgb);
@@ -96,7 +101,7 @@ vec3 sourceMappedColor(vec2 uv)
   // (and a synchronous compile) at the start of a strike. As a uniform branch it costs
   // nothing on any GPU that can execute a coherent branch, and the program never changes.
   if (bloomEnabled) {
-    bloom = safeSample(texture(bloomTex, uv).rgb) * 0.990;
+    bloom = safeSample(texture(bloomTex, uv + uv * bloomReprojection.xy + bloomReprojection.zw).rgb) * 0.990;
   }
   if (lightningCoverageEnabled) {
     float coverage = clamp(texture(lightningCoverageTex, uv).r, 0.0, 1.0);

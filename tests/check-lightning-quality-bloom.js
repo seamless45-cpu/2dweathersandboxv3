@@ -13,7 +13,7 @@ assert.match(scene, /lightningBloomOutput = vec4\(0\.0\)/,
 assert.match(bright, /max\(peak - 1\.05, 0\.0\)/);
 assert.doesNotMatch(bright, /lightningBloomTex/);
 assert.match(post, /if \(bloomEnabled\)/);
-assert.match(scene, /textureLod\(lightningTex, lightningTexCoord, 0\.0\)/);
+assert.match(scene, /textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\)/);
 assert.match(scene, /sampleArtworkCoverage\(lightningTex, u, t, gradX, gradY\)/);
 assert.match(scene, /textureGrad\(artworkTex, vec2\(u, t\), gradX, gradY\)\.r/);
 assert.match(scene, /adaptedUpstreamArtwork\(u, t, gradX, gradY\)/);

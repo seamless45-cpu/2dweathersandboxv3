@@ -11,7 +11,7 @@ check('derivatives are captured before nonuniform rendering branches',
 check('IC and ground strikes filter coverage and retain raw leader and rod shear',
   /displayAdaptedFlash\(pos, lightningTime, currentLightningIntensity, false\)/.test(shader) &&
   /displayAdaptedFlash\(pos, lightningTime, currentLightningIntensity, true\)/.test(shader) &&
-  /textureLod\(lightningTex, lightningTexCoord, 0\.0\)\.g/.test(shader) &&
+  /textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\)/.test(shader) &&
   /sampleArtworkCoverage\(lightningTex, u, t, gradX, gradY\)/.test(shader) &&
   /textureGrad\(artworkTex, vec2\(u, t\), gradX, gradY\)\.r/.test(shader) &&
   /originalBoltBottomU - 0\.5/.test(shader));

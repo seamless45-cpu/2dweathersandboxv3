@@ -120,7 +120,10 @@ float opacity = 1.0;
 vec3 emittedLight = vec3(0.); // pure light, like lightning
 // Coverage is tracked separately from HDR radiance for display compositing.
 float sampledStrikeCoverage = 0.0;
+bool sampledFork = false;     // this pixel holds a leader fork
+float sampledTrunkGain = 0.0; // composite-only shaping of the ordinary CG trunk
 float lightningPixelCoverage = 0.0;
+float lightningCoverageGain = 0.0; // applied to ordinary CG coverage in the composite
 vec3 lightningEmission = vec3(0.0);
 
 float shadowLight;
@@ -135,7 +138,6 @@ vec3 rodGlow = vec3(0.0); // the rod's own light (tip corona, strike surge): dra
 // Derivatives captured before any divergent strike, terrain or cloud branches.
 // These describe one actual HDR render-target pixel, including render scale/zoom.
 vec2 screenTexDx, screenTexDy;
-vec4 lightningArcSeeds01, lightningArcSeeds23;
 vec4 lightningCloudShape, lightningCloudCurve;
 // Captured rod tip is resolved once per strike in the tiny render-state pass,
 // then shared by every scene pixel that shades that slot.
@@ -476,6 +478,26 @@ vec2 ccEvalBranch(vec2 target, vec2 bStart, vec2 bDir, float bLen, float curveSi
   return vec2(core * fade, (core + halo) * fade);
 }
 
+// Turns the pre-thresholded red channel into the area of this pixel the trunk covers. The
+// trunk is 9 px of a 2500 px wide tile. Minified, the mip chain has already averaged it.
+// Magnified, its one-texel bilinear ramp is narrowed to one pixel around the drawn edge
+// (half coverage), so the channel keeps its width without stair steps.
+float boltTrunkCoverage(float trunk, vec2 gradX, vec2 gradY)
+{
+  float width = float(textureSize(lightningTex, 0).x);
+  float texelsPerPixel = length(vec2(gradX.x, gradY.x)) * width; // across the channel
+  float covered = clamp((trunk - 0.5) / clamp(texelsPerPixel, 0.0625, 1.0) + 0.5, 0.0, 1.0);
+  // Only the composite is shaped, so bloom keeps the true area. Mip filtering leaves a line
+  // of one or two pixels short of full coverage, which reads grey next to its forks: raise
+  // its contrast. A trunk thinner than a pixel is brightened up to 3.6x to stay visible.
+  float widthPx = width * 9.0 / 2500.0 / max(texelsPerPixel, 1e-4);
+  float shaped = mix(covered, smoothstep(0.05, 0.95, covered), clamp(widthPx - 0.5, 0.0, 1.0));
+  // The floor matters: where the composite gets almost no coverage for light the HDR scene
+  // holds, the post pass tonemaps the raw radiance into a white pixel.
+  sampledTrunkGain = covered > 0.0 ? max(shaped / max(covered, 1e-4), 0.5) * clamp(1.0 / widthPx, 1.0, 3.6) : 0.0;
+  return covered;
+}
+
 // The cloud-to-ground channel: fires immediately on trigger with no fixed
 // pre-strike latency, written at the stroke's own curve times mainBoltBrightness.
 // The light it throws is the bolt itself plus one tight lobe on the cloud around
@@ -522,25 +544,33 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
   if (lightningTexCoord.x < 0.01 || lightningTexCoord.x > 1.01)
     return vec3(0.0);
 
-  // Niels747 samples this artwork with plain LINEAR filtering and no mip chain,
-  // i.e. always at level 0, and only then applies the cutoff. Do the same here:
-  // a mip average of the ~9 texel channel falls below the 0.95 return cutoff as
-  // soon as the tile is minified, which made the return stroke disappear.
+  // Niels747 reads this artwork at level 0 only (linear filtering, no mips) and then cuts
+  // it at 0.95, which breaks a minified channel into dots and leaves stair steps when
+  // magnified. The red channel is that cut applied before filtering, so mips average it.
   const float branchShowFactor = 2.5;
   const float leaderBrightness = 50000.0;
   const float mainBoltBrightness = 100000.0;
-  float raw = textureLod(lightningTex, lightningTexCoord, 0.0).g;
+  const float returnThreshold = 0.95;
+  vec2 uvScale = vec2(scaleMult * aspectRatios[0] / lightningTexAspect, -scaleMult);
+  vec2 gradX = screenTexDx * uvScale, gradY = screenTexDy * uvScale;
+  float trunk = boltTrunkCoverage(textureGrad(lightningTex, lightningTexCoord, gradX, gradY).r, gradX, gradY);
   float pixVal;
   if (lightningTime > 1.0) { // main bolt
-    const float returnThreshold = 0.95;
-    sampledStrikeCoverage = clamp((raw - returnThreshold) / (1.0 - returnThreshold), 0.0, 1.0);
-    pixVal = max(raw - returnThreshold, 0.0);
+    sampledStrikeCoverage = trunk;
+    pixVal = trunk * (1.0 - returnThreshold); // the upstream radiance of a covered pixel
     currentLightningIntensity *= mainBoltBrightness;
     pixVal *= currentLightningIntensity;
   } else { // stepped leader, growing from the top to the bottom
     float threshold = clamp(1.0 - lightningTime * branchShowFactor + lightningTexCoord.y * branchShowFactor, 0.0, 1.0);
-    sampledStrikeCoverage = clamp((raw - threshold) / max(1.0 - threshold, 1e-5), 0.0, 1.0);
-    pixVal = max(raw - threshold, 0.0) * leaderBrightness;
+    // The full-brightness trunk appears as soon as the threshold drops below 1. Forks are
+    // what green holds beyond red; they appear by brightness. Read them at level 0: a mip
+    // average of a thin, dim fork falls below the threshold and erases it.
+    float reached = threshold < 1.0 ? trunk : 0.0;
+    vec2 texel = textureLod(lightningTex, lightningTexCoord, 0.0).rg;
+    float forks = clamp((texel.g - texel.r - threshold) / max(1.0 - threshold, 1e-5), 0.0, 1.0);
+    sampledFork = forks > 0.0;
+    sampledStrikeCoverage = max(reached, forks);
+    pixVal = sampledStrikeCoverage * (1.0 - threshold) * leaderBrightness;
   }
 
   vec3 lightningCol = upstreamLightningColor;
@@ -560,8 +590,8 @@ float sampleArtworkCoverage(sampler2D artworkTex, float u, float t, vec2 gradX, 
   return sampledStrikeCoverage;
 }
 
-// Project the original bolt tile onto a path. The green channel stores the
-// unpremultiplied Niels747 artwork; the endpoint shear keeps captured rods and
+// Project the original bolt tile onto a path. Only the trunk (the pre-thresholded red
+// channel) is drawn here; the endpoint shear keeps captured rods and
 // cloud-to-cloud targets attached to the generated bolt's actual lower tip.
 float adaptedUpstreamArtwork(float u, float t, vec2 gradX, vec2 gradY)
 {
@@ -633,22 +663,38 @@ vec3 displayPositiveFlash(vec2 pos, float lightningTime, float currentLightningI
   return displayAdaptedFlash(pos, lightningTime, currentLightningIntensity, true);
 }
 
+// The positive CG arc, quadratic in t. With the storm far to the side it leaves level, rises
+// a little and plunges onto the strike point. As the origin comes over the strike point
+// (every manual click) it straightens into a vertical channel: a fixed climb there came
+// back down the same line, which tore the artwork.
+float extArcBend(float Hw, float V)
+{
+  return mix(-1.0, 0.7, min(Hw * Hw / (V * V), 1.0));
+}
+
 vec2 evalExtArc(float t, float Hw, float V)
 {
-  float om = max(1.0 - t, 1e-5);
-  float tc = max(t, 1e-5);
-  float x = Hw * pow(om, 1.3);
-  float y = V * (1.0 - pow(tc, 2.8)) + 0.14 * V * sin(PI * t) * (1.0 - t);
-  return vec2(x, y);
+  float b = extArcBend(Hw, V);
+  return vec2(Hw * (1.0 - t) * (1.0 - 0.3 * t), V * (1.0 + t * (b - (1.0 + b) * t)));
 }
 
 vec2 evalExtArcDeriv(float t, float Hw, float V)
 {
-  float om = max(1.0 - t, 1e-5);
-  float tc = max(t, 1e-5);
-  float dx = -1.3 * Hw * pow(om, 0.3);
-  float dy = -2.8 * V * pow(tc, 1.8) + 0.14 * V * (PI * cos(PI * t) * (1.0 - t) - sin(PI * t));
-  return vec2(dx, dy);
+  float b = extArcBend(Hw, V);
+  return vec2(Hw * (0.6 * t - 1.3), V * (b - 2.0 * (1.0 + b) * t));
+}
+
+// Start of the nearest-point search: the t where the arc, projected on a direction it only
+// ever moves down, passes the pixel. Closed form and continuous across pixels, so the
+// search cannot jump from one part of the arc to another.
+float extArcStart(vec2 p, float Hw, float V)
+{
+  float reach = abs(Hw), b = extArcBend(Hw, V);
+  vec2 d = normalize(vec2(min(reach, V), V));
+  float P = d.x * reach, Q = d.y * V;
+  float qa = 0.3 * P - Q * (1.0 + b), qb = Q * b - 1.3 * P; // qb < 0
+  float qc = P + Q - dot(vec2(p.x * sign(Hw), p.y), d);
+  return clamp(2.0 * qc / (sqrt(max(qb * qb - 4.0 * qa * qc, 0.0)) - qb), 0.0, 1.0);
 }
 
 // External positive CG ("bolt from the blue"): emerges from the upper storm
@@ -675,27 +721,10 @@ vec3 displayExternalLightning(vec2 groundPos, float originX, float lightningTime
     return vec3(0.0);
 
   vec2 target = vec2(pxw, pyw);
-  float bestT = 0.0;
-  float bestD2 = 1e9;
-  // The four seed points are identical for every pixel of this strike.
-  // They were evaluated once in the per-slot state pass, in full float32.
-  for (int k = 0; k < 4; k++) {
-    float tc = float(k) / 3.0;
-    vec2 seedPoint = k == 0 ? lightningArcSeeds01.xy : (k == 1 ? lightningArcSeeds01.zw : (k == 2 ? lightningArcSeeds23.xy : lightningArcSeeds23.zw));
-    vec2 diff = seedPoint - target;
-    float d2 = dot(diff, diff);
-    if (d2 < bestD2) {
-      bestD2 = d2;
-      bestT = tc;
-    }
-  }
-
-  float t = bestT;
-  for (int it = 0; it < 3; it++) {
-    vec2 r = evalExtArc(t, Hw, V) - target;
+  float t = extArcStart(target, Hw, V);
+  for (int it = 0; it < 2; it++) {
     vec2 dC = evalExtArcDeriv(t, Hw, V);
-    float denom = dot(dC, dC) + 1e-6;
-    t = clamp(t - dot(r, dC) / denom, 0.0, 1.0);
+    t = clamp(t + dot(target - evalExtArc(t, Hw, V), dC) / dot(dC, dC), 0.0, 1.0);
   }
 
   vec2 c = evalExtArc(t, Hw, V);
@@ -895,14 +924,14 @@ vec4 computeAirColor(vec2 bndFragCoord)
     vec3 lightningIlluminationTint = vec3(1.0);
     float strokeBrightnessMult = isHyperbolt ? 30.0 : 12.0;
     sampledStrikeCoverage = 0.0;
+    sampledFork = false;
+    sampledTrunkGain = 0.0;
     if (isFlash || isCloudToCloud || isGeneratorStrike) {
       lightningCloudShape = texelFetch(lightningRenderStateTex, ivec2(slot, 2), 0);
       lightningCloudCurve = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
     }
     vec3 strikeChannel = vec3(0.0);
     if (isExternalPositive) {
-      lightningArcSeeds01 = texelFetch(lightningRenderStateTex, ivec2(slot, 2), 0);
-      lightningArcSeeds23 = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
       strikeChannel += displayExternalLightning(lightningPos, lightningMeta.x, effectiveLightningTime, extCurve,
                                                      upstreamLightningColor,
                                                      lightningTime);
@@ -944,10 +973,17 @@ vec4 computeAirColor(vec2 bndFragCoord)
     // Ordinary CG already carries the upstream RGB. Other variants retain
     // their geometry while adopting that same colour.
     float strikePeak = max(strikeChannel.r, max(strikeChannel.g, strikeChannel.b));
-    float postCloudPeak = strikePeak / channelAttenuation;
-    float effectiveCoverage = clamp(sampledStrikeCoverage * mix(1.0, 3.6, smoothstep(8.0, 1200.0, postCloudPeak)), 0.0, 1.0);
-    if (strikePeak > 0.0)
-      lightningPixelCoverage = min(1.0, lightningPixelCoverage + effectiveCoverage);
+    // Thin channels read fuller the brighter they are. Boosting the ordinary CG trunk that
+    // way would harden its anti-aliased edges, so it is shaped in boltTrunkCoverage instead;
+    // its forks and every other strike take the boost.
+    float boost = mix(1.0, 3.6, smoothstep(8.0, 1200.0, strikePeak / channelAttenuation));
+    if (strikePeak > 0.0) {
+      float added = ordinaryCG ? sampledStrikeCoverage : clamp(sampledStrikeCoverage * boost, 0.0, 1.0);
+      lightningPixelCoverage = min(1.0, lightningPixelCoverage + added);
+      if (ordinaryCG)
+        lightningCoverageGain = max(lightningCoverageGain,
+                                    sampledFork ? boost : min(sampledTrunkGain, max(boost, 1.1)));
+    }
     if (ordinaryCG)
       upstreamGroundLight += strikeChannel;
     else
@@ -1077,6 +1113,7 @@ void main()
   lightningBackgroundOutput = vec4(0.0);
   lightningCoverageOutput = vec4(0.0);
   lightningPixelCoverage = 0.0;
+  lightningCoverageGain = 0.0;
   lightningEmission = vec3(0.0);
   onLight = vec3(0.0);
   rodGlow = vec3(0.0);
@@ -2186,8 +2223,19 @@ void main()
   // opacity. Storing the background directly avoids catastrophic FP16
   // cancellation from subtracting two nearly equal, very bright values.
   vec3 sceneWithoutLightning = sceneWithLightning;
-  if (lightningPixelCoverage > 0.0 && terrainOcclusion < 1.0)
-    sceneWithoutLightning = softHdrClamp(max(sceneBeforeClamp - lightningEmission * (1.0 - terrainOcclusion), vec3(0.0)));
+  if (lightningPixelCoverage > 0.0 && terrainOcclusion < 1.0) {
+    // min(): opaque foregrounds clear emittedLight, and the bolt must not come back there.
+    vec3 channel = min(lightningEmission, emittedLight) * (1.0 - terrainOcclusion);
+    vec3 unlit = max(sceneBeforeClamp - channel, vec3(0.0));
+    sceneWithoutLightning = softHdrClamp(unlit);
+    // Weight by coverage after the HDR clamp, not before: clamping a fraction of the channel
+    // keeps more than that fraction of its light, so anti-aliased edges widened the bloom.
+    sceneWithLightning = mix(sceneWithoutLightning,
+                             softHdrClamp(unlit + channel / lightningPixelCoverage), lightningPixelCoverage);
+    fragmentColor.rgb = sceneWithLightning;
+    if (lightningCoverageGain > 0.0)
+      lightningPixelCoverage = min(1.0, lightningPixelCoverage * lightningCoverageGain);
+  }
   lightningBackgroundOutput = vec4(sceneWithoutLightning, opacity);
   lightningCoverageOutput = vec4(lightningPixelCoverage * (1.0 - terrainOcclusion), 0.0, 0.0, 0.0);
 

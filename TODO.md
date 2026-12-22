@@ -1110,3 +1110,30 @@ tests fail on this branch and on `main` alike, stale against earlier deliberate 
 clear-air-lightning-parity, lag-fixes-and-transitions, lightning-light-distance-parity,
 lightning-mrt, lightning-state-parity, motion-shutter, rework-features, scene-fastpaths-parity,
 tornado, tornado-damage, waterspout, zoom-lightning-supersampling.
+## 2026-12-21 — lightning edges, positive strikes, zoom input (build 2026-12-21.78)
+
+- [x] Ordinary cloud-to-ground bolt: dotted when zoomed out, stair-stepped when zoomed in. The
+      artwork worker ignored the canvas anti-aliasing (alpha) and the shader cut the art at level 0.
+      The trunk is now thresholded and alpha-weighted in the worker, sampled with mips, anti-aliased
+      about its drawn edge when magnified and brightened up to 3.6x when thinner than a pixel.
+      Forks are still read at level 0. No wider than before at 3x to 30x; continuous when zoomed out.
+- [x] IC, CC and positive CG use the same trunk channel: smoother edges, about the same brightness.
+- [x] Composite: coverage weights the bolt after the HDR clamp, so soft edges do not widen the bloom,
+      and bolt light is no longer subtracted behind opaque foregrounds.
+- [x] Positive CG: the top drew in torn pieces when the origin was over the strike point (every manual
+      click) and curled into a hook at small offsets. The arc climbed above the cloud and came back down
+      the same line. It is now a quadratic that never doubles back: a straight channel overhead, arching
+      as the origin moves aside (wide arcs look as before). A closed-form search start replaces the
+      four seed points the render-state pass cached.
+- [x] Zoom, pan or shake during a strike left the glow from the old view beside the bolt. A reused
+      bloom pyramid is now remapped to the current view, with no extra rebuild.
+- [x] Wheel zoom lost most of a scroll while frames were slow: the browser merges queued notches into
+      one event (counted as one step), and events handled back-to-back were rate limited away. With the
+      page busy, 5 notches zoomed 1 to 2 steps; now 5.
+- [ ] Frame rate while zoomed or zooming: no change. Nothing extra compiles or allocates on a zoom,
+      and frame time measured flat from 1x to 20x in the software renderer. A phone that is
+      fill-bound stays so; pinch zoom is unchanged.
+- [ ] Thin side branches can still look dotted when zoomed far out.
+
+Tests: `check-*.js` 130/130, `gpu-*.js` 29/40. The eleven failures also fail on `main` (the list above;
+lightning-mrt is fixed: its shader slice was stale).

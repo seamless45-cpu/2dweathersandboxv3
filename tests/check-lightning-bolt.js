@@ -321,10 +321,10 @@ check('and the trunk stays inside the sprite',
     /localStorage\.setItem\('lightningTileBudget', '1'\)/.test(app) &&
     /if \(graphicsContextLost\)\s*\/\/ nothing can be uploaded/.test(workerBlock),
     'the browser does not say how much memory it wanted; it says no');
-  check('special bolt artwork retains mipmaps while ordinary CG samples level zero',
+  check('bolt artwork has mipmaps and the channel filters its pre-thresholded red coverage',
     /gl\.generateMipmap\(gl\.TEXTURE_2D\);\s*\n\s*gl\.texParameteri\(gl\.TEXTURE_2D, gl\.TEXTURE_MIN_FILTER, gl\.LINEAR_MIPMAP_LINEAR\);/
       .test(app.split('function generateLightningTexture')[1].split('function generateLightningNetworkTexture')[0]) &&
-    /textureLod\(lightningTex, lightningTexCoord, 0\.0\)/
+    /textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\)/
       .test(fs.readFileSync(path.join(ROOT, 'shaders/fragment/realisticDisplayShader.frag'), 'utf8')),
     'mipmap cost is about one third of the base R8 tile');
   check('all lightning variants share the bolt without a separate network job',
