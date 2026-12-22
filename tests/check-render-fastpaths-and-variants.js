@@ -41,7 +41,7 @@ assert.match(app, /const isolateBrightPartsGateProgram = compileFragmentVariant\
 assert.match(app, /const lightningActiveGateProgram = compileFragmentVariant\(/);
 assert.match(app, /function resetDrawGateQueries\(\)/);
 assert.match(app, /precipFeedbackActiveDetected = true;/);
-assert.match(app, /const pq = \(drawGateQuerySupported && !precipQueryPending && i === numIterations - 1\) \? gl\.createQuery\(\) : null;/);
+assert.match(app, /const pq = drawGateQuerySupported && !precipQueryPending && i === numIterations - 1 \? precipQuery : null;/);
 assert.match(app, /const canSkipPrecipBnd =/);
 
 // Built/fire wall tracking across setupTextures, brush tools, crash, and lightning

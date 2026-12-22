@@ -82,7 +82,7 @@ check('setFullscreenMode targets documentElement and syncs on fullscreenchange/r
 
 /* ------------------------------------------- 2. Performance optimizations */
 
-const drawBlockMatch = appSource.match(/function draw\(\)[\s\S]*$/);
+const drawBlockMatch = appSource.match(/function draw\([^)]*\)[\s\S]*$/);
 const drawBlock = drawBlockMatch ? drawBlockMatch[0] : '';
 
 check('WeakMap uniform location cache getUniformLoc eliminates hot driver lookups',

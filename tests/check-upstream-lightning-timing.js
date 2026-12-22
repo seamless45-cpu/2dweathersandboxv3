@@ -5,14 +5,14 @@ const display = fs.readFileSync('shaders/fragment/realisticDisplayShader.frag','
 const common = fs.readFileSync('shaders/common.glsl','utf8');
 const location = fs.readFileSync('shaders/fragment/lightningLocationShader.frag','utf8');
 const ground = display.slice(display.indexOf('vec3 displayLightning('),display.indexOf('vec3 displayFlash('));
-assert.match(ground,/float raw = textureGrad\(lightningTex, lightningTexCoord, leaderGradX, leaderGradY\)\.g/);
+// Niels747 reads the tile with LINEAR filtering and no mips: level 0 for both phases.
+assert.match(ground,/float raw = textureLod\(lightningTex, lightningTexCoord, 0\.0\)\.g;/);
 assert.match(ground,/const float returnThreshold = 0\.95/);
-assert.doesNotMatch(ground,/leaderFootprint|leaderScale|textureLod\(lightningTex/);
+assert.doesNotMatch(ground,/leaderFootprint|leaderScale|textureGrad\(lightningTex|texture\(lightningTex/);
 assert.match(ground,/const float branchShowFactor = 2\.5/);
 assert.match(ground,/const float leaderBrightness = 50000\.0/);
 assert.match(ground,/const float mainBoltBrightness = 100000\.0/);
-// Original Niels747 grayscale artwork is filtered first, then thresholded as in upstream.
-assert.match(ground,/float raw = textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.g;/);
+// The cutoff applies to the level-0 sample: a mip average of the thin channel would erase it.
 assert.doesNotMatch(ground,/boltCloseUpCoverage|boltDetailNoise/);
 assert.match(ground,/pixVal = max\(raw - returnThreshold, 0\.0\);/);
 assert.match(ground,/pixVal = max\(raw - threshold, 0\.0\) \* leaderBrightness/);

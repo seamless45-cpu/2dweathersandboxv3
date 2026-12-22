@@ -1076,3 +1076,37 @@ claimed without device timing.
 - `tests/check-lightning-narrow-artwork.js`: pins original 9 px Niels747 width again.
 - Full suite: same 50 failing test files as the clean `.61` baseline (no new failures).
 - Build bumped `2026-12-20.61` → `2026-12-20.62` in runtime cache/version references.
+
+## 2026-12-21 — audit against the original Niels747 sandbox (build 2026-12-20.77)
+
+Compared the fork with niels747/2D-Weather-Sandbox (db655dc). Fixed:
+
+- [x] Simulation froze: the sounding texture shared unit 15 with the realistic scene pass (now 16).
+- [x] Real soundings: the dead meteociel proxy is replaced by upstream's NOAA IGRA loader (`igra.js`).
+      Tested against mocks only; the archive was unreachable from the test machine.
+- [x] Lightning illumination shader did not compile (missing uniforms).
+- [x] Bolt blank from t = 1.05: sample the artwork at level 0, as upstream does.
+- [x] Aircraft water dump did not wrap across the domain edge.
+- [x] A focused settings-panel control swallowed the keyboard shortcuts.
+- [x] Weather-station readbacks were matched to buffers by call order.
+- [x] Rain gauge read an RGBA32F buffer as RED, which WebGL2 rejects.
+- [x] Warm rain fell and drifted like hail.
+- [x] With sound off, natural lightning lost camera shake and power-line damage. Those event
+      readbacks now run with sound off again; watch for mobile stalls.
+- [x] Station name label wrapped; preset selector overflowed at phone width.
+- [x] `Vec2D.angle()` used `atan2`: tail and gear torques were inverted (the plane pitched up until
+      it flipped), autoland saw the wrong slope, thunder and jet noise panned wrong.
+- [x] Clock and aircraft instruments were clipped off-screen (zero-height relative `body`).
+- [x] Spawning or crashing the aircraft threw if the page loaded with sound off.
+- [x] Every takeoff crashed about one cell above the runway: the radar altitude combined an
+      asynchronous terrain sample with the plane's current cell.
+
+Not changed: lightning rods and vapor generators are cleared on load by design; the original
+rejects this fork's save files ("Incompatible file!"); settings missing from older saves take the
+fork's defaults (sound, caves and others switch on).
+
+Tests: `check-*.js` 129/129 (assertions that pinned the old behaviour were updated). Twelve `gpu-*.js`
+tests fail on this branch and on `main` alike, stale against earlier deliberate changes:
+clear-air-lightning-parity, lag-fixes-and-transitions, lightning-light-distance-parity,
+lightning-mrt, lightning-state-parity, motion-shutter, rework-features, scene-fastpaths-parity,
+tornado, tornado-damage, waterspout, zoom-lightning-supersampling.

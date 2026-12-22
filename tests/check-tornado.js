@@ -287,7 +287,7 @@ check('the boundary pass gets the cell-size mph factor (cells per iteration to m
 // The rating is optional. If its shader fails to build (a driver rejects it, or a
 // stale shader file is served), the start must go on with the rating off, not stop.
 check('a failed tornado damage shader disables only the rating',
-  /const OPTIONAL_SHADER_FILES = new Set\(\['tornadoDamageShader\.frag'\]\)/.test(appSource)
+  /const OPTIONAL_SHADER_FILES = new Set\(\[[^\]]*'tornadoDamageShader\.frag'[^\]]*\]\)/.test(appSource)
   && /OPTIONAL_SHADER_FILES\.has\(nameIn\)[\s\S]{0,200}return null/.test(appSource)
   && /if \(tornadoDamageShader\) \{[\s\S]{0,200}try \{[\s\S]{0,120}createProgram\(simVertexShader, tornadoDamageShader\)[\s\S]{0,200}catch/.test(appSource)
   && /if \(!tornadoDamageProgram \|\| tornadoDamageBatch/.test(appSource));

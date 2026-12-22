@@ -522,50 +522,22 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
   if (lightningTexCoord.x < 0.01 || lightningTexCoord.x > 1.01)
     return vec3(0.0);
 
-  // Return-stroke coverage is thresholded before the mip chain is built.
-  // Filtering coverage (rather than thresholding already-filtered intensity)
-  // preserves the light of subpixel branches without artificially widening it.
+  // Niels747 samples this artwork with plain LINEAR filtering and no mip chain,
+  // i.e. always at level 0, and only then applies the cutoff. Do the same here:
+  // a mip average of the ~9 texel channel falls below the 0.95 return cutoff as
+  // soon as the tile is minified, which made the return stroke disappear.
   const float branchShowFactor = 2.5;
   const float leaderBrightness = 50000.0;
   const float mainBoltBrightness = 100000.0;
+  float raw = textureLod(lightningTex, lightningTexCoord, 0.0).g;
   float pixVal;
-  if (lightningTime > 1.0) {
-    vec2 gradX = vec2(screenTexDx.x * scaleMult * aspectRatios[0] / lightningTexAspect,
-                      -screenTexDx.y * scaleMult);
-    vec2 gradY = vec2(screenTexDy.x * scaleMult * aspectRatios[0] / lightningTexAspect,
-                      -screenTexDy.y * scaleMult);
-    if (rodHit) {
-      float bendSlope = 6.0 * bendT * (1.0 - bendT) / 0.65;
-      float shearSlope = (originalBoltBottomU - 0.5) * 1.25 * pow(clamp(lightningTexCoord.y, 0.0, 1.0), 0.25)
-                       + originOffset * bendSlope * scaleMult * aspectRatios[0] / lightningTexAspect;
-      gradX.x += shearSlope * gradX.y;
-      gradY.x += shearSlope * gradY.y;
-    }
-    // Match Niels747: filter the original grayscale artwork first, then apply
-    // the return-stroke cutoff. The green channel preserves the raw source;
-    // thresholding the red coverage channel before mipmapping widened it.
-    float raw = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).g;
+  if (lightningTime > 1.0) { // main bolt
     const float returnThreshold = 0.95;
-    float boltCoverage = clamp((raw - returnThreshold) / (1.0 - returnThreshold), 0.0, 1.0);
+    sampledStrikeCoverage = clamp((raw - returnThreshold) / (1.0 - returnThreshold), 0.0, 1.0);
     pixVal = max(raw - returnThreshold, 0.0);
-    sampledStrikeCoverage = boltCoverage;
     currentLightningIntensity *= mainBoltBrightness;
     pixVal *= currentLightningIntensity;
-  } else {
-    // Use the upstream leader path: one mip-filtered sample, followed by the
-    // original moving threshold. No zoom-dependent broadening or second lookup.
-    vec2 leaderGradX = vec2(screenTexDx.x * scaleMult * aspectRatios[0] / lightningTexAspect,
-                            -screenTexDx.y * scaleMult);
-    vec2 leaderGradY = vec2(screenTexDy.x * scaleMult * aspectRatios[0] / lightningTexAspect,
-                            -screenTexDy.y * scaleMult);
-    if (rodHit) {
-      float bendSlope = 6.0 * bendT * (1.0 - bendT) / 0.65;
-      float shearSlope = (originalBoltBottomU - 0.5) * 1.25 * pow(clamp(lightningTexCoord.y, 0.0, 1.0), 0.25)
-                       + originOffset * bendSlope * scaleMult * aspectRatios[0] / lightningTexAspect;
-      leaderGradX.x += shearSlope * leaderGradX.y;
-      leaderGradY.x += shearSlope * leaderGradY.y;
-    }
-    float raw = textureGrad(lightningTex, lightningTexCoord, leaderGradX, leaderGradY).g;
+  } else { // stepped leader, growing from the top to the bottom
     float threshold = clamp(1.0 - lightningTime * branchShowFactor + lightningTexCoord.y * branchShowFactor, 0.0, 1.0);
     sampledStrikeCoverage = clamp((raw - threshold) / max(1.0 - threshold, 1e-5), 0.0, 1.0);
     pixVal = max(raw - threshold, 0.0) * leaderBrightness;

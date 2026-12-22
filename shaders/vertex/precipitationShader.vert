@@ -375,7 +375,10 @@ void main()
       // Hailstones are dense ice with inertia: they follow the air far less than rain or
       // snow, and fall at their own terminal speed (faster, since drag on a solid stone
       // is small against its weight). Rain and snow keep the upstream rule unchanged.
-      float hailness = smoothstep(0.55, 0.85, newDensity);
+      // Density alone is not enough: rain has density 1.0 too, and melting snow passes
+      // through the dense range, so the particle also has to be mostly ice.
+      float iceFraction = newMass[ICE] / max(newMass[WATER] + newMass[ICE], 1e-6);
+      float hailness = smoothstep(0.55, 0.85, newDensity) * smoothstep(0.5, 0.9, iceFraction);
       // move with air    * 2. because droplet position goes from -1. to 1
       newPos += base.xy / resolution * 2. * mix(1.0, 0.45, hailness);
 

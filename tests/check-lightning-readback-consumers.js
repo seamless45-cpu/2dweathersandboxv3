@@ -7,7 +7,7 @@ assert(start >= 0 && end > start);
 const code = app.slice(start, end) + '\nresult = {lightningSoundDue, superboltCheckDue, rodCaptureCheckDue, lastSuperboltShakeIteration, lastHyperboltShakeIteration};';
 function schedule(sound, cameraShakeEnabled, rods, enablePrecipitation = true) {
   const context = {guiControls: {sound, cameraShakeEnabled, enablePrecipitation}, iterNum: 100,
-    manualLightningActiveUntil: -1, lastSuperboltCheckIteration: 0, lastRodCaptureCheckIteration: 0,
+    manualLightningActiveUntil: -1, SETUP_MODE: false, lastSuperboltCheckIteration: 0, lastRodCaptureCheckIteration: 0,
     lastSuperboltShakeIteration: 1, lastHyperboltShakeIteration: 1,
     superboltCheckFrame: 0, rodCaptureFrame: 0, lightningRods: Array(rods).fill({})};
   vm.runInNewContext(code, context);
