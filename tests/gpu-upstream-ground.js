@@ -7,12 +7,13 @@ const fs=require('fs'), assert=require('assert'), {chromium}=require('playwright
  const source=fs.readFileSync('shaders/fragment/realisticDisplayShader.frag','utf8');
  const cg=source.slice(source.indexOf('float boltTrunkCoverage('),source.indexOf('\n// Project the original bolt tile',source.indexOf('vec3 displayLightning(')));
  const gain=source.slice(source.indexOf('    float polarityGain ='),source.indexOf('\n\n    // Ordinary CG already')) ;
- const colorize=source.slice(source.indexOf('vec3 upstreamColorize('),source.indexOf('\n}',source.indexOf('vec3 upstreamColorize('))+2);
+ const variantLook=source.slice(source.indexOf('vec4 variantLook('),source.indexOf('\n}',source.indexOf('vec4 variantLook('))+2);
+ const colorize=source.slice(source.indexOf('      lightningBoltLight += look.rgb'),source.indexOf('\n',source.indexOf('      lightningBoltLight += look.rgb')));
  const loc=fs.readFileSync('shaders/fragment/lightningLocationShader.frag','utf8');
  const guard=loc.slice(loc.indexOf('bool sameNaturalStrike('),loc.indexOf('\n}',loc.indexOf('bool sameNaturalStrike('))+2);
  const bin=(await import(require.resolve('@sparticuz/chromium'))).default;
  const browser=await chromium.launch({executablePath:await bin.executablePath(),args:[...bin.args,'--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
- try { const page=await browser.newPage(); const result=await page.evaluate(({cg,guard,colorize,gain})=>{
+ try { const page=await browser.newPage(); const result=await page.evaluate(({cg,guard,colorize,gain,variantLook})=>{
   const canvas=document.createElement('canvas');canvas.width=canvas.height=64;const gl=canvas.getContext('webgl2');
   if(!gl || !gl.getExtension('EXT_color_buffer_float') || !gl.getExtension('OES_texture_float_linear'))throw Error('float WebGL unavailable');
   const vert=`#version 300 es\nprecision highp float;out vec2 texCoord;void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;gl_Position=vec4(p*2.-1.,0,1);}`;
@@ -48,11 +49,15 @@ const fs=require('fs'), assert=require('assert'), {chromium}=require('playwright
 precision highp float;out vec4 result;uniform int kind;
 void main(){bool isExternalPositive=kind==3;bool isPositiveIC=kind==1;bool isPositiveCC=kind==2;vec3 strikeChannel=vec3((kind==1||kind==2)?1.5:1.0);`+gain+`result=vec4(strikeChannel,1.);}`);
   const gains=[];for(let k=0;k<4;k++){gl.useProgram(gainProgram);gl.uniform1i(gl.getUniformLocation(gainProgram,'kind'),k);gl.drawArrays(gl.TRIANGLES,0,3);let p=new Float32Array(4);gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,p);gains.push(p[0]);}
+  // A recoloured strike keeps its radiance: only the hue changes with the strike type.
   const colorProgram=program(`#version 300 es
-precision highp float;out vec4 result;uniform vec3 inputColor;const vec3 upstreamLightningColor=vec3(.70,.57,1.);`+colorize+`
-void main(){result=vec4(upstreamColorize(inputColor),1.);}`);
-  const colors=[];for(const color of [[100,50,10],[10,30,100],[0,100,40],[0,0,0]]){gl.useProgram(colorProgram);gl.uniform3f(gl.getUniformLocation(colorProgram,'inputColor'),...color);gl.drawArrays(gl.TRIANGLES,0,3);const p=new Float32Array(4);gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,p);colors.push([...p.slice(0,3)]);}
+precision highp float;out vec4 result;uniform vec3 inputColor;uniform int kind;const vec3 upstreamLightningColor=vec3(.70,.57,1.);`+variantLook+`
+void main(){vec3 lightningBoltLight=vec3(0.);float strikePeak=max(inputColor.r,max(inputColor.g,inputColor.b));
+vec4 look=variantLook(kind==1||kind==2,kind==2,kind==3||kind==4,kind==4,kind==8,kind>=5&&kind<=7,kind==6||kind==7,kind==7);`+colorize+`
+result=vec4(lightningBoltLight,look.a);}`);
+  const colors=[];for(let kind=0;kind<9;kind++)for(const color of [[100,50,10],[10,30,100],[0,0,0]]){gl.useProgram(colorProgram);gl.uniform1i(gl.getUniformLocation(colorProgram,'kind'),kind);gl.uniform3f(gl.getUniformLocation(colorProgram,'inputColor'),...color);gl.drawArrays(gl.TRIANGLES,0,3);const p=new Float32Array(4);gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,p);colors.push({kind,peak:Math.max(...color),out:[...p]});}
   return {shape,bend,gains,colors,duplicate:[test(0,0,0,1,0),test(.01,0,0,1,0),test(0,0,1,1,0),test(0,0,0,3,0),test(0,0,0,1,-1)],error:gl.getError()};
- },{cg,guard,colorize,gain}); assert.equal(result.error,0);for(let i=1;i<4;i++)assert(Math.abs(result.gains[i]/result.gains[0]-2.5)<1e-5,JSON.stringify(result.gains));const sh=result.shape,json=JSON.stringify(sh);for(const r of sh.near)assert(Math.abs(r.sum-5/(2.5*.23))<.7&&r.partial>0&&r.partial<=2,'magnified width and edges '+json);for(const r of sh.mid)assert(Math.abs(r.sum-2)<.4,'minified width '+json);assert(sh.far.every(sum=>sum>.02),'continuous when far out '+json);assert(sh.minGain>=.5,'composite coverage far below the HDR coverage '+json);assert(sh.farShown>2*sh.farCovered,'thin trunk brightened '+json);assert(sh.midPeak>.99,'minified peak '+json);assert.deepStrictEqual(sh.leader,[[true,true],[true,false],[false,false]],'leader reveal '+json);assert(result.bend[0]>.34 && result.bend[0]<.40,JSON.stringify(result.bend));assert(result.bend[2]>.48 && result.bend[2]<.54,JSON.stringify(result.bend));assert.equal(result.bend[3],-1);assert.deepStrictEqual(result.duplicate,[1,0,0,0,0]); for(const color of result.colors.slice(0,3)){assert(Math.abs(color[0]/color[2]-.7)<1e-5);assert(Math.abs(color[1]/color[2]-.57)<1e-5)} assert.deepStrictEqual(result.colors[3],[0,0,0]);console.log('Channel width, edges, continuity, leader reveal and natural duplicate guard passed');
+ },{cg,guard,colorize,gain,variantLook}); assert.equal(result.error,0);for(let i=1;i<4;i++)assert(Math.abs(result.gains[i]/result.gains[0]-2.5)<1e-5,JSON.stringify(result.gains));const sh=result.shape,json=JSON.stringify(sh);for(const r of sh.near)assert(Math.abs(r.sum-5/(2.5*.23))<.7&&r.partial>0&&r.partial<=2,'magnified width and edges '+json);for(const r of sh.mid)assert(Math.abs(r.sum-2)<.4,'minified width '+json);assert(sh.far.every(sum=>sum>.02),'continuous when far out '+json);assert(sh.minGain>=.5,'composite coverage far below the HDR coverage '+json);assert(sh.farShown>2*sh.farCovered,'thin trunk brightened '+json);assert(sh.midPeak>.99,'minified peak '+json);assert.deepStrictEqual(sh.leader,[[true,true],[true,false],[false,false]],'leader reveal '+json);assert(result.bend[0]>.34 && result.bend[0]<.40,JSON.stringify(result.bend));assert(result.bend[2]>.48 && result.bend[2]<.54,JSON.stringify(result.bend));assert.equal(result.bend[3],-1);assert.deepStrictEqual(result.duplicate,[1,0,0,0,0]); for(const {kind,peak,out} of result.colors){assert(Math.abs(Math.max(out[0],out[1],out[2])-peak)<1e-4,'radiance kept '+kind);if(kind===0&&peak){assert(Math.abs(out[0]/out[2]-.7)<1e-5);assert(Math.abs(out[1]/out[2]-.57)<1e-5);assert.equal(out[3],1);}}
+ assert.equal(new Set(result.colors.filter(c=>c.peak===100&&c.out[3]>0).map(c=>c.out.slice(0,3).map(v=>v.toFixed(2)).join())).size,9,'every strike type has its own colour');console.log('Channel width, edges, continuity, leader reveal and natural duplicate guard passed');
  } finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

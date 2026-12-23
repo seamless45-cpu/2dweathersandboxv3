@@ -64,8 +64,8 @@ check('hyperbolt is an external positive CG class selected by integer meta.w >= 
   /bool isHyperbolt = isExternalPositive && lightningMeta\.w >= 1\.5;/.test(displayShader) &&
   /bool isSuperbolt = isExternalPositive && lightningMeta\.w >= 0\.5;/.test(displayShader));
 
-check('hyperbolt uses the shared upstream channel colour',
-  /upstreamLightningColor,\s*lightningTime\)/.test(displayShader) && /upstreamColorize\(strikeChannel\)/.test(displayShader));
+check('hyperbolt takes its own channel colour',
+  /upstreamLightningColor,\s*lightningTime\)/.test(displayShader) && /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(displayShader));
 
 check('hyperbolt is 30x brighter (2.5x a superbolt) and lives 0.3 s instead of 2.924',
   /const float hyperboltBrightnessMult = 30\.0;/.test(displayShader) &&

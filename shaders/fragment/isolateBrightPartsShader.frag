@@ -17,7 +17,10 @@ uniform float lightningBloomScale;
 // subtraction. The 1x1 strike gate, written this frame, says whether one is in it.
 uniform bool lightningInScene;
 uniform sampler2D lightningActiveTex;
-out vec3 fragmentColor;
+// r: bolt coverage. g: coverage x how hard that strike type glows (ordinary negative CG = 1).
+uniform sampler2D lightningCoverageTex;
+// a: the part of the bright light that is lightning, so the post pass can treat only its glow.
+out vec4 fragmentColor;
 
 void main()
 {
@@ -26,15 +29,19 @@ void main()
 
   // A return stroke sits at the HDR ceiling (60000). At full strength the pyramid's
   // 1/distance tail turned it into a white oval over the whole view. Saturate the
-  // lightning emission toward lightningBloomMax instead, so the glow hugs the channel
-  // and still fades as the stroke does. Everything else in the scene (sky, clouds, rod
-  // coronas) reaches bloom unchanged.
-  const float lightningBloomMax = 35.0;
-  const float lightningBloomHalf = 600.0; // emission that glows at half the maximum
+  // lightning emission toward lightningBloomMax instead, so it still fades as the stroke
+  // does; the high half point leaves leaders and faint branches crisp. The post pass keeps
+  // the glow next to the channel from swelling over it. Everything else in the scene
+  // (sky, clouds, rod coronas) reaches bloom unchanged.
+  const float lightningBloomMax = 400.0;
+  const float lightningBloomHalf = 12000.0; // emission that glows at half the maximum
   vec3 lightning = sceneCol - background;
   float lightningPeak = max(lightning.r, max(lightning.g, lightning.b));
-  lightning *= lightningBloomScale * lightningBloomMax / (max(lightningPeak, 0.0) + lightningBloomHalf);
+  vec2 cover = texture(lightningCoverageTex, texCoord).rg;
+  float typeGlow = cover.r > 1e-4 ? clamp(cover.g / cover.r, 0.0, 4.0) : 1.0;
+  lightning *= lightningBloomScale * typeGlow * lightningBloomMax / (max(lightningPeak, 0.0) + lightningBloomHalf);
   vec3 outputCol = background + lightning;
+  float boltPeak = max(max(lightning.r, max(lightning.g, lightning.b)), 0.0);
   // Frames without coverage targets (the first ones of a natural strike, before the CPU has
   // heard of it, and canvases too large for the targets) have the bolt in the scene itself.
   // While one is on screen, saturate whatever is far brighter than lit cloud.
@@ -42,12 +49,14 @@ void main()
     const float litCloudMax = 10.0;
     float scenePeak = max(outputCol.r, max(outputCol.g, outputCol.b));
     float over = scenePeak - litCloudMax;
-    if (over > 0.0 && texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5)
+    if (over > 0.0 && texelFetch(lightningActiveTex, ivec2(0, 0), 0).r > 0.5) {
       outputCol *= (litCloudMax + over * lightningBloomMax / (over + lightningBloomHalf)) / scenePeak;
+      boltPeak = max(outputCol.r, max(outputCol.g, outputCol.b));
+    }
   }
   // Prevent a non-finite scene sample from contaminating the bloom pyramid.
   if (any(isnan(outputCol)) || any(isinf(outputCol))) {
-    fragmentColor = vec3(0.0);
+    fragmentColor = vec4(0.0);
     return;
   }
 
@@ -61,5 +70,5 @@ void main()
 #endif
   float gain = excess > 0.0 ? (excess / peak) * 0.02 : 0.0;
 
-  fragmentColor = outputCol * gain;
+  fragmentColor = vec4(outputCol, min(boltPeak, peak)) * gain;
 }

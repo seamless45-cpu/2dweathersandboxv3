@@ -45,13 +45,13 @@ function check(name, condition, detail) {
 /* ----------------------------------------------------- blackbody helper */
 
 check('unused temperature conversion is removed from the hot display path',
-  !/planckBlackbody\(/.test(display) && /upstreamColorize\(strikeChannel\)/.test(display));
+  !/planckBlackbody\(/.test(display) && /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(display));
 
-check('special classes retain their intensity gains and use upstream color',
-  /upstreamColorize\(strikeChannel\)/.test(display) && /positive \? 3600\.0 : 2400\.0/.test(display) &&
+check('special classes retain their intensity gains and take their type colour',
+  /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(display) && /positive \? 3600\.0 : 2400\.0/.test(display) &&
   /const float ccBaseBrightness = 900\.0/.test(display) && /const float extBoltBrightness = 3000\.0/.test(display));
 
-check('superbolts and hyperbolts use upstream channel color',
+check('superbolts and hyperbolts keep their brightness multipliers',
   /upstreamLightningColor,\s*lightningTime\)/.test(display) &&
   /const float superboltBrightnessMult = 12\.0;/.test(display) &&
   /const float hyperboltBrightnessMult = 30\.0;/.test(display));

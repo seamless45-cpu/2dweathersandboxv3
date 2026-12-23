@@ -1,19 +1,27 @@
 // Optional browser test: the real bright pass keeps a return stroke from flooding the bloom
-// pyramid, with coverage targets and without them, and leaves everything else alone.
+// pyramid, with coverage targets and without them, scales it by the strike type's glow
+// strength, leaves everything else alone, and marks how much of the light is lightning.
+// The post pass then shapes only that share of the glow.
 // Run: node tests/gpu-lightning-bloom-saturation.js
 const fs = require('fs'), assert = require('assert'), {chromium} = require('playwright-core');
 (async () => {
   const shader = fs.readFileSync('shaders/fragment/isolateBrightPartsShader.frag', 'utf8');
+  const post = fs.readFileSync('shaders/fragment/postProcessingShader.frag', 'utf8');
+  const slice = (from, to) => post.slice(post.indexOf(from), post.indexOf(to, post.indexOf(from)));
+  const shaping = slice('const float hdrReadCeiling', 'vec3 mapRadiance(') +
+                  slice('const float lightningGlowKnee', 'vec3 sourceMappedColor(');
   const sky = [0.45, 0.6, 0.85], lamp = [300, 240, 90], cloud = [4, 4, 4.5];
   const lit = k => [0.70 * k + sky[0], 0.57 * k + sky[1], k + sky[2]];
-  // [scene, bolt-free background, no coverage targets, strike gate]
+  // [scene, bolt-free background, no coverage targets, strike gate, coverage (r, g)]
   const cases = {
-    returnStroke : [lit(60000), sky, false, true],
-    lateStroke : [lit(500), sky, false, true],
-    lampBesideStrike : [lamp, lamp, false, true],
-    uncoveredStroke : [lit(60000), lit(60000), true, true],
-    uncoveredLitCloud : [cloud, cloud, true, true],
-    lampWithoutStrike : [lamp, lamp, true, false],
+    returnStroke : [lit(60000), sky, false, true, [0.5, 0.5]],
+    hyperboltStroke : [lit(60000), sky, false, true, [0.5, 1.2]],
+    intraCloudStroke : [lit(60000), sky, false, true, [0.5, 0.25]],
+    lateStroke : [lit(500), sky, false, true, [1, 1]],
+    lampBesideStrike : [lamp, lamp, false, true, [0, 0]],
+    uncoveredStroke : [lit(60000), lit(60000), true, true, [0, 0]],
+    uncoveredLitCloud : [cloud, cloud, true, true, [0, 0]],
+    lampWithoutStrike : [lamp, lamp, true, false, [0, 0]],
   };
   const bin = (await import(require.resolve('@sparticuz/chromium'))).default;
   const browser = await chromium.launch({
@@ -22,7 +30,7 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
   });
   try {
     const page = await browser.newPage();
-    const result = await page.evaluate(({shader, cases}) => {
+    const result = await page.evaluate(({shader, shaping, cases}) => {
       const gl = document.createElement('canvas').getContext('webgl2');
       if (!gl || !gl.getExtension('EXT_color_buffer_float'))
         throw Error('float framebuffer unavailable');
@@ -42,7 +50,7 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
       if (!gl.getProgramParameter(program, gl.LINK_STATUS))
         throw Error(gl.getProgramInfoLog(program));
       gl.useProgram(program);
-      const textures = [0, 1, 2].map(unit => {
+      const textures = [0, 1, 2, 3].map(unit => {
         const t = gl.createTexture();
         gl.activeTexture(gl.TEXTURE0 + unit);
         gl.bindTexture(gl.TEXTURE_2D, t);
@@ -56,7 +64,7 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, new Float32Array([...rgb, 1]));
       };
       const target = gl.createTexture();
-      gl.activeTexture(gl.TEXTURE3);
+      gl.activeTexture(gl.TEXTURE4);
       gl.bindTexture(gl.TEXTURE_2D, target);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, null);
       gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
@@ -66,32 +74,70 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
       gl.uniform1i(uniform('hdrTex'), 0);
       gl.uniform1i(uniform('lightningBackgroundTex'), 1);
       gl.uniform1i(uniform('lightningActiveTex'), 2);
+      gl.uniform1i(uniform('lightningCoverageTex'), 3);
       gl.uniform1f(uniform('lightningBloomScale'), 1);
-      const peaks = {};
-      for (const [name, [scene, background, inScene, gate]] of Object.entries(cases)) {
+      const peaks = {}, shares = {};
+      for (const [name, [scene, background, inScene, gate, cover]] of Object.entries(cases)) {
         set(0, scene);
         set(1, background);
         set(2, [gate ? 1 : 0, 0, 0]);
+        set(3, [...cover, 0]);
         gl.uniform1i(uniform('lightningInScene'), inScene ? 1 : 0);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         const pixel = new Float32Array(4);
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, pixel);
         peaks[name] = Math.max(pixel[0], pixel[1], pixel[2]);
+        shares[name] = pixel[3];
       }
-      return {peaks, error : gl.getError()};
-    }, {shader, cases});
+      // The post pass: [bloom rgb, lightning share] -> shaped bloom peak.
+      const shape = gl.createProgram();
+      gl.attachShader(shape, compile(gl.VERTEX_SHADER,
+        '#version 300 es\nvoid main(){gl_Position=vec4(vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.,0,1);}'));
+      gl.attachShader(shape, compile(gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float;uniform vec4 value;out vec4 result;' +
+        shaping + '\nvoid main(){result=vec4(shapedBloom(value),1.);}'));
+      gl.linkProgram(shape);
+      if (!gl.getProgramParameter(shape, gl.LINK_STATUS))
+        throw Error(gl.getProgramInfoLog(shape));
+      gl.useProgram(shape);
+      const shaped = [[3, 2, 1, 0], [0.2, 0.14, 0.07, 0.2], [2, 1.4, 2, 2], [20, 14, 20, 20], [20, 14, 20, 0.2]].map(value => {
+        gl.uniform4f(gl.getUniformLocation(shape, 'value'), ...value);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const pixel = new Float32Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, pixel);
+        return Array.from(pixel.slice(0, 3));
+      });
+      return {peaks, shares, shaped, error : gl.getError()};
+    }, {shader, shaping, cases});
     assert.strictEqual(result.error, 0);
     const p = result.peaks, report = JSON.stringify(p);
     // What the pass extracts from a scene it leaves alone.
     const untouched = rgb => (Math.max(...rgb) - 1.05) * 0.02;
-    // A stroke at the HDR ceiling used to reach the pyramid at about 1200.
-    assert(p.returnStroke > 0.4 && p.returnStroke < 1, report);
-    assert(p.uncoveredStroke > 0.4 && p.uncoveredStroke < 1.5, report);
-    // An ageing stroke still glows.
-    assert(p.lateStroke > 0.2 && p.lateStroke < p.returnStroke, report);
+    // A stroke at the HDR ceiling used to reach the pyramid at about 1200, and later at 0.7,
+    // which read as too weak.
+    assert(p.returnStroke > 5 && p.returnStroke < 8, report);
+    assert(p.uncoveredStroke > 5 && p.uncoveredStroke < 9, report);
+    // Each strike type glows by its own strength.
+    assert(Math.abs(p.hyperboltStroke / p.returnStroke - 2.4) < 0.05, report);
+    assert(Math.abs(p.intraCloudStroke / p.returnStroke - 0.5) < 0.02, report);
+    // An ageing stroke still glows, far less.
+    assert(p.lateStroke > 0.2 && p.lateStroke < p.returnStroke / 5, report);
+    // Alpha is the lightning part of the extracted light.
+    const s = result.shares, shares = JSON.stringify(s);
+    assert(s.returnStroke > 0.98 * p.returnStroke && s.returnStroke <= p.returnStroke, shares);
+    assert(Math.abs(s.uncoveredStroke - p.uncoveredStroke) < 1e-3, shares);
+    for (const name of ['lampBesideStrike', 'lampWithoutStrike', 'uncoveredLitCloud'])
+      assert.strictEqual(s[name], 0, name + ' ' + shares);
+    // Other glow and faint lightning glow pass unchanged; strong lightning glow is compressed
+    // but keeps growing, and only by the lightning share.
+    const [lampGlow, faint, strong, stronger, mostlyLamp] = result.shaped, glow = JSON.stringify(result.shaped);
+    const near = (a, b) => Math.abs(a - b) < 1e-5;
+    assert([3, 2, 1].every((v, i) => near(lampGlow[i], v)) && near(faint[0], 0.2), glow);
+    assert(strong[0] > 0.8 && strong[0] < 1.2 && stronger[0] > strong[0] + 0.7 && stronger[0] < 2.5, glow);
+    assert(near(strong[1] / strong[0], 0.7), glow);
+    assert(mostlyLamp[0] === 20, glow);
     for (const [name, scene] of [['lampBesideStrike', lamp], ['lampWithoutStrike', lamp], ['uncoveredLitCloud', cloud]])
       assert(Math.abs(p[name] - untouched(scene)) < 1e-3, name + ' ' + report);
-    console.log('GPU: a return stroke stays out of the bloom flood, covered or not', report);
+    console.log('GPU: stroke glow is bounded, scaled by strike type and shaped apart from other bloom', report);
   } finally {
     await browser.close();
   }

@@ -123,12 +123,12 @@ check('only external positive CG can receive the 7.2% superbolt flag',
   /vec4\(originX, 0\.0, 0\.0, 0\.0\)/.test(locationShader) &&
   !/isSuperboltCG/.test(locationShader));
 
-check('superbolts keep their brightness and lifetime while using upstream color',
+check('superbolts keep their brightness and lifetime',
   /bool isSuperbolt = isExternalPositive && lightningMeta\.w >= 0\.5;/.test(displayShader) &&
   /const float superboltBrightnessMult = 12\.0;/.test(displayShader) &&
   /const float superboltDurationShorten = 0\.1;/.test(displayShader) &&
   /upstreamLightningColor,\s*lightningTime\)/.test(displayShader) &&
-  /vec3 lightningIlluminationTint = vec3\(1\.0\)/.test(displayShader) && /upstreamColorize\(strikeChannel\)/.test(displayShader) &&
+  /vec3 lightningIlluminationTint = vec3\(1\.0\)/.test(displayShader) && /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(displayShader) &&
   /lightningTime >= repeatPeriod \* flickers \+ \(2\.924 - strokeDurationShorten\)/.test(displayShader) &&
   /if \(isSuperbolt\)\s*\n\s*lightningOnLight \*= strokeBrightnessMult;/.test(displayShader));
 
@@ -222,8 +222,8 @@ check('app.js implements visible low-frequency camera shake triggered by all lig
   const red = 3.2406 * X - 1.5372 * Y - 0.4986 * Z;
   const green = -0.9689 * X + 1.8758 * Y + 0.0415 * Z;
   const blue = 0.0557 * X - 0.2040 * Y + 1.0570 * Z;
-  check('the displayed superbolt uses the shared upstream color',
-    /upstreamLightningColor,\s*lightningTime\)/.test(displayShader) && /upstreamColorize\(strikeChannel\)/.test(displayShader));
+  check('the displayed superbolt takes its type colour',
+    /upstreamLightningColor,\s*lightningTime\)/.test(displayShader) && /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(displayShader));
 }
 
 // Duration & brightness math check: peak ignition at T=0 is 12x, ends 0.1s earlier (T=2.824)

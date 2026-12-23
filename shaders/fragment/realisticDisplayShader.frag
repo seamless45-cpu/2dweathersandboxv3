@@ -129,6 +129,7 @@ bool sampledFork = false;     // this pixel holds a leader fork
 float sampledTrunkGain = 0.0; // composite-only shaping of the ordinary CG trunk
 float lightningPixelCoverage = 0.0;
 float lightningCoverageGain = 0.0; // applied to ordinary CG coverage in the composite
+float lightningGlowGain = 1.0; // glow strength of the strike that lights this pixel most
 vec3 lightningEmission = vec3(0.0);
 
 float shadowLight;
@@ -356,13 +357,24 @@ float fractalLateralJagDeriv(float t, float spanKm, float seed, float amp)
   return (0.58 * f1 * sgn1 + 0.28 * f2 * sgn2 + 0.13 * f3 * sgn3) * spanKm * amp * 4.0;
 }
 
-// Niels747's original linear-RGB lightning channel colour. All variants keep
-// their own geometry and intensity, but use the same upstream colour.
+// Niels747's original linear-RGB lightning channel colour: the ordinary negative CG, and
+// what every geometry is built in before variantLook() gives its strike type its own.
 const vec3 upstreamLightningColor = vec3(0.70, 0.57, 1.0);
-vec3 upstreamColorize(vec3 radiance)
+
+// Channel colour (rgb, brightest component 1) and glow strength (a, next to an ordinary
+// negative CG) of each strike type. Negative discharges run cool and positive ones warm;
+// positive strokes carry more current, so they glow harder than their negative partners.
+vec4 variantLook(bool isFlash, bool isPositiveIC, bool isCloudToCloud, bool isPositiveCC,
+                 bool isGeneratorStrike, bool isExternalPositive, bool isSuperbolt, bool isHyperbolt)
 {
-  float peak = max(radiance.r, max(radiance.g, radiance.b));
-  return max(peak, 0.0) * upstreamLightningColor;
+  if (isHyperbolt) return vec4(1.00, 0.45, 0.30, 2.4);
+  if (isSuperbolt) return vec4(1.00, 0.74, 0.36, 1.9);
+  if (isExternalPositive) return vec4(1.00, 0.56, 0.62, 1.4);
+  if (isGeneratorStrike) return vec4(0.40, 0.88, 1.00, 0.85);
+  if (isCloudToCloud) return isPositiveCC ? vec4(1.00, 0.48, 0.84, 0.9) : vec4(0.40, 0.58, 1.00, 0.65);
+  if (isPositiveIC) return vec4(0.90, 0.48, 1.00, 0.75);
+  if (isFlash) return vec4(0.50, 0.76, 1.00, 0.5);
+  return vec4(upstreamLightningColor, 1.0);
 }
 
 // Keep the original channel radiance. The artwork's 100,000-unit return
@@ -937,6 +949,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
   // Slots are independent, so a new strike never truncates a running one.
   vec3 lightningBoltLight = vec3(0.0); // special discharge channels
   vec3 upstreamGroundLight = vec3(0.0); // ordinary CG retains upstream radiance
+  float brightestStrike = 0.0;          // decides whose glow strength this pixel takes
 #ifndef DISABLE_LIGHTNING_DISPLAY
   // Quiet sky: six texelFetches across every scene pixel saved for free.
   for (int slot = 0; lightningStrikeActive && slot < lightningStrikeSlotLimit; slot++) {
@@ -1024,9 +1037,15 @@ vec4 computeAirColor(vec2 bndFragCoord)
     float polarityGain = isExternalPositive ? 2.5 : ((isPositiveIC || isPositiveCC) ? (2.5 / 1.5) : 1.0);
     strikeChannel *= 2.0 * polarityGain;
 
-    // Ordinary CG already carries the upstream RGB. Other variants retain
-    // their geometry while adopting that same colour.
+    // Ordinary CG already carries the upstream RGB. Other variants keep their
+    // geometry and take their type's colour at the same radiance.
     float strikePeak = max(strikeChannel.r, max(strikeChannel.g, strikeChannel.b));
+    vec4 look = variantLook(isFlash, isPositiveIC, isCloudToCloud, isPositiveCC,
+                            isGeneratorStrike, isExternalPositive, isSuperbolt, isHyperbolt);
+    if (strikePeak > brightestStrike) {
+      brightestStrike = strikePeak;
+      lightningGlowGain = look.a;
+    }
     // Thin channels read fuller the brighter they are. Boosting the ordinary CG trunk that
     // way would harden its anti-aliased edges, so it is shaped in boltTrunkCoverage instead;
     // its forks and every other strike take the boost.
@@ -1041,7 +1060,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
     if (ordinaryCG)
       upstreamGroundLight += strikeChannel;
     else
-      lightningBoltLight += upstreamColorize(strikeChannel);
+      lightningBoltLight += look.rgb * max(strikePeak, 0.0);
     // Transparent, unobstructed air has no surface for this illumination to
     // light. Keep the channel and bloom above, and retain lighting anywhere a
     // later terrain, vegetation, powerline or rod overlay can make the pixel opaque.
@@ -1168,6 +1187,7 @@ void main()
   lightningCoverageOutput = vec4(0.0);
   lightningPixelCoverage = 0.0;
   lightningCoverageGain = 0.0;
+  lightningGlowGain = 1.0;
   lightningEmission = vec3(0.0);
   onLight = vec3(0.0);
   rodGlow = vec3(0.0);
@@ -2291,7 +2311,8 @@ void main()
       lightningPixelCoverage = min(1.0, lightningPixelCoverage * lightningCoverageGain);
   }
   lightningBackgroundOutput = vec4(sceneWithoutLightning, opacity);
-  lightningCoverageOutput = vec4(lightningPixelCoverage * (1.0 - terrainOcclusion), 0.0, 0.0, 0.0);
+  lightningCoverageOutput = vec4(lightningPixelCoverage * (1.0 - terrainOcclusion),
+                                 lightningPixelCoverage * (1.0 - terrainOcclusion) * lightningGlowGain, 0.0, 0.0);
 
   cursorBaseScene = sceneWithLightning;
   }

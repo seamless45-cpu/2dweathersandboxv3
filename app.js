@@ -2236,7 +2236,7 @@ function ensureLightningCoverageTarget(target)
   if (target.lightningCoverageTexture) return true;
   if (target.lightningCoverageAttempted) return false;
   target.lightningCoverageAttempted = true;
-  if (target.width * target.height * 10 > 64 * 1024 * 1024) {
+  if (target.width * target.height * 12 > 80 * 1024 * 1024) { // 8 B background + 4 B coverage
     console.warn('Lightning coverage targets exceed memory budget; using HDR fallback.');
     return false;
   }
@@ -2249,7 +2249,7 @@ function ensureLightningCoverageTarget(target)
   gl.activeTexture(gl.TEXTURE0);
   for (const [texture, attachment, internalFormat, format] of [
     [background, gl.COLOR_ATTACHMENT2, gl.RGBA16F, gl.RGBA],
-    [coverage, gl.COLOR_ATTACHMENT3, gl.R16F, gl.RED]
+    [coverage, gl.COLOR_ATTACHMENT3, gl.RG16F, gl.RG] // g: coverage x the strike type's glow strength
   ]) {
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -11537,8 +11537,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-21.79'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.79')
+    loadSourceFile('shaders/common.glsl?v=2026-12-21.80'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.80')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12761,7 +12761,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.79');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.80');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -13775,6 +13775,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'hdrTex'), 0);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'lightningBackgroundTex'), 1);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'lightningActiveTex'), 2);
+  gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'lightningCoverageTex'), 3);
   const isolateBrightPartsGateProgram = compileFragmentVariant(
     postProcessingVertexShader, isolateBrightPartsShaderSource, ['BLOOM_DISCARD_DARK'],
     'shaders/fragment/isolateBrightPartsShader.frag'
@@ -13783,6 +13784,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'hdrTex'), 0);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'lightningBackgroundTex'), 1);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'lightningActiveTex'), 2);
+  gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'lightningCoverageTex'), 3);
 
   const lightningActiveGateProgram = compileFragmentVariant(
     simVertexShader, lightningActiveShaderSource, ['DISCARD_QUIET'],
@@ -15758,6 +15760,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         const bloomLightningInScene = !SETUP_MODE && !hasLightningCoverage;
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
+        // Each strike type's glow strength. Without the target there is no bolt to scale.
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningCoverageTexture : sceneHdrFBO.texture);
         gl.activeTexture(gl.TEXTURE0);
 
         // The scene pass scissors itself to the simulation band; bloom must not inherit
@@ -16916,7 +16921,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.79');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.80');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

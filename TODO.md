@@ -1163,3 +1163,22 @@ lightning-mrt is fixed: its shader slice was stale).
 - [ ] IC, CC and positive CG draw the trunk only, without side branches.
 
 Tests: `check-*.js` 132/132, `gpu-*.js` 30/41. The eleven failures also fail on `main`.
+
+## 2026-12-21 — brighter lightning, colour and glow per strike type (build 2026-12-21.80)
+
+- [x] Too weak after `.79`: the bright pass now saturates lightning emission toward 400 (was 35),
+      half of that at 12,000 (was 600). Raising only that turned the channel into a smooth tube, so
+      the post pass lets the lightning share of the glow grow only logarithmically above 0.25.
+      On the same negative CG the white core is as wide as in `.79`, the kinks and forks stay, and
+      the halo reaches much farther. Checked at night and in daylight.
+- [x] Each type has its own colour and glow strength (`variantLook()`): -CG violet 1, -IC ice blue
+      0.5, -CC blue 0.65, +IC lilac 0.75, generator cyan 0.85, +CC pink 0.9, +CG rose 1.4,
+      superbolt gold 1.9, hyperbolt red-orange 2.4. Channel radiance is unchanged.
+- [x] The coverage target is now RG16F (g = coverage x glow strength) within an 80 MiB budget.
+- [ ] Cloud illumination stays neutral for every type.
+- [ ] Frames without coverage targets (the first frames of a natural strike, canvases over about
+      7 megapixels) glow at one strength for every type.
+- [ ] In the test world, after several strikes in one session, superbolts and hyperbolts light a
+      large white patch near the ground. It stays with bloom off, so it is scene light, which this
+      build does not change. A shorter session shows no such patch on `.79` or on this build.
+      Not reproduced on `.79` with the longer strike history.
