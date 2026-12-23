@@ -91,6 +91,11 @@ int rodLowerBound(float x)
   return lo;
 }
 uniform float originalBoltBottomU; // original artwork ground contact for rod alignment
+// The tile's trunk (lightningGenerator.js, trunkPath): 256 points down the tile, two to a
+// vector, each the smoothed path and the trunk's kink off it, in u.
+uniform vec4 lightningPath[128];
+// How much of that kinking the strike being drawn keeps; 1 is the tile as drawn.
+float channelJaggedness = 1.0;
 
 // Power lines: transmission pylons and sagging catenary conductors (RGBA32F x 2 rows).
 // Row 0: (x1, baseY1, x2, baseY2) — if baseY2 < 0.0 only the pylon at (x1, baseY1) draws.
@@ -501,9 +506,9 @@ float boltTrunkCoverage(float trunk, vec2 gradX, vec2 gradY)
 // The cloud-to-ground channel: fires immediately on trigger with no fixed
 // pre-strike latency, written at the stroke's own curve times mainBoltBrightness.
 // The light it throws is the bolt itself plus one tight lobe on the cloud around
-// it, and the bloom takes two percent of the frame as it always did. There is no
-// easing of the tail and no second, wide lobe: a stroke goes from white to gone
-// as fast as the curve does. When captured by a lightning rod, the channel
+// it, and the bloom takes two percent of it once the bright pass has saturated it.
+// There is no easing of the tail and no second, wide lobe: a stroke goes from white
+// to gone as fast as the curve does. When captured by a lightning rod, the channel
 // terminates squarely on the rod's copper tip instead of passing underground.
 vec3 displayLightning(vec2 pos, float originX, float lightningTime, float currentLightningIntensity)
 {
@@ -551,6 +556,7 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
   const float leaderBrightness = 50000.0;
   const float mainBoltBrightness = 100000.0;
   const float returnThreshold = 0.95;
+  const float forkRadiance = 0.8; // HDR, before the strike loop's 2x channel gain
   vec2 uvScale = vec2(scaleMult * aspectRatios[0] / lightningTexAspect, -scaleMult);
   vec2 gradX = screenTexDx * uvScale, gradY = screenTexDy * uvScale;
   float trunk = boltTrunkCoverage(textureGrad(lightningTex, lightningTexCoord, gradX, gradY).r, gradX, gradY);
@@ -560,6 +566,16 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
     pixVal = trunk * (1.0 - returnThreshold); // the upstream radiance of a covered pixel
     currentLightningIntensity *= mainBoltBrightness;
     pixVal *= currentLightningIntensity;
+    // The first return stroke lights the forks too, dim violet next to the white trunk.
+    // They fade within it; restrikes follow the main channel only.
+    float forkFade = 1.0 - smoothstep(0.1, 1.5, lightningTime - 1.0);
+    if (forkFade > 0.0) {
+      vec2 art = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).rg;
+      // Square root: thin forks and mip-averaged ones stay visible.
+      float fork = clamp(1.15 * sqrt(max(art.g - art.r, 0.0)) - 0.08, 0.0, 1.0);
+      sampledStrikeCoverage = max(trunk, fork);
+      pixVal += fork * forkRadiance * forkFade;
+    }
   } else { // stepped leader, growing from the top to the bottom
     float threshold = clamp(1.0 - lightningTime * branchShowFactor + lightningTexCoord.y * branchShowFactor, 0.0, 1.0);
     // The full-brightness trunk appears as soon as the threshold drops below 1. Forks are
@@ -593,15 +609,46 @@ float sampleArtworkCoverage(sampler2D artworkTex, float u, float t, vec2 gradX, 
 // Project the original bolt tile onto a path. Only the trunk (the pre-thresholded red
 // channel) is drawn here; the endpoint shear keeps captured rods and
 // cloud-to-cloud targets attached to the generated bolt's actual lower tip.
+// Other variants keep a share of the trunk's kinks (channelJaggedness). From 0.7 up that is the
+// artwork with each row slid towards the smoothed path: continuous, so it cannot break, and
+// still at both ends. Below it a slide leaves the artwork's sideways steps standing out as
+// barbs, so the path itself is drawn as a stroke.
 float adaptedUpstreamArtwork(float u, float t, vec2 gradX, vec2 gradY)
 {
   float shear = originalBoltBottomU - 0.5;
   u += shear * clamp(t, 0.0, 1.0);
-  if (u < 0.01 || u > 0.99 || t < 0.01 || t > 0.99)
+  float x = clamp(t, 0.0, 1.0) * 255.0;
+  int i = min(int(x), 254);
+  vec4 first = lightningPath[i / 2], second = lightningPath[(i + 1) / 2];
+  vec2 above = i % 2 == 0 ? first.xy : first.zw;
+  vec2 below = i % 2 == 0 ? second.zw : second.xy;
+  vec2 here = mix(above, below, x - float(i)); // (smoothed path, kink)
+  vec2 slope = (below - above) * 255.0;        // per unit of t
+  if (channelJaggedness >= 0.7) {
+    float smoothing = 1.0 - channelJaggedness;
+    u += smoothing * here.y;
+    if (u < 0.01 || u > 0.99 || t < 0.01 || t > 0.99)
+      return 0.0;
+    float dudt = shear + smoothing * slope.y;
+    gradX.x += dudt * gradX.y;
+    gradY.x += dudt * gradY.y;
+    return sampleArtworkCoverage(lightningTex, u, t, gradX, gradY);
+  }
+  if (t < 0.01 || t > 0.99 || here.x <= 0.0) // no path until the tile arrives
     return 0.0;
-  gradX.x += shear * gradX.y;
-  gradY.x += shear * gradY.y;
-  return sampleArtworkCoverage(lightningTex, u, t, gradX, gradY);
+  float path = here.x + channelJaggedness * here.y;
+  float pathSlope = slope.x + channelJaggedness * slope.y;
+  float across = u - path;
+  float pixel = max(length(vec2(gradX.x + (shear - pathSlope) * gradX.y,
+                                gradY.x + (shear - pathSlope) * gradY.y)), 1e-6);
+  // As wide and soft as the artwork measures: its 9 px stroke and zigzags put 12.5 px of light on
+  // the same path, and a tent 1.25 pixels either way matches its mip edges at every zoom.
+  float halfWidth = 0.0025 * sqrt(1.0 + 0.25 * pathSlope * pathSlope); // the tile is twice as tall as wide
+  vec2 edge = clamp(vec2(across + halfWidth, across - halfWidth) / (1.25 * pixel), -1.0, 1.0);
+  vec2 cdf = 0.5 + edge - 0.5 * edge * abs(edge);
+  float coverage = cdf.x - cdf.y;
+  sampledStrikeCoverage = coverage;
+  return coverage;
 }
 
 // Project a bent cloud channel in a local orthonormal frame. The asymmetric
@@ -921,6 +968,13 @@ vec4 computeAirColor(vec2 bndFragCoord)
     bool isPositiveCC = isCloudToCloud && lightningMeta.y >= 2.5;
     bool isSuperbolt = isExternalPositive && lightningMeta.w >= 0.5;
     bool isHyperbolt = isExternalPositive && lightningMeta.w >= 1.5;
+    // Jaggedness by type and polarity. Negative leaders advance in steps and come out kinked;
+    // positive ones run far more continuously. Cloud discharges sit between the two ground
+    // strokes. An ordinary negative CG is the tile itself (displayLightning).
+    channelJaggedness = isExternalPositive ? (isHyperbolt ? 0.15 : (isSuperbolt ? 0.25 : 0.35))
+                        : isGeneratorStrike ? 0.6
+                        : isCloudToCloud ? (isPositiveCC ? 0.4 : 0.85)
+                        : isPositiveIC ? 0.45 : (isFlash ? 0.75 : 1.0);
     vec3 lightningIlluminationTint = vec3(1.0);
     float strokeBrightnessMult = isHyperbolt ? 30.0 : 12.0;
     sampledStrikeCoverage = 0.0;

@@ -15,5 +15,11 @@ assert.match(app, /if \(!SETUP_MODE && \(guiControls\.bloomEnabled \|\| lightnin
   'lightning always gets bloom even if general bloom is toggled off');
 assert.match(app, /const bloomFullNeeded = bloomForcedActive \|\| bloomDetectedBright;/, 'bright strikes still run the shared pyramid');
 assert.match(app, /const bloomLightningScale = hasLightningCoverage \? LIGHTNING_BLOOM_SCALE : 1\.0;/, 'lightning bloom is not disabled during a strike');
+// A frame without coverage targets tells the bright pass that the bolt is in the scene itself.
+assert.match(app, /const bloomLightningInScene = !SETUP_MODE && !hasLightningCoverage;\s*gl\.activeTexture\(gl\.TEXTURE2\);\s*gl\.bindTexture\(gl\.TEXTURE_2D, lightningActiveTexture\);/);
+for (const program of ['isolateBrightPartsProgram', 'isolateBrightPartsGateProgram']) {
+  assert(app.includes(`getUniformLoc(${program}, 'lightningInScene'), bloomLightningInScene`), program);
+  assert(app.includes(`getUniformLocation(${program}, 'lightningActiveTex'), 2`), program);
+}
 assert.doesNotMatch(app, /lightningBloomCooldownFrames|suppressForStrike/, 'no strike-time bloom or supersampling suppression remains');
 console.log('Lightning uses the shared bright-pass and bloom pipeline at full intensity.');
