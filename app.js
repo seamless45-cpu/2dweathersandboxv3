@@ -2381,9 +2381,8 @@ const BLOOM_PYRAMID_HOLD_FRAMES = 2;
 // whose GPU queue had already drained instead of waiting for its rotation slot.
 const earlyProbeAnswers = {lightningActive : 0, bloomBright : 0};
 
-// Preserve the full Niels747 lightning emission in the shared bright-pass/bloom
-// pipeline. The source artwork and channel intensity already establish the
-// upstream brightness; scaling it down made strikes lose their characteristic glow.
+// Share of the isolated lightning emission handed to the bright pass. The pass saturates it
+// (isolateBrightPartsShader.frag): unbounded, a return stroke flooded the view with bloom.
 const LIGHTNING_BLOOM_SCALE = 1.0;
 
 // Realistic-display #define set for one frame. The render path and the startup
@@ -11538,8 +11537,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-21.78'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.78')
+    loadSourceFile('shaders/common.glsl?v=2026-12-21.79'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.79')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12140,6 +12139,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const numLightningTextures = mobileArtwork ? 1 : readLightningTileBudget();
   const originalBoltBottomUs = new Float32Array(numLightningTextures).fill(0.5);
+  // Per tile: where its trunk runs, for the variants other than ordinary CG (zero until made).
+  const lightningPaths = Array.from({length : numLightningTextures}, () => new Float32Array(512));
 
 
 
@@ -12655,6 +12656,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function generateLightningTexture(i, artwork)
   {
     originalBoltBottomUs[i] = findBoltBottomU(artwork, 1);
+    lightningPaths[i].set(artwork.path);
     // RG: upstream return coverage and raw leader intensity; no legacy art.
     gl.bindTexture(gl.TEXTURE_2D, lightningTextures[i]);
     // Allocate the whole level without touching a single byte: no copy, no mip work.
@@ -12759,7 +12761,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.78');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.79');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -12797,11 +12799,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // A modest source-resolution increase retains more of the original kinks.
       // Older GPUs that cannot fit the taller tile keep the previous size.
       if (gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 3200)
-        lightningGeneratorWorker.postMessage({width : 1600, height : 3200, logicalScale : 0.64});
+        lightningGeneratorWorker.postMessage({width : 1600, height : 3200, logicalScale : 0.64, detail : true});
       else
-        lightningGeneratorWorker.postMessage({width : 1250, height : 2500, logicalScale : 0.5});
+        lightningGeneratorWorker.postMessage({width : 1250, height : 2500, logicalScale : 0.5, detail : true});
     } else
-      lightningGeneratorWorker.postMessage({width : 2500, height : 5000});
+      lightningGeneratorWorker.postMessage({width : 2500, height : 5000, detail : true});
   }
 
   const emptyLightningTexturePixel = new Uint8Array([0, 0]);
@@ -13772,6 +13774,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.useProgram(isolateBrightPartsProgram);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'hdrTex'), 0);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'lightningBackgroundTex'), 1);
+  gl.uniform1i(gl.getUniformLocation(isolateBrightPartsProgram, 'lightningActiveTex'), 2);
   const isolateBrightPartsGateProgram = compileFragmentVariant(
     postProcessingVertexShader, isolateBrightPartsShaderSource, ['BLOOM_DISCARD_DARK'],
     'shaders/fragment/isolateBrightPartsShader.frag'
@@ -13779,6 +13782,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.useProgram(isolateBrightPartsGateProgram);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'hdrTex'), 0);
   gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'lightningBackgroundTex'), 1);
+  gl.uniform1i(gl.getUniformLocation(isolateBrightPartsGateProgram, 'lightningActiveTex'), 2);
 
   const lightningActiveGateProgram = compileFragmentVariant(
     simVertexShader, lightningActiveShaderSource, ['DISCARD_QUIET'],
@@ -15654,7 +15658,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         bindRealisticCommonUniforms(realisticDisplayProgram);
         if (cursorType !== 0) setBrushCursor(realisticDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
         gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'displayVectorField'), vectorsActiveNow ? displayVectorField : 0.0);
-        if (lightningStateNeeded) gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
+        if (lightningStateNeeded) {
+          gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
+          gl.uniform4fv(getUniformLoc(realisticDisplayProgram, 'lightningPath'), lightningPaths[lightningTexNum]);
+        }
         if (rodsActiveNow) {
           uploadLightningRodUniforms(realisticDisplayProgram);
           gl.activeTexture(gl.TEXTURE10);
@@ -15673,7 +15680,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         bindRealisticCommonUniforms(realisticDisplayProgram);
         setBrushCursor(realisticDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
         gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'displayVectorField'), vectorsActiveNow ? displayVectorField : 0.0);
-        if (lightningStateNeeded) gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
+        if (lightningStateNeeded) {
+          gl.uniform1f(getUniformLoc(realisticDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
+          gl.uniform4fv(getUniformLoc(realisticDisplayProgram, 'lightningPath'), lightningPaths[lightningTexNum]);
+        }
         if (rodsActiveNow) {
           uploadLightningRodUniforms(realisticDisplayProgram);
           gl.activeTexture(gl.TEXTURE10);
@@ -15744,6 +15754,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         const bloomLightningScale = hasLightningCoverage ? LIGHTNING_BLOOM_SCALE : 1.0;
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningBackgroundTexture : sceneHdrFBO.texture);
+        // Without that target the bright pass reads the strike gate to know a bolt is in the scene.
+        const bloomLightningInScene = !SETUP_MODE && !hasLightningCoverage;
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
         gl.activeTexture(gl.TEXTURE0);
 
         // The scene pass scissors itself to the simulation band; bloom must not inherit
@@ -15765,6 +15779,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           // The forced path writes every pixel, so it needs no clear.
           gl.useProgram(isolateBrightPartsProgram);
           gl.uniform1f(getUniformLoc(isolateBrightPartsProgram, 'lightningBloomScale'), bloomLightningScale);
+          gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningInScene'), bloomLightningInScene);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // render bright parts to seperate texture
         } else {
           bloomGateFrames.gated++;
@@ -15777,6 +15792,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           // discarded before they reach the query.
           gl.useProgram(isolateBrightPartsGateProgram);
           gl.uniform1f(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBloomScale'), bloomLightningScale);
+          gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningInScene'), bloomLightningInScene);
           if (drawGateQuerySupported && !bloomQueryPending && !bloomQuery)
             bloomQuery = gl.createQuery();
           const q = drawGateQuerySupported && !bloomQueryPending ? bloomQuery : null;
@@ -15827,9 +15843,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           }
 
           // upsample and add
-          // Each upsample step adds the coarser mip at a reduced weight. With a full
-          // ONE/ONE add, the 2x2 mip's wide bright tail re-enters every level at full
-          // strength and turns a thin lightning channel into a solid white oval.
+          // Every level adds at full weight. The bright pass keeps lightning bounded, so the
+          // coarse levels' wide tail cannot turn a thin channel into a white oval.
           gl.blendFunc(gl.ONE, gl.ONE); // add to the existing texture (Niels747's original)
           gl.enable(gl.BLEND);
 
@@ -16901,7 +16916,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.78');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.79');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

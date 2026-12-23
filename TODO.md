@@ -1137,3 +1137,29 @@ tornado, tornado-damage, waterspout, zoom-lightning-supersampling.
 
 Tests: `check-*.js` 130/130, `gpu-*.js` 29/40. The eleven failures also fail on `main` (the list above;
 lightning-mrt is fixed: its shader slice was stale).
+
+## 2026-12-21 — detailed channel without the washout (build 2026-12-21.79)
+
+- [x] Washed out: a return stroke sits at the HDR ceiling and reached the bloom pyramid at about
+      1200, so its glow buried the channel and often the whole view. The bright pass now saturates
+      lightning emission (at most 35 before the usual 2%): the halo hugs the channel and fades with
+      the stroke. Sky, clouds and lamps bloom as before. This departs from upstream's unbounded
+      glow (restored in `a964d95`) on purpose.
+- [x] Frames without coverage targets (the first frames of a natural strike, before the CPU has
+      heard of it, and canvases over the 64 MiB budget, about 4K) read the strike gate in the
+      bright pass and saturate whatever is far brighter than lit cloud.
+- [x] Smooth channel: the tile worker now kinks it (angular per-row jitter), hangs short dim spurs
+      off it and fills the slits branches cut across it. Same 9 px width, same ends. Built once per
+      tile in the worker (about 0.1 s more); nothing extra per frame.
+- [x] The first return stroke lights the forks too (dim violet, gone within 30 iterations). Before,
+      only the leader showed them.
+- [x] Jaggedness by type and polarity (share of the trunk's kinks kept): -CG 100% (the artwork),
+      -CC 85%, -IC 75%, generator 60%, +IC 45%, +CC 40%, +CG 35%, superbolt 25%, hyperbolt 15%.
+      The worker sends the trunk's smoothed path and kinks per tile; both ends are unchanged.
+      Negative cloud channels slide the artwork's rows. Positive ones and the generator draw the
+      path as a stroke, because sliding left the artwork's sideways steps as barbs. The stroke
+      carries the same light and boosted width as the artwork (measured at 2 to 20 texels per
+      pixel).
+- [ ] IC, CC and positive CG draw the trunk only, without side branches.
+
+Tests: `check-*.js` 132/132, `gpu-*.js` 30/41. The eleven failures also fail on `main`.

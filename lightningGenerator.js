@@ -2,7 +2,7 @@
  * leader intensity. Both come from Niels747's artwork; no unused second bolt
  * is generated. The legacy network API remains for offline compatibility. */
 if (typeof importScripts === 'function')
-  importScripts('./upstreamLightningGenerator.js?v=2026-12-21.78');
+  importScripts('./upstreamLightningGenerator.js?v=2026-12-21.79');
 
 onmessage = (event) => {
   const msg = event.data || {};
@@ -27,8 +27,147 @@ onmessage = (event) => {
     packed[i * 2] = Math.round(Math.max(raw - 255 * 0.95, 0) * 20 * alpha);
     packed[i * 2 + 1] = raw > 255 * 0.95 ? packed[i * 2] : raw;
   }
-  postMessage({width : width, height : height, data : packed}, [packed.buffer]);
+  if (msg.detail)
+    addCloseUpDetail(packed, width, height, msg.logicalScale || 1);
+  const path = trunkPath(packed, width, height);
+  postMessage({width : width, height : height, data : packed, path : path}, [packed.buffer, path.buffer]);
 };
+
+// Where the trunk runs, for the lightning variants that are not ordinary negative CG: 256
+// points down the tile, each the smoothed path and how far the trunk kinks off it there, as
+// fractions of the tile width. Kinks are zero at both ends, so a channel drawn with any share
+// of them still starts and finishes where the tile's does.
+function trunkPath(data, width, height, count = 256)
+{
+  const rows = new Float64Array(height);
+  let centre = 0.5;
+  for (let y = 0; y < height; y++) {
+    let sum = 0, pixels = 0;
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 2] >= 128) {
+        sum += x + 0.5;
+        pixels++;
+      }
+    }
+    if (pixels > 0)
+      centre = sum / pixels / width;
+    rows[y] = centre;
+  }
+  // Beyond an end the trunk is its own point reflection, so every average taken at the end is
+  // the end itself.
+  const last = height - 1;
+  const at = y => y < 0 ? 2 * rows[0] - rows[Math.min(last, -y)]
+                        : y > last ? 2 * rows[last] - rows[Math.max(0, 2 * last - y)] : rows[y];
+  const average = (y, radius, weight) => {
+    let sum = 0, total = 0;
+    for (let k = -radius; k <= radius; k++) {
+      const w = weight(k);
+      sum += w * at(y + k);
+      total += w;
+    }
+    return sum / total;
+  };
+  const sigma = 0.05 * height; // bends longer than this stay in every variant
+  const half = Math.round(height / (count - 1) / 2);
+  const path = new Float32Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    const y = Math.round(i * last / (count - 1));
+    const smooth = average(y, Math.round(3 * sigma), k => Math.exp(-0.5 * (k / sigma) ** 2));
+    path[2 * i] = smooth;
+    path[2 * i + 1] = i === 0 || i === count - 1 ? 0 : average(y, half, () => 1) - smooth;
+  }
+  return path;
+}
+
+// Close-up detail on Niels747's drawing. Its 9 px stroke rounds off every kink shorter than its
+// own width, so shift each row by angular (piecewise linear) noise and hang short, dim spurs off
+// the trunk. Lengths are in upstream pixels. The path, width and both ends stay where they were.
+// All of it runs once per tile in this worker: the display samples the same tile as before.
+function addCloseUpDetail(data, width, height, scale, random = Math.random)
+{
+  // He paints each branch over the trunk, which cuts thin slits across the channel: fill fork
+  // pixels that have trunk close by on both sides.
+  const reach = Math.ceil(5 * scale), slits = [];
+  const trunkNear = (x, y, dx, dy) => {
+    for (let k = 1; k <= reach; k++) {
+      const u = x + k * dx, v = y + k * dy;
+      if (u >= 0 && u < width && v >= 0 && v < height && data[(v * width + u) * 2] >= 200)
+        return true;
+    }
+    return false;
+  };
+  const between = (x, y, dx, dy) => trunkNear(x, y, dx, dy) && trunkNear(x, y, -dx, -dy);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0, i = y * width * 2; x < width; x++, i += 2) {
+      if (data[i + 1] !== 0 && data[i] < 200 &&
+          (between(x, y, 1, 0) || between(x, y, 0, 1) || between(x, y, 1, 1) || between(x, y, 1, -1)))
+        slits.push(i);
+    }
+  }
+  for (const i of slits)
+    data[i] = data[i + 1] = 255;
+
+  const noise = (wavelength) => {
+    const knots = new Float32Array(Math.ceil(height / wavelength) + 2).map(() => random() * 2 - 1);
+    return y => {
+      const t = y / wavelength, i = Math.floor(t);
+      return knots[i] + (knots[i + 1] - knots[i]) * (t - i);
+    };
+  };
+  const coarse = noise(28 * scale), fine = noise(8 * scale);
+  const ramp = 80 * scale, rowBytes = width * 2;
+  for (let y = 0; y < height; y++) {
+    // Still at the origin and over the last 40 px, where the strike meets the ground.
+    const window = Math.max(0, Math.min(1, y / ramp, (height - 1 - y - 40 * scale) / ramp));
+    const shift = Math.round(window * scale * (7 * coarse(y) + 4.5 * fine(y)));
+    if (shift === 0)
+      continue;
+    const row = data.subarray(y * rowBytes, (y + 1) * rowBytes);
+    row.copyWithin(Math.max(0, shift * 2), Math.max(0, -shift * 2));
+    if (shift > 0)
+      row.fill(0, 0, shift * 2);
+    else
+      row.fill(0, rowBytes + shift * 2);
+  }
+
+  // One straight anti-aliased piece of a spur, into green only: it is no part of the trunk.
+  const stroke = (ax, ay, bx, by, lineWidth, grey) => {
+    const reach = lineWidth * 0.5 + 1, dx = bx - ax, dy = by - ay, length2 = dx * dx + dy * dy;
+    for (let y = Math.max(0, Math.floor(Math.min(ay, by) - reach)); y <= Math.min(height - 1, Math.max(ay, by) + reach); y++) {
+      for (let x = Math.max(0, Math.floor(Math.min(ax, bx) - reach)); x <= Math.min(width - 1, Math.max(ax, bx) + reach); x++) {
+        const px = x + 0.5 - ax, py = y + 0.5 - ay;
+        const t = Math.max(0, Math.min(1, (px * dx + py * dy) / length2));
+        const coverage = Math.min(1, lineWidth * 0.5 + 0.5 - Math.hypot(px - t * dx, py - t * dy));
+        const i = (y * width + x) * 2;
+        if (coverage > 0 && data[i] === 0 && grey * coverage > data[i + 1])
+          data[i + 1] = grey * coverage;
+      }
+    }
+  };
+  for (let y = Math.round(100 * scale); y < height - 150 * scale; y += Math.round((35 + 70 * random()) * scale)) {
+    let sum = 0, count = 0;
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 2] >= 128) {
+        sum += x + 0.5;
+        count++;
+      }
+    }
+    if (count === 0)
+      continue;
+    const heading = (random() < 0.5 ? -1 : 1) * (0.5 + 0.9 * random()); // from straight down
+    const length = (20 + 70 * random()) * scale;
+    const lineWidth = (2 + 1.5 * random()) * scale, grey = 90 + 80 * random();
+    const step = 4 * scale;
+    let px = sum / count, py = y;
+    for (let travelled = 0; travelled < length; travelled += step) {
+      const angle = heading + (random() - 0.5) * 1.6, fade = travelled / length;
+      const nx = px + Math.sin(angle) * step, ny = py + Math.cos(angle) * step;
+      stroke(px, py, nx, ny, lineWidth * (1 - 0.5 * fade), grey * (1 - 0.4 * fade));
+      px = nx;
+      py = ny;
+    }
+  }
+}
 
 // Red stores established trunks, green stores forks. Two independently
 // mipmapped channels let the renderer extinguish branches without cutting
@@ -484,6 +623,8 @@ function generateLightningNetwork(width, height)
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     makeRng : makeRng,
+    addCloseUpDetail : addCloseUpDetail,
+    trunkPath : trunkPath,
     generateLightningBolt : generateLightningBolt,
     generateLightningNetwork : generateLightningNetwork,
     makeIcStrand : makeIcStrand,
