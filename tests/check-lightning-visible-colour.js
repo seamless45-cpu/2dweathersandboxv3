@@ -8,7 +8,7 @@ assert.match(app,/variant : guiControls\.artificialLightningVariant/);
 assert.match(shader,/const vec3 upstreamLightningColor = vec3\(0\.70, 0\.57, 1\.0\)/);
 assert.match(shader,/vec3 lightningCol = upstreamLightningColor/);
 assert.match(shader,/upstreamGroundLight \+= strikeChannel/);
-assert.match(shader,/lightningBoltLight \+= upstreamColorize\(strikeChannel\)/);
+assert.match(shader,/lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/);
 assert.match(shader,/vec3 lightningIlluminationTint = vec3\(1\.0\)/);
 const post=fs.readFileSync('shaders/fragment/postProcessingShader.frag','utf8');
 assert.match(post,/return clamp\(pow\(max\(color, vec3\(0\.0\)\), ONE_OVER_GAMMA\), 0\.0, 1\.0\)/);

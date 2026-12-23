@@ -92,6 +92,25 @@ vec3 mapRadiance(vec3 color)
 // the glow stays on the bolt through a zoom, pan or shake.
 uniform vec4 bloomReprojection;
 
+// Lightning glow grows only logarithmically above the knee, so a bright stroke widens its
+// halo instead of swelling into a white pillar over its kinks, and stronger strike types
+// still read brighter. Next to an ordinary return stroke this leaves the glow near 1.6, so
+// the white core keeps its width. The bright pass keeps the lightning share in alpha; all
+// other glow passes through unchanged.
+const float lightningGlowKnee = 0.25;
+const float lightningGlowStretch = 0.4;
+vec3 shapedBloom(vec4 sampled)
+{
+  vec3 bloom = safeSample(sampled.rgb);
+  float peak = max(bloom.r, max(bloom.g, bloom.b));
+  float bolt = isnan(sampled.a) ? 0.0 : clamp(sampled.a, 0.0, peak);
+  if (bolt > lightningGlowKnee) {
+    float shaped = lightningGlowKnee + lightningGlowStretch * log(1.0 + (bolt - lightningGlowKnee) / lightningGlowStretch);
+    bloom *= 1.0 - (bolt - shaped) / peak;
+  }
+  return bloom;
+}
+
 vec3 sourceMappedColor(vec2 uv)
 {
   vec3 scene = safeSample(texture(hdrTex, uv).rgb);
@@ -101,7 +120,7 @@ vec3 sourceMappedColor(vec2 uv)
   // (and a synchronous compile) at the start of a strike. As a uniform branch it costs
   // nothing on any GPU that can execute a coherent branch, and the program never changes.
   if (bloomEnabled) {
-    bloom = safeSample(texture(bloomTex, uv + uv * bloomReprojection.xy + bloomReprojection.zw).rgb) * 0.990;
+    bloom = shapedBloom(texture(bloomTex, uv + uv * bloomReprojection.xy + bloomReprojection.zw)) * 0.990;
   }
   if (lightningCoverageEnabled) {
     float coverage = clamp(texture(lightningCoverageTex, uv).r, 0.0, 1.0);
