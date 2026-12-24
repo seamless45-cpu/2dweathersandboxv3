@@ -11652,8 +11652,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-21.84'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.84')
+    loadSourceFile('shaders/common.glsl?v=2026-12-21.85'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.85')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12900,7 +12900,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.84');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.85');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -17055,7 +17055,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.84');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.85');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

@@ -34,19 +34,23 @@ for (const scale of [1, .5]) {
   assert.equal(bytes.length, width*height*2);
   let lit = 0;
   for(let i=0;i<width*height;i++) {
-    const raw=original.data[i*4], trunk=Math.round(Math.max(raw - 255 * .95, 0) * 20); // the stub has no alpha
+    const raw=original.data[i*4], alpha=original.data[i*4+3]/255;
+    const trunk=Math.round(Math.max(raw - 255 * .95, 0) * 20 * alpha);
     assert.equal(bytes[i*2],trunk);
-    assert.equal(bytes[i*2+1],raw > 255 * .95 ? trunk : raw);
+    assert.equal(bytes[i*2+1],raw > 255 * .95 ? trunk : Math.round(raw*alpha));
     if(bytes[i*2+1]) lit++;
   }
   assert(lit>height, 'original bolt was not drawn');
 }
 {
-  // The canvas anti-aliases through alpha: the trunk is weighted by it, forks keep their colour.
+  // Canvas coverage belongs in both channels. A thin fork at 64/255 alpha must
+  // not retain its full raw intensity, while a fully covered fork keeps it.
   const sandbox = context(1);
-  sandbox.generateUpstreamLightningBolt = () => ({data:new Uint8ClampedArray([255,255,255,128, 108,108,108,64, 255,255,255,0])});
+  sandbox.generateUpstreamLightningBolt = () => ({data:new Uint8ClampedArray([
+    255,255,255,128, 108,108,108,64, 108,108,108,255, 255,255,255,0
+  ])});
   sandbox.onmessage({data:{width:32,height:32}});
-  assert.deepStrictEqual([...sandbox.result.data.slice(0,6)], [128,128, 0,108, 0,0]);
+  assert.deepStrictEqual([...sandbox.result.data.slice(0,8)], [128,128, 0,27, 0,108, 0,0]);
 }
 restore();
 console.log('Upstream raw leader and filtered-coverage worker packing passed at desktop and mobile scales');
