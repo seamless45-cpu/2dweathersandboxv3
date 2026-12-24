@@ -99,7 +99,7 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
       if (!gl.getProgramParameter(shape, gl.LINK_STATUS))
         throw Error(gl.getProgramInfoLog(shape));
       gl.useProgram(shape);
-      const shaped = [[3, 2, 1, 0], [0.2, 0.14, 0.07, 0.2], [2, 1.4, 2, 2], [20, 14, 20, 20], [20, 14, 20, 0.2]].map(value => {
+      const shaped = [[3, 2, 1, 0], [0.2, 0.14, 0.07, 0.2], [2, 1.4, 2, 2], [5, 3.5, 5, 5], [60, 42, 60, 60], [20, 14, 20, 0.2]].map(value => {
         gl.uniform4f(gl.getUniformLocation(shape, 'value'), ...value);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         const pixel = new Float32Array(4);
@@ -112,10 +112,10 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
     const p = result.peaks, report = JSON.stringify(p);
     // What the pass extracts from a scene it leaves alone.
     const untouched = rgb => (Math.max(...rgb) - 1.05) * 0.02;
-    // A stroke at the HDR ceiling used to reach the pyramid at about 1200, and later at 0.7,
-    // which read as too weak.
-    assert(p.returnStroke > 5 && p.returnStroke < 8, report);
-    assert(p.uncoveredStroke > 5 && p.uncoveredStroke < 9, report);
+    // A stroke at the HDR ceiling used to reach the pyramid at about 1200, which flooded the
+    // view, and later at 0.7 and 6.7, which read as too weak.
+    assert(p.returnStroke > 40 && p.returnStroke < 55, report);
+    assert(p.uncoveredStroke > 40 && p.uncoveredStroke < 55, report);
     // Each strike type glows by its own strength.
     assert(Math.abs(p.hyperboltStroke / p.returnStroke - 2.4) < 0.05, report);
     assert(Math.abs(p.intraCloudStroke / p.returnStroke - 0.5) < 0.02, report);
@@ -127,13 +127,15 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
     assert(Math.abs(s.uncoveredStroke - p.uncoveredStroke) < 1e-3, shares);
     for (const name of ['lampBesideStrike', 'lampWithoutStrike', 'uncoveredLitCloud'])
       assert.strictEqual(s[name], 0, name + ' ' + shares);
-    // Other glow and faint lightning glow pass unchanged; strong lightning glow is compressed
-    // but keeps growing, and only by the lightning share.
-    const [lampGlow, faint, strong, stronger, mostlyLamp] = result.shaped, glow = JSON.stringify(result.shaped);
+    // Other glow passes unchanged and faint lightning glow keeps its strength. The halo levels
+    // off below the ceiling in the squared hue, and only the glow on the channel itself adds a
+    // white-hot core, in the channel colour.
+    const [lampGlow, faint, strong, halo, onChannel, mostlyLamp] = result.shaped, glow = JSON.stringify(result.shaped);
     const near = (a, b) => Math.abs(a - b) < 1e-5;
     assert([3, 2, 1].every((v, i) => near(lampGlow[i], v)) && near(faint[0], 0.2), glow);
-    assert(strong[0] > 0.8 && strong[0] < 1.2 && stronger[0] > strong[0] + 0.7 && stronger[0] < 2.5, glow);
-    assert(near(strong[1] / strong[0], 0.7), glow);
+    assert(strong[0] > 0.7 && strong[0] < halo[0] && halo[0] < 1, glow);
+    assert(near(strong[1] / strong[0], 0.49) && near(halo[1] / halo[0], 0.49), glow);
+    assert(onChannel[0] > 1.8 && onChannel[0] < 1.9 && onChannel[1] / onChannel[0] > 0.55, glow);
     assert(mostlyLamp[0] === 20, glow);
     for (const [name, scene] of [['lampBesideStrike', lamp], ['lampWithoutStrike', lamp], ['uncoveredLitCloud', cloud]])
       assert(Math.abs(p[name] - untouched(scene)) < 1e-3, name + ' ' + report);

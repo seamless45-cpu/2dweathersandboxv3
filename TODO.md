@@ -1179,6 +1179,21 @@ Tests: `check-*.js` 132/132, `gpu-*.js` 30/41. The eleven failures also fail on 
 - [ ] Frames without coverage targets (the first frames of a natural strike, canvases over about
       7 megapixels) glow at one strength for every type.
 - [ ] In the test world, after several strikes in one session, superbolts and hyperbolts light a
-      large white patch near the ground. It stays with bloom off, so it is scene light, which this
-      build does not change. A shorter session shows no such patch on `.79` or on this build.
-      Not reproduced on `.79` with the longer strike history.
+      large white patch near the ground. A shorter session shows no such patch on `.79` or on this
+      build. Cause not determined (turning Bloom Effects off proves nothing here, because a strike
+      forces bloom on).
+
+## 2026-12-21 — glow still weak on every type (build 2026-12-21.81)
+
+Cause: two caps stacked. The bright pass let at most 400 of a stroke's light (60,000 at the HDR
+ceiling) into the pyramid, and `shapedBloom()` then grew what was left only logarithmically above
+0.25, keeping about 15% of it on the channel and 43% five pixels away. Every type ended up as the
+same thin fringe.
+
+- [x] The bright pass saturates toward 3,000 (was 400), half of that at 12,000 as before.
+- [x] The post pass turns the lightning share into a halo in the squared hue that levels off below
+      1, so it cannot clip to white, plus a white core on the channel. Glow below 0.25 is unchanged.
+- [x] Short IC and CC arcs glow 1.5 to 2.0 (were 0.5 to 0.9), hyperbolt 3.2 (was 2.4).
+- [ ] Mega strikes light the whole sky in their colour. Phone frame rate is unmeasured; the passes
+      are the same as before.
+

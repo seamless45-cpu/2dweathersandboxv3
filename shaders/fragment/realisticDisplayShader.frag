@@ -364,16 +364,18 @@ const vec3 upstreamLightningColor = vec3(0.70, 0.57, 1.0);
 // Channel colour (rgb, brightest component 1) and glow strength (a, next to an ordinary
 // negative CG) of each strike type. Negative discharges run cool and positive ones warm;
 // positive strokes carry more current, so they glow harder than their negative partners.
+// The short IC and CC arcs carry little light, so they need more of it in the glow to show
+// a halo at all; they still read far dimmer than any ground stroke.
 vec4 variantLook(bool isFlash, bool isPositiveIC, bool isCloudToCloud, bool isPositiveCC,
                  bool isGeneratorStrike, bool isExternalPositive, bool isSuperbolt, bool isHyperbolt)
 {
-  if (isHyperbolt) return vec4(1.00, 0.45, 0.30, 2.4);
+  if (isHyperbolt) return vec4(1.00, 0.45, 0.30, 3.2);
   if (isSuperbolt) return vec4(1.00, 0.74, 0.36, 1.9);
   if (isExternalPositive) return vec4(1.00, 0.56, 0.62, 1.4);
   if (isGeneratorStrike) return vec4(0.40, 0.88, 1.00, 0.85);
-  if (isCloudToCloud) return isPositiveCC ? vec4(1.00, 0.48, 0.84, 0.9) : vec4(0.40, 0.58, 1.00, 0.65);
-  if (isPositiveIC) return vec4(0.90, 0.48, 1.00, 0.75);
-  if (isFlash) return vec4(0.50, 0.76, 1.00, 0.5);
+  if (isCloudToCloud) return isPositiveCC ? vec4(1.00, 0.48, 0.84, 2.0) : vec4(0.40, 0.58, 1.00, 1.8);
+  if (isPositiveIC) return vec4(0.90, 0.48, 1.00, 1.6);
+  if (isFlash) return vec4(0.50, 0.76, 1.00, 1.5);
   return vec4(upstreamLightningColor, 1.0);
 }
 

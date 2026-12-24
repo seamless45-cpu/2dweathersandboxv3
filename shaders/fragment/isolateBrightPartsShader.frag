@@ -30,10 +30,11 @@ void main()
   // A return stroke sits at the HDR ceiling (60000). At full strength the pyramid's
   // 1/distance tail turned it into a white oval over the whole view. Saturate the
   // lightning emission toward lightningBloomMax instead, so it still fades as the stroke
-  // does; the high half point leaves leaders and faint branches crisp. The post pass keeps
-  // the glow next to the channel from swelling over it. Everything else in the scene
-  // (sky, clouds, rod coronas) reaches bloom unchanged.
-  const float lightningBloomMax = 400.0;
+  // does; the high half point leaves leaders and faint branches crisp. The maximum is
+  // high enough to light a wide halo: the post pass stops the glow next to the channel
+  // from clipping to white. Everything else in the scene (sky, clouds, rod coronas)
+  // reaches bloom unchanged.
+  const float lightningBloomMax = 3000.0;
   const float lightningBloomHalf = 12000.0; // emission that glows at half the maximum
   vec3 lightning = sceneCol - background;
   float lightningPeak = max(lightning.r, max(lightning.g, lightning.b));
