@@ -336,7 +336,7 @@ void main() {
       mkTex(8, gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 2, slotPrev);
       mkTex(9, gl.RGBA32F, gl.RGBA, gl.FLOAT, DW, DH, dZero);
       mkTex(10, gl.RGBA32F, gl.RGBA, gl.FLOAT, DW, 1, rodData);
-      mkTex(11, gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 4, new Float32Array(6 * 4 * 4));
+      mkTex(11, gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 5, new Float32Array(6 * 5 * 4));
       mkTex(12, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 1, 1, new Uint8Array([0, 0, 0, 255]));
       mkTex(13, gl.RGBA32F, gl.RGBA, gl.FLOAT, 64, 2, dPl);
       const dOut = mkTex(14, gl.RGBA32F, gl.RGBA, gl.FLOAT, DW, DH, null);
@@ -378,9 +378,9 @@ void main() {
       mkTex(8, gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 2, cgSlot);
       const activeYes = new Uint8Array([255, 0, 0, 255]);
       mkTex(12, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 1, 1, activeYes);
-      const rsArr = new Float32Array(6 * 4 * 4);
+      const rsArr = new Float32Array(6 * 5 * 4);
       rsArr.set([0.55, 18.0, 0.55, 1.0], 0);
-      mkTex(11, gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 4, rsArr);
+      mkTex(11, gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 5, rsArr);
       mkTex(13, gl.RGBA32F, gl.RGBA, gl.FLOAT, 64, 2, new Float32Array(64 * 2 * 4));
       gl.uniform1i(gl.getUniformLocation(dispProg, 'powerLineCount'), 0);
       gl.uniform1f(gl.getUniformLocation(dispProg, 'sunAngle'), 0.4);
