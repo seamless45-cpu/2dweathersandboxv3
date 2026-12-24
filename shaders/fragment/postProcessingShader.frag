@@ -92,21 +92,29 @@ vec3 mapRadiance(vec3 color)
 // the glow stays on the bolt through a zoom, pan or shake.
 uniform vec4 bloomReprojection;
 
-// Lightning glow grows only logarithmically above the knee, so a bright stroke widens its
-// halo instead of swelling into a white pillar over its kinks, and stronger strike types
-// still read brighter. Next to an ordinary return stroke this leaves the glow near 1.6, so
-// the white core keeps its width. The bright pass keeps the lightning share in alpha; all
-// other glow passes through unchanged.
+// The bright pass keeps the lightning share of the glow in alpha, and only that share is
+// shaped here; other glow passes through unchanged. The share becomes a wide halo in a
+// deeper tone of the strike's colour, which levels off below the ceiling instead of
+// washing the sky to white, plus a white-hot core where the channel itself is. Glow below
+// the knee keeps its strength, so stronger strikes light a wider halo.
 const float lightningGlowKnee = 0.25;
-const float lightningGlowStretch = 0.4;
+const float lightningGlowCeiling = 1.0;
+const float lightningCoreStart = 6.0;
+const float lightningCoreFull = 30.0;
+const float lightningCoreGain = 0.9;
 vec3 shapedBloom(vec4 sampled)
 {
   vec3 bloom = safeSample(sampled.rgb);
   float peak = max(bloom.r, max(bloom.g, bloom.b));
   float bolt = isnan(sampled.a) ? 0.0 : clamp(sampled.a, 0.0, peak);
-  if (bolt > lightningGlowKnee) {
-    float shaped = lightningGlowKnee + lightningGlowStretch * log(1.0 + (bolt - lightningGlowKnee) / lightningGlowStretch);
-    bloom *= 1.0 - (bolt - shaped) / peak;
+  if (bolt > 0.0) {
+    vec3 hue = bloom / peak;
+    float room = lightningGlowCeiling - lightningGlowKnee;
+    float over = max(bolt - lightningGlowKnee, 0.0) / room;
+    float halo = min(bolt, lightningGlowKnee) + room * over / (1.0 + over);
+    float core = lightningCoreGain * clamp((bolt - lightningCoreStart) / (lightningCoreFull - lightningCoreStart), 0.0, 1.0);
+    // Swap the bolt's light (hue * bolt) for the halo in the squared hue and the core.
+    bloom += hue * (halo + core - bolt) - (hue - hue * hue) * halo;
   }
   return bloom;
 }

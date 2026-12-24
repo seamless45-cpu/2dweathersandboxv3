@@ -49,7 +49,9 @@ for (const [positive, negative] of [['positiveIC', 'negativeIC'], ['positiveCC',
   assert(types[positive].rgb[0] > types[negative].rgb[0], `${positive} should be warmer than ${negative}`);
 }
 assert(types.superbolt.glow > types.positiveCG.glow && types.hyperbolt.glow > types.superbolt.glow);
-assert(types.negativeIC.glow < types.negativeCC.glow && types.negativeCC.glow < types.negativeCG.glow);
+// The short cloud arcs need more glow per unit of light than the long CG channel to show one.
+for (const arc of ['negativeIC', 'positiveIC', 'negativeCC', 'positiveCC'])
+  assert(types[arc].glow >= 1.5, `${arc} arcs are too short to glow at ${types[arc].glow}`);
 
 // The colour replaces the hue only; the strength travels in the coverage target to the bright pass.
 assert.match(shader, /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/);
