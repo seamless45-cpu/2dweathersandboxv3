@@ -2,7 +2,7 @@
  * leader intensity. Both come from Niels747's artwork; no unused second bolt
  * is generated. The legacy network API remains for offline compatibility. */
 if (typeof importScripts === 'function')
-  importScripts('./upstreamLightningGenerator.js?v=2026-12-21.84');
+  importScripts('./upstreamLightningGenerator.js?v=2026-12-21.85');
 
 onmessage = (event) => {
   const msg = event.data || {};
@@ -19,13 +19,13 @@ onmessage = (event) => {
                                                   msg.channelWidthScale || 1).data;
   const packed = new Uint8Array(width * height * 2);
   for (let i = 0; i < width * height; i++) {
-    // The canvas keeps its anti-aliasing in alpha and leaves red unpremultiplied, so red
-    // alone marks every touched pixel of the trunk as fully covered (stair steps): weight
-    // the trunk by alpha. Forks keep their raw red. Their brightness is their colour, and
-    // the thinnest have no fully covered pixel.
+    // The canvas keeps its anti-aliasing in alpha and leaves colour unpremultiplied.
+    // Both packed channels must therefore be coverage-weighted. In particular, a thin
+    // fork must not keep full raw intensity at a partly covered edge: that turns the
+    // antialiased silhouette into hard pixels which mipmapping cannot remove.
     const raw = original[i * 4], alpha = original[i * 4 + 3] / 255;
     packed[i * 2] = Math.round(Math.max(raw - 255 * 0.95, 0) * 20 * alpha);
-    packed[i * 2 + 1] = raw > 255 * 0.95 ? packed[i * 2] : raw;
+    packed[i * 2 + 1] = raw > 255 * 0.95 ? packed[i * 2] : Math.round(raw * alpha);
   }
   if (msg.detail)
     addCloseUpDetail(packed, width, height, msg.logicalScale || 1);
