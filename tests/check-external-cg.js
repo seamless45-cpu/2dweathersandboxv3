@@ -81,9 +81,9 @@ check('app.js allocates lightningDataTextures as numLightningSlots x 2 RGBA32F',
   'metadata row 1 requires height = 2 in both texImage2D and lightningLocationProgram viewport');
 
 check('app.js binds waterTexture_1 (unit 2), baseTexture_1 (unit 3), and dryLapse on lightningLocationProgram',
-  /gl\.uniform1i\(gl\.getUniformLocation\(lightningLocationProgram,\s*'waterTex'\),\s*2\)/.test(appSource) &&
-  /gl\.uniform1i\(gl\.getUniformLocation\(lightningLocationProgram,\s*'baseTex'\),\s*3\)/.test(appSource) &&
-  /gl\.uniform1f\(gl\.getUniformLocation\(lightningLocationProgram,\s*'dryLapse'\),\s*dryLapse\)/.test(appSource) &&
+  /gl\.uniform1i\(getUniformLoc\(lightningLocationProgram,\s*'waterTex'\),\s*2\)/.test(appSource) &&
+  /gl\.uniform1i\(getUniformLoc\(lightningLocationProgram,\s*'baseTex'\),\s*3\)/.test(appSource) &&
+  /gl\.uniform1f\(getUniformLoc\(lightningLocationProgram,\s*'dryLapse'\),\s*dryLapse\)/.test(appSource) &&
   /gl\.activeTexture\(gl\.TEXTURE2\);\s*\n\s*gl\.bindTexture\(gl\.TEXTURE_2D,\s*waterTexture_1\);/.test(appSource) &&
   /gl\.activeTexture\(gl\.TEXTURE3\);\s*\n\s*gl\.bindTexture\(gl\.TEXTURE_2D,\s*baseTexture_1\);/.test(appSource),
   'lightningLocationShader.frag needs waterTex, baseTex, and dryLapse to check real cloud temp (< -25 C)');

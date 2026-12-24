@@ -34,9 +34,9 @@ assert.match(app,/if \(!precipitationFixed\)\s*\{/);
 assert.match(app,/rejected every fixed-point/);
 assert.match(app,/const precipFixedInternalFormat = precipitationFixed \? gl\[precipitationFixed\.internalFormat\]/);
 assert.match(app,/preferredPrecipPointSize = precipitationFixed \? precipitationFixed\.splatSize : 12/);
-assert.match(app,/gl\.uniform1i\(gl\.getUniformLocation\(boundaryProgram, 'fixedPointFeedback'\)/);
-assert.match(app,/gl\.uniform1i\(gl\.getUniformLocation\(lightningLocationProgram, 'fixedPointFeedback'\)/);
-assert.match(app,/gl\.uniform4f\(gl\.getUniformLocation\(precipitationProgram, 'precipFixedChannelScales'\)/);
+assert.match(app,/gl\.uniform1i\(getUniformLoc\(boundaryProgram, 'fixedPointFeedback'\)/);
+assert.match(app,/gl\.uniform1i\(getUniformLoc\(lightningLocationProgram, 'fixedPointFeedback'\)/);
+assert.match(app,/gl\.uniform4f\(getUniformLoc\(precipitationProgram, 'precipFixedChannelScales'\)/);
 assert.match(app,/gl\.uniform1f\(getUniformLoc\(universalDisplayProgram, 'fixedPointScale'\)/);
 assert.match(boundary,/precipFeedback \*= precipFixedChannelScales;/); // plain path for SNORM tiers
 assert.match(boundary,/if \(fixedPointFeedback\)\s*precipDeposition \*= vec3\(precipFixedDepositionScale\)/);
@@ -61,7 +61,7 @@ assert.match(app,/gl\.checkFramebufferStatus\(gl\.FRAMEBUFFER\) !== gl\.FRAMEBUF
 assert.match(app,/gl\.copyBufferSubData\(gl\.COPY_READ_BUFFER, gl\.COPY_WRITE_BUFFER, 0, 0, values\.byteLength\)/);
 assert.match(app,/precipitationEven \? precipVertexBuffer_1 : precipVertexBuffer_0/);
 assert.match(app,/if \(values\[i\] < 0\) result\+\+/);
-assert.match(app,/gl\.uniform1f\(gl\.getUniformLocation\(precipitationProgram, 'inactiveDroplets'\), NUM_DROPLETS\)/);
+assert.match(app,/gl\.uniform1f\(getUniformLoc\(precipitationProgram, 'inactiveDroplets'\), NUM_DROPLETS\)/);
 assert.match(precip,/compactFeedback \? 1\.0 : iterNum/);
 assert.match(precip,/compactFeedback \? vec4\(2\.0, 2\.0, 0\.0, 1\.0\)/);
 assert.match(location,/compactFeedback \? 1\.0 : max\(iterNum, 1\.0\)/);

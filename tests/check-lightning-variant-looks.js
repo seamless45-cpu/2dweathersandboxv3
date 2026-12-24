@@ -61,7 +61,7 @@ assert.match(bright, /float typeGlow = cover\.r > 1e-4 \? clamp\(cover\.g \/ cov
 assert.match(bright, /lightning \*= lightningBloomScale \* typeGlow \*/);
 assert.match(app, /\[coverage, gl\.COLOR_ATTACHMENT3, gl\.RG16F, gl\.RG\]/);
 for (const program of ['isolateBrightPartsProgram', 'isolateBrightPartsGateProgram'])
-  assert(app.includes(`gl.uniform1i(gl.getUniformLocation(${program}, 'lightningCoverageTex'), 3);`), program);
+  assert(app.includes(`gl.uniform1i(getUniformLoc(${program}, 'lightningCoverageTex'), 3);`), program);
 // Only the lightning share of the glow is shaped; other bloom is left alone.
 assert.match(bright, /fragmentColor = vec4\(outputCol, min\(boltPeak, peak\)\) \* gain;/);
 assert.match(post, /float bolt = isnan\(sampled\.a\) \? 0\.0 : clamp\(sampled\.a, 0\.0, peak\);/);
