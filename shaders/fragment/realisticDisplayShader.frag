@@ -973,6 +973,22 @@ vec4 computeAirColor(vec2 bndFragCoord)
     vec4 strikeState = texelFetch(lightningRenderStateTex, ivec2(slot, 0), 0);
     if (strikeState.w == 0.0)
       continue;
+    if (lightningIlluminationEnabled) {
+      // The state pass computes this AABB once per strike. Outside it the
+      // channel renderer returns zero; the half-resolution illumination pass
+      // still supplies the broad light, so culling only avoids channel work.
+      // All-zero means an older/incomplete state texture: keep the old path.
+      // Check before the data and shape fetches so culled pixels skip those too.
+      vec4 channelBounds = texelFetch(lightningRenderStateTex, ivec2(slot, 4), 0);
+      bool boundsValid = all(lessThan(abs(channelBounds), vec4(1e20))) &&
+                         any(notEqual(channelBounds, vec4(0.0))) &&
+                         channelBounds.x <= channelBounds.y &&
+                         channelBounds.z <= channelBounds.w;
+      if (boundsValid &&
+          (texCoord.x < channelBounds.x || texCoord.x > channelBounds.y ||
+           texCoord.y < channelBounds.z || texCoord.y > channelBounds.w))
+        continue;
+    }
     vec4 lightningData = texelFetch(lightningDataTex, ivec2(slot, 0), 0);
     vec4 lightningMeta = texelFetch(lightningDataTex, ivec2(slot, 1), 0);
     vec4 strikeStateExtra = texelFetch(lightningRenderStateTex, ivec2(slot, 1), 0);

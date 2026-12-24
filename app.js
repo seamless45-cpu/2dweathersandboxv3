@@ -11129,6 +11129,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let lastPrecipBrushActive = -1;
   let lastLightningSlotIter = -1e9;
   let lightningRenderStateCleared = false;
+  let lightningRenderStateRodVersion = -1;
   function queueArtificialLightningAtClientPoint(clientX, clientY)
   {
     if (pendingArtificialLightning.length >= 16) {
@@ -11651,8 +11652,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-21.83'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.83')
+    loadSourceFile('shaders/common.glsl?v=2026-12-21.84'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.84')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12384,6 +12385,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lastPrecipBrushActive = -1;
     lastLightningSlotIter = -1e9;
     lightningRenderStateCleared = false;
+    lightningRenderStateRodVersion = -1;
     hasFireOrBuiltWalls = false;
     fireOrBuiltTransient = false;
     hasUrbanIndusWalls = false;
@@ -12588,10 +12590,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
   }
 
-  // Render-only strike state: four rows of float32 values per slot. The pass
-  // reads the current slot texture and never changes the simulation or slots.
+  // Render-only strike state: five rows of float32 values per slot. Rows 0–3
+  // retain the timeline and shape data; row 4 is a conservative channel AABB
+  // used to cull full-screen channel work without changing broad illumination.
+  // The pass reads the current slot texture and never changes the simulation or slots.
   gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, numLightningSlots, 4, 0, gl.RGBA, gl.FLOAT, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, numLightningSlots, 5, 0, gl.RGBA, gl.FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -12599,6 +12603,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.bindFramebuffer(gl.FRAMEBUFFER, lightningRenderStateFrameBuff);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, lightningRenderStateTexture, 0);
   gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  // Null float storage is undefined until written. Start with an unavailable
+  // (all-zero) bounds row so even the first display fallback is deterministic.
+  gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
 
   gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
   // Start with all slots enabled until the first active-gate pass publishes a bound.
@@ -12893,7 +12900,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.83');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.84');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -15463,22 +15470,24 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (guiControls.displayMode == 'DISP_REAL') {
       // Held, not literal: see LIGHTNING_COVERAGE_HOLD_FRAMES.
       const lightningStateNeeded = !SETUP_MODE && (lightningActiveForFrame || lightningCoverageHeldForFrame);
-      if (!SETUP_MODE && (lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048 || !lightningRenderStateCleared)) {
-        // Only 24 fragments compute strike age, lifetime, flicker, intensity
-        // and variant curves; scene pixels consume the resulting state directly.
+      if (!SETUP_MODE && (lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048 || !lightningRenderStateCleared || lightningRenderStateRodVersion !== lightningRodsVersion)) {
+        // Only 30 fragments compute strike age, lifetime, flicker, intensity,
+        // variant curves and channel bounds; scene pixels consume that state directly.
         gl.bindVertexArray(fluidVao);
         gl.disable(gl.BLEND);
         gl.useProgram(lightningRenderStateProgram);
         gl.uniform1f(getUniformLoc(lightningRenderStateProgram, 'iterNum'), iterNum);
         gl.uniform2f(getUniformLoc(lightningRenderStateProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
+        gl.uniform1f(getUniformLoc(lightningRenderStateProgram, 'cellHeight'), cellHeight);
         uploadLightningRodUniforms(lightningRenderStateProgram);
+        lightningRenderStateRodVersion = lightningRodsVersion;
         gl.activeTexture(gl.TEXTURE10);
         gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
         gl.bindFramebuffer(gl.FRAMEBUFFER, lightningRenderStateFrameBuff);
         gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-        gl.viewport(0, 0, numLightningSlots, 4);
+        gl.viewport(0, 0, numLightningSlots, 5);
         gpuProfiler.begin('lightning render state');
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gpuProfiler.end('lightning render state');
@@ -17046,7 +17055,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.83');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.84');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

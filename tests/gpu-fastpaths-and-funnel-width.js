@@ -157,10 +157,10 @@ void main() {
       const bloomBrightPassed = await runQuery(() => gl.drawArrays(gl.TRIANGLES, 0, 3));
 
       // 2. Test DISCARD_QUIET lightningActive gate
-      const stateQuiet = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 4, new Float32Array(6 * 4 * 4));
-      const stateActiveData = new Float32Array(6 * 4 * 4);
+      const stateQuiet = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 5, new Float32Array(6 * 5 * 4));
+      const stateActiveData = new Float32Array(6 * 5 * 4);
       stateActiveData[3] = 1.0; // slot 0 row 0 .w = active
-      const stateActive = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 4, stateActiveData);
+      const stateActive = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 5, stateActiveData);
       const actOut = makeTex(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 1, 1, null);
       const actFbo = makeFbo([actOut]);
       gl.bindFramebuffer(gl.FRAMEBUFFER, actFbo);
@@ -197,7 +197,7 @@ void main() {
       const t8 = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 2, new Float32Array(48));
       const t9 = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, W, H, unif);
       const t10 = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, W, 1, new Float32Array(W * 4));
-      const t11 = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 4, new Float32Array(96));
+      const t11 = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 5, new Float32Array(120));
       const t12 = makeTex(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 1, 1, new Uint8Array([0, 0, 0, 255]));
       const t13 = makeTex(gl.RGBA32F, gl.RGBA, gl.FLOAT, W, 1, new Float32Array(W * 4));
       [t0, t1, t2, t3, t4, t4, t4, t7, t8, t9, t10, t11, t12, t13].forEach((tx, unit) => {

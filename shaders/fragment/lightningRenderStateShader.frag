@@ -5,6 +5,7 @@ uniform sampler2D lightningDataTex;
 uniform float iterNum;
 uniform vec2 resolution;
 uniform vec2 aspectRatios;
+uniform float cellHeight;
 uniform sampler2D rodDataTex;
 uniform int rodCount;
 uniform float rodHeight;
@@ -84,6 +85,107 @@ float findCapturedRodTipY(float strikeX)
       return rod.y + rodHeight * ((rod.z > 0.5 && rod.z < 1.5) ? 1.8 : 1.0) / max(resolution.y, 1.0); // super rods stand taller; vapor vents are ordinary height
   }
   return -1.0;
+}
+
+float lightningHeightScale()
+{
+  return (cellHeight * float(resolution.y) * 0.001) / 12.0;
+}
+
+// Conservative screen-space AABB for the channel emitted by one strike. The
+// full-resolution scene uses this only when its broad-light cache is active:
+// outside the AABB the channel functions return zero, while the cached pass
+// still evaluates the smooth illumination everywhere. Bounds are deliberately
+// no tighter than the existing renderer's own early-out tests. In particular,
+// captured CGs get extra horizontal room for their rod bend and artwork shear.
+// vec4 is (minX, maxX, minY, maxY); an empty AABB has min > max. An all-zero
+// AABB is treated as unavailable by the scene, which safely disables culling.
+vec4 lightningChannelBoundsRaw(vec4 data, vec4 meta, float rodTipY)
+{
+  vec2 pos = data.xy;
+  float metaRawZ = artificialMetaRawZ(meta.z);
+  bool isFlash = data[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY;
+  bool isGeneratorStrike = abs(meta.y - 7.0) < 0.25;
+  bool isExternalPositive = !isFlash && abs(meta.y - 1.0) < 0.25 && !isGeneratorStrike;
+  bool isCloudToCloud = !isFlash && meta.y >= 1.5 && !isGeneratorStrike;
+  bool isPositiveIC = isFlash && meta.y >= 3.5;
+
+  if (isExternalPositive) {
+    // Same conservative rectangle as displayExternalLightning's first clip.
+    float endY = rodTipY >= 0.0 ? rodTipY : 0.0;
+    float hw = (meta.x - pos.x) * aspectRatios[0];
+    float topY = rodTipY >= 0.0 ? max(pos.y, endY + 0.04) : pos.y;
+    float vertical = max(topY - endY, 0.05);
+    float pad = 0.35 * max(vertical, 0.35);
+    float minPx = min(0.0, hw) - pad;
+    float maxPx = max(0.0, hw) + pad;
+    float bound0 = pos.x + minPx / aspectRatios[0];
+    float bound1 = pos.x + maxPx / aspectRatios[0];
+    return vec4(min(bound0, bound1), max(bound0, bound1),
+                endY, endY + vertical * 1.25 + pad);
+  }
+
+  if (isGeneratorStrike || isCloudToCloud) {
+    // Same endpoint rectangle as the CC and generator renderers.
+    vec2 start = vec2(meta.x * aspectRatios[0], pos.y);
+    vec2 end = vec2(pos.x * aspectRatios[0], metaRawZ);
+    float span = length(end - start);
+    if (span < 1e-4) return vec4(1.0, 0.0, 0.0, 0.0);
+    vec2 pad = vec2(span * 1.1);
+    vec2 lo = min(start, end) - pad;
+    vec2 hi = max(start, end) + pad;
+    float bound0 = lo.x / aspectRatios[0];
+    float bound1 = hi.x / aspectRatios[0];
+    return vec4(min(bound0, bound1), max(bound0, bound1), lo.y, hi.y);
+  }
+
+  if (isFlash) {
+    // displayAdaptedFlash's conservative square, including its aspect scale.
+    float height = (isPositiveIC ? 0.095 : 0.075) * lightningHeightScale();
+    float reach = height * 2.0 * 1.7;
+    float bound0 = pos.x - reach / aspectRatios[0];
+    float bound1 = pos.x + reach / aspectRatios[0];
+    return vec4(min(bound0, bound1), max(bound0, bound1),
+                pos.y - reach, pos.y + reach);
+  }
+
+  // displayLightning, including legacy ground-stroke variants which use the
+  // same renderer. The y clip is linear; the x clip is an affine projection.
+  bool rodHit = rodTipY >= 0.0;
+  float endY = rodHit ? rodTipY : 0.0;
+  float topY = rodHit ? max(pos.y, endY + 0.04) : pos.y;
+  float spanY = max(topY - endY, 0.04);
+  float scaleMult = 1.0 / spanY;
+  float xScale = scaleMult * aspectRatios[0] / 0.5; // lightningTexAspect = 0.5
+  float x0 = pos.x + (0.01 - 0.5) / xScale;
+  float x1 = pos.x + (1.01 - 0.5) / xScale;
+  float minX = min(x0, x1), maxX = max(x0, x1);
+  float minY = topY - 1.01 * spanY;
+  float maxY = topY - 0.01 * spanY;
+  if (rodHit) {
+    // The bend can contribute originOffset*(1-bend), and the artwork shear is
+    // clamped to [-0.45, 0.45] by findBoltBottomU. Use 0.5 as a safe bound.
+    float originOffset = meta.x - pos.x;
+    float xPad = abs(originOffset) + 0.5 / max(abs(xScale), 1e-20);
+    minX -= xPad;
+    maxX += xPad;
+  }
+  return vec4(minX, maxX, minY, maxY);
+}
+
+vec4 lightningChannelBounds(vec4 data, vec4 meta, float rodTipY)
+{
+  vec4 bounds = lightningChannelBoundsRaw(data, meta, rodTipY);
+  // Do not let a malformed metadata value turn into a dangerous culling
+  // rectangle. NaN and infinity fail this comparison; the scene treats an
+  // all-zero result as unavailable and keeps its original per-pixel path.
+  bool finite = all(lessThan(abs(bounds), vec4(1e20)));
+  if (!finite || all(equal(bounds, vec4(0.0))) ||
+      bounds.x > bounds.y || bounds.z > bounds.w)
+    return vec4(0.0);
+  // Different shader invocations can round the same affine projection by a
+  // few ulps. A small world-space margin keeps edge pixels conservatively in.
+  return bounds + vec4(-0.0001, 0.0001, -0.0001, 0.0001);
 }
 
 out vec4 stateOutput;
@@ -195,6 +297,7 @@ void main()
     }
     // Rows 0–1 retain the exact timeline. Rows 2–3 cache the seeded IC, CC and
     // generator shape parameters, which depend on the strike, not the pixel.
+    // Row 4 caches a conservative channel AABB for full-screen culling.
     int row = int(gl_FragCoord.y);
     if (row == 0) {
       stateOutput = vec4(lightningTime, currentLightningIntensity, effectiveLightningTime, 1.0);
@@ -205,6 +308,10 @@ void main()
       float capturedRodTipY = (ordinaryCG || isExternalPositive)
         ? findCapturedRodTipY(lightningPos.x) : -1.0;
       stateOutput = vec4(ccIntensityGain, ccTailFade, extCurve, capturedRodTipY);
+    } else if (row == 4) {
+      float boundsRodTipY = (ordinaryCG || isExternalPositive)
+        ? findCapturedRodTipY(lightningPos.x) : -1.0;
+      stateOutput = lightningChannelBounds(lightningData, lightningMeta, boundsRodTipY);
     } else if (isFlash || isCloudToCloud) {
       float seed, shape;
       if (isFlash) {
