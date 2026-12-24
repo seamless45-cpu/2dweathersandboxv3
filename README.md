@@ -455,10 +455,19 @@ rendering or physics behaviour changed):
 - **Sounding graph (Show Sounding Graph) issued three synchronous `gl.readPixels`
   per frame** and allocated three typed arrays per frame. It now repaints at
   5 Hz and reuses its snapshot arrays (repaint is forced on toggle and resize).
-- **Droplet follow (X key) issued a blocking `gl.getBufferSubData` on the
-  transform-feedback buffer every frame** plus an `getElementById` and
-  `getContext('2d')` per frame. The tracking now runs at 10 Hz with the canvas
-  and context cached and a reused scratch buffer.
+- **Droplet follow (X key) could issue a blocking `gl.getBufferSubData` on the
+  transform-feedback buffer while the simulation queue was busy.** Tracking now
+  requests one vertex at 10 Hz, copies that vertex to a reusable staging buffer
+  on the GPU, and downloads it after its fence through the existing deferred-download
+  gate (including its bounded starvation fallback). If staging or synchronization is
+  unavailable, the original synchronous read remains the fallback. The canvas and 2D
+  context remain cached. The one-off X-key scan used to choose a droplet is still
+  synchronous, but it is not a recurring frame cost.
+- **Repeated uniform lookups and precipitation initialization allocated driver
+  and JavaScript work unnecessarily.** Frame-loop and GUI uniform setters now
+  use the existing per-program location cache, and both precipitation ping-pong
+  buffers reuse one typed-array initialization instead of converting the input
+  twice.
 - **Weather-station markers rewrote `style.left`/`top` and the marker label
   colour every frame** even when nothing moved; they are written only when the
   values change (the contrast colour itself was already fence-polled and

@@ -19,7 +19,7 @@ assert.match(app, /const bloomLightningScale = hasLightningCoverage \? LIGHTNING
 assert.match(app, /const bloomLightningInScene = !SETUP_MODE && !hasLightningCoverage;\s*gl\.activeTexture\(gl\.TEXTURE2\);\s*gl\.bindTexture\(gl\.TEXTURE_2D, lightningActiveTexture\);/);
 for (const program of ['isolateBrightPartsProgram', 'isolateBrightPartsGateProgram']) {
   assert(app.includes(`getUniformLoc(${program}, 'lightningInScene'), bloomLightningInScene`), program);
-  assert(app.includes(`getUniformLocation(${program}, 'lightningActiveTex'), 2`), program);
+  assert(app.includes(`getUniformLoc(${program}, 'lightningActiveTex'), 2`), program);
 }
 assert.doesNotMatch(app, /lightningBloomCooldownFrames|suppressForStrike/, 'no strike-time bloom or supersampling suppression remains');
 console.log('Lightning uses the shared bright-pass and bloom pipeline at full intensity.');

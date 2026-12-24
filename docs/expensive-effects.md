@@ -127,7 +127,7 @@ Real view.
 | Weather-station readbacks | `weatherStationReadback` (pack buffers + fence, sync fallback) | roughly once per simulated minute | batchd, fenced; the frame loop only polls fences |
 | Ambient audio surface readback | fenced | ~1 Hz | small; fenced |
 | Manual-strike acceptance readback | `createLightningReadback` | on manual strike | single 6×2 snapshot; fenced |
-| Droplet follow / info canvas | `dropletInfoCanvas`, `readDropletData` | 10 Hz while following | one 600k-point scan per read — the most expensive CPU polling path while active |
+| Droplet follow / info canvas | `createDropletFollowReadback`, `dropletInfoCanvas` | 10 Hz requests while following | one 20-byte GPU copy plus a fenced staged download through the existing deferral/starvation policy; synchronous fallback when staging fails or is unavailable; the X-key selection scan is one-off |
 | Sounding graph / CAPE panel | `graphCanvas` 2D canvas | user-triggered / throttled | full redraw; moderate |
 | Weather-station cards | DOM + history canvases | 10 Hz | string/DOM writes, bounded; layout not per-frame |
 | Clock / FPS text | cached text, writes only on change | 4 Hz-ish | negligible (was per-frame before 2026-11) |

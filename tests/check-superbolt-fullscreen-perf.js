@@ -175,7 +175,7 @@ check('app.js implements visible low-frequency camera shake triggered by all lig
     /externalRangeFits\(originX, 9000\.0\)/.test(locationShader) &&
     /isSuperboltExt \? 37000\.0 : 34000\.0/.test(locationShader) &&
     /rodRangeMeters < minRangeMeters \|\| rodRangeMeters > maxRangeMeters/.test(locationShader) &&
-    /uniform1f\(gl\.getUniformLocation\(lightningLocationProgram, 'simHeightMeters'\), guiControls\.simHeight\)/.test(appSource));
+    /uniform1f\(getUniformLoc\(lightningLocationProgram, 'simHeightMeters'\), guiControls\.simHeight\)/.test(appSource));
   let valid = true, count = 0, minFound = Infinity, maxFound = 0, cannotFit = 0;
   for (const width of [5000, 10000, 18000, 25000, 80000, 120000])
     for (const origin of [0.001, 0.1, 0.5, 0.9, 0.999])
