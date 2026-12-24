@@ -10,6 +10,9 @@ const guiControls={hdrQuality:'100%',superSharpDetail:false,zoomSupersampleEnabl
 const c={FBO:FakeFBO,gl,canvas,guiControls,hdrFBO,hdrRenderScale:1,ensureLightningCoverageTarget:()=>true,console:{warn:()=>{}}};vm.createContext(c);vm.runInContext(src,c);
 assert.strictEqual(c.selectZoomHdrFBO(1,true),hdrFBO);
 const high=c.selectZoomHdrFBO(.70,true);assert.notStrictEqual(high,hdrFBO);assert.equal(high.width,800);assert.equal(high.height,600);assert.equal(made,1);
+// A strike suspends the 2x target without allocating, disposing, or losing the cached target.
+assert.strictEqual(c.selectZoomHdrFBO(.70,true,true),hdrFBO);assert.equal(made,1);assert.equal(disposed,0);
+assert.strictEqual(c.selectZoomHdrFBO(.70,true),high);assert.equal(made,1);assert.equal(disposed,0);
 assert.strictEqual(c.selectZoomHdrFBO(.8,true),high);assert.equal(made,1); // hysteresis
 assert.strictEqual(c.selectZoomHdrFBO(.86,true),hdrFBO);assert.equal(disposed,1);
 complete=false;assert.strictEqual(c.selectZoomHdrFBO(.6,true),hdrFBO);assert.equal(made,2);assert.strictEqual(c.selectZoomHdrFBO(.6,true),hdrFBO);assert.equal(made,2); // no repeated allocation
@@ -20,7 +23,7 @@ max=10000;canvas.width=2000;canvas.height=2000;assert.strictEqual(c.selectZoomHd
 canvas.width=400;canvas.height=300;guiControls.superSharpDetail=true;assert.strictEqual(c.selectZoomHdrFBO(.6,true),hdrFBO);assert.equal(made,3);
 guiControls.superSharpDetail=false;c.hdrRenderScale=2;assert.strictEqual(c.selectZoomHdrFBO(.6,true),hdrFBO);assert.equal(made,3);c.hdrRenderScale=1;
 assert.equal(guiControls.hdrQuality,'100%');assert.equal(c.hdrRenderScale,1);
-assert.match(app,/sceneHdrFBO = selectZoomHdrFBO\(cam\.curZoom/);
+assert.match(app,/sceneHdrFBO = selectZoomHdrFBO\(cam\.curZoom[\s\S]{0,180}lightningBloomParityForFrame/);
 assert.match(app,/zoomSupersampleEnabled : false/);
 assert.match(app,/zoomSupersampleEnabled && \(zoomHdrWanted/);
 guiControls.zoomSupersampleEnabled=false;

@@ -1,7 +1,7 @@
-// Optional browser test: the real bright pass keeps a return stroke from flooding the bloom
-// pyramid, with coverage targets and without them, scales it by the strike type's glow
-// strength, leaves everything else alone, and marks how much of the light is lightning.
-// The post pass then shapes only that share of the glow.
+// Optional browser test: active lightning uses Niels747's raw HDR × 0.02 bloom feed, with
+// coverage targets and without them, including the onset fallback before the CPU activity
+// query answers. Non-bolt highlights retain the bounded path, and raw bolt texels have zero
+// alpha so the post pass cannot reshape them back into a weaker glow.
 // Run: node tests/gpu-lightning-bloom-saturation.js
 const fs = require('fs'), assert = require('assert'), {chromium} = require('playwright-core');
 (async () => {
@@ -22,6 +22,12 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
     uncoveredStroke : [lit(60000), lit(60000), true, true, [0, 0]],
     uncoveredLitCloud : [cloud, cloud, true, true, [0, 0]],
     lampWithoutStrike : [lamp, lamp, true, false, [0, 0]],
+    // With no coverage target the app aliases the scene into the coverage sampler. A bright
+    // red channel must not be mistaken for a bolt mask on a quiet frame.
+    uncoveredQuietBright : [lamp, lamp, true, false, [1, 1]],
+    // Setup also has lightningInScene=false while coverage is absent and the sampler aliases
+    // the scene. The explicit coverage flag, not that boolean, must protect this path.
+    setupAliasQuiet : [lamp, lamp, false, false, [1, 1], false],
   };
   const bin = (await import(require.resolve('@sparticuz/chromium'))).default;
   const browser = await chromium.launch({
@@ -75,14 +81,16 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
       gl.uniform1i(uniform('lightningBackgroundTex'), 1);
       gl.uniform1i(uniform('lightningActiveTex'), 2);
       gl.uniform1i(uniform('lightningCoverageTex'), 3);
+      gl.uniform1i(uniform('lightningCoverageEnabled'), 0);
       gl.uniform1f(uniform('lightningBloomScale'), 1);
       const peaks = {}, shares = {};
-      for (const [name, [scene, background, inScene, gate, cover]] of Object.entries(cases)) {
+      for (const [name, [scene, background, inScene, gate, cover, coverageEnabled = !inScene]] of Object.entries(cases)) {
         set(0, scene);
         set(1, background);
         set(2, [gate ? 1 : 0, 0, 0]);
         set(3, [...cover, 0]);
         gl.uniform1i(uniform('lightningInScene'), inScene ? 1 : 0);
+        gl.uniform1i(uniform('lightningCoverageEnabled'), coverageEnabled ? 1 : 0);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         const pixel = new Float32Array(4);
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, pixel);
@@ -110,26 +118,24 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
     }, {shader, shaping, cases});
     assert.strictEqual(result.error, 0);
     const p = result.peaks, report = JSON.stringify(p);
-    // What the pass extracts from a scene it leaves alone.
+    // Non-bolt highlights retain the thresholded path. Active bolt pixels instead match
+    // Niels747's raw HDR × 0.02 feed, without a cap or strike-type multiplier.
     const untouched = rgb => (Math.max(...rgb) - 1.05) * 0.02;
-    // A stroke at the HDR ceiling used to reach the pyramid at about 1200, which flooded the
-    // view, and later at 0.7 and 6.7, which read as too weak.
-    assert(p.returnStroke > 40 && p.returnStroke < 55, report);
-    assert(p.uncoveredStroke > 40 && p.uncoveredStroke < 55, report);
-    // Each strike type glows by its own strength.
-    assert(Math.abs(p.hyperboltStroke / p.returnStroke - 2.4) < 0.05, report);
-    assert(Math.abs(p.intraCloudStroke / p.returnStroke - 0.5) < 0.02, report);
-    // An ageing stroke still glows, far less.
-    assert(p.lateStroke > 0.2 && p.lateStroke < p.returnStroke / 5, report);
-    // Alpha is the lightning part of the extracted light.
+    const rawUpstream = rgb => Math.max(...rgb) * 0.02;
+    for (const [name, scene] of [
+      ['returnStroke', lit(60000)], ['hyperboltStroke', lit(60000)],
+      ['intraCloudStroke', lit(60000)], ['lateStroke', lit(500)],
+      ['uncoveredStroke', lit(60000)],
+    ])
+      assert(Math.abs(p[name] - rawUpstream(scene)) < 1e-3,
+        name + ' must use raw upstream bloom: ' + report);
+    // Zero alpha is intentional: it tells the post pass not to apply shapedBloom to raw
+    // strike radiance. Non-bolt highlights have no lightning share either.
     const s = result.shares, shares = JSON.stringify(s);
-    assert(s.returnStroke > 0.98 * p.returnStroke && s.returnStroke <= p.returnStroke, shares);
-    assert(Math.abs(s.uncoveredStroke - p.uncoveredStroke) < 1e-3, shares);
-    for (const name of ['lampBesideStrike', 'lampWithoutStrike', 'uncoveredLitCloud'])
-      assert.strictEqual(s[name], 0, name + ' ' + shares);
-    // Other glow passes unchanged and faint lightning glow keeps its strength. The halo levels
-    // off below the ceiling in the squared hue, and only the glow on the channel itself adds a
-    // white-hot core, in the channel colour.
+    for (const name of Object.keys(s))
+      assert.strictEqual(s[name], 0, name + ' raw/non-bolt alpha: ' + shares);
+    // The legacy shapedBloom helper still handles ordinary non-parity glow correctly; the
+    // active-strike path bypasses it rather than weakening the raw upstream composite.
     const [lampGlow, faint, strong, halo, onChannel, mostlyLamp] = result.shaped, glow = JSON.stringify(result.shaped);
     const near = (a, b) => Math.abs(a - b) < 1e-5;
     assert([3, 2, 1].every((v, i) => near(lampGlow[i], v)) && near(faint[0], 0.2), glow);
@@ -137,9 +143,9 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
     assert(near(strong[1] / strong[0], 0.49) && near(halo[1] / halo[0], 0.49), glow);
     assert(onChannel[0] > 1.8 && onChannel[0] < 1.9 && onChannel[1] / onChannel[0] > 0.55, glow);
     assert(mostlyLamp[0] === 20, glow);
-    for (const [name, scene] of [['lampBesideStrike', lamp], ['lampWithoutStrike', lamp], ['uncoveredLitCloud', cloud]])
+    for (const [name, scene] of [['lampBesideStrike', lamp], ['lampWithoutStrike', lamp], ['uncoveredQuietBright', lamp], ['setupAliasQuiet', lamp], ['uncoveredLitCloud', cloud]])
       assert(Math.abs(p[name] - untouched(scene)) < 1e-3, name + ' ' + report);
-    console.log('GPU: stroke glow is bounded, scaled by strike type and shaped apart from other bloom', report);
+    console.log('GPU: strikes use raw upstream bloom and non-bolt highlights remain bounded', report);
   } finally {
     await browser.close();
   }

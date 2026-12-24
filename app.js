@@ -2100,14 +2100,19 @@ let zoomHdrFBO = null;
 let zoomHdrWanted = false;
 let zoomHdrFailedSize = '';
 let previousZoomSupersampleActive = false;
-function selectZoomHdrFBO(zoom, enabled)
+function selectZoomHdrFBO(zoom, enabled, suspend = false)
 {
   zoomHdrWanted = enabled && guiControls.zoomSupersampleEnabled && (zoomHdrWanted ? zoom < 0.85 : zoom < 0.75);
-  const useExtra = zoomHdrWanted && hdrRenderScale < 2.0 && !guiControls.superSharpDetail;
+  // A strike temporarily uses the ordinary HDR target. Keep an already allocated zoom target
+  // cached instead of disposing and rebuilding it on every flash; the suspension is only a
+  // render-path choice, not a change to the user's saved quality setting.
+  const useExtra = !suspend && zoomHdrWanted && hdrRenderScale < 2.0 && !guiControls.superSharpDetail;
   if (!useExtra) {
-    if (zoomHdrFBO) zoomHdrFBO.dispose();
-    zoomHdrFBO = null;
-    zoomHdrFailedSize = '';
+    if (!suspend || !enabled) {
+      if (zoomHdrFBO) zoomHdrFBO.dispose();
+      zoomHdrFBO = null;
+      zoomHdrFailedSize = '';
+    }
     return hdrFBO;
   }
   const width = canvas.width * 2, height = canvas.height * 2;
@@ -11537,8 +11542,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-21.81'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.81')
+    loadSourceFile('shaders/common.glsl?v=2026-12-21.82'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.82')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12761,7 +12766,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.81');
+    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.82');
     const stop = () => {
       lightningGeneratorWorker.terminate();
       lightningTextureWorkerBusy = false;
@@ -14429,6 +14434,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       lightningCoverageHold--;
     if (lightningActiveForFrame)
       fireOrBuiltTransient = true;
+    // The bright pass and post pass share this runtime flag. It selects Niels747's raw
+    // 2% bloom feed and unshaped 0.990 composite only while a strike (or its short coverage
+    // tail) needs them, without compiling a new program at strike onset.
+    const lightningBloomParityForFrame = !SETUP_MODE && (lightningActiveForFrame || lightningCoverageHeldForFrame);
     gpuProfiler.cpuBegin('manual lightning readback poll');
     acknowledgeManualLightning(manualLightningReadback.poll());
     gpuProfiler.cpuEnd('manual lightning readback poll');
@@ -15327,7 +15336,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     temporalPreviousDisplayMode = guiControls.displayMode;
 
-    const sceneHdrFBO = selectZoomHdrFBO(cam.curZoom, guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE);
+    const sceneHdrFBO = selectZoomHdrFBO(cam.curZoom, guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE,
+                                         lightningBloomParityForFrame);
     const lightningIlluminationTarget = guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE
       ? ensureLightningIlluminationTarget(sceneHdrFBO) : null;
     let lightningIlluminationUpdatedThisFrame = false;
@@ -15785,6 +15795,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.useProgram(isolateBrightPartsProgram);
           gl.uniform1f(getUniformLoc(isolateBrightPartsProgram, 'lightningBloomScale'), bloomLightningScale);
           gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningInScene'), bloomLightningInScene);
+          gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningCoverageEnabled'), hasLightningCoverage);
+          gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningBloomParity'), lightningBloomParityForFrame);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // render bright parts to seperate texture
         } else {
           bloomGateFrames.gated++;
@@ -15798,6 +15810,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.useProgram(isolateBrightPartsGateProgram);
           gl.uniform1f(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBloomScale'), bloomLightningScale);
           gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningInScene'), bloomLightningInScene);
+          gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningCoverageEnabled'), hasLightningCoverage);
+          gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBloomParity'), lightningBloomParityForFrame);
           if (drawGateQuerySupported && !bloomQueryPending && !bloomQuery)
             bloomQuery = gl.createQuery();
           const q = drawGateQuerySupported && !bloomQueryPending ? bloomQuery : null;
@@ -15923,6 +15937,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.activeTexture(gl.TEXTURE6);
       gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningBackgroundTexture : sceneHdrFBO.texture);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'lightningCoverageEnabled'), hasLightningCoverage);
+      gl.uniform1i(getUniformLoc(postProcessingProgram, 'lightningBloomParity'), lightningBloomParityForFrame);
       gl.uniform1f(getUniformLoc(postProcessingProgram, 'motionBlurIterPerFrame'), motionBlurSimulationSteps);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurWrap'), guiControls.wrapHorizontally);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'bloomEnabled'), bloomActiveThisFrame);
@@ -16921,7 +16936,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.81');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.82');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
