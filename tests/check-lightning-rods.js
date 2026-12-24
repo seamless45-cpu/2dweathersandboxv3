@@ -247,22 +247,23 @@ const softHdrClamp = (value) => {
     'the curve times mainBoltBrightness, straight - no envelope and no easing of the tail');
 }
 
-// Pin the requested bright HDR bloom; strong strikes can clip to a flat slab.
+// Pin the legacy non-strike HDR bloom path. Active strikes have a separate raw-upstream
+// parity branch covered by check-lightning-upstream-parity.js and the GPU saturation test.
 {
   const brightParts = fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'isolateBrightPartsShader.frag'), 'utf8');
   const post = fs.readFileSync(path.join(ROOT, 'shaders', 'fragment', 'postProcessingShader.frag'), 'utf8');
 
-  check('the bright pass thresholds above sky/clouds without knee-compressing lightning channels',
+  check('the legacy non-strike bright pass retains its bounded thresholded path',
     /max\(peak - 1\.05, 0\.0\)/.test(brightParts) &&
     /\(excess \/ peak\) \* 0\.02\b/.test(brightParts) &&
     !/1\.0 \+ excess \/ 240\.0/.test(brightParts) &&
     /texture\(hdrTex, texCoord\)\.rgb/.test(brightParts),
     'clean linear thresholded HDR bright pass');
-  check('nothing in the bright pass singles the channel out',
+  check('the legacy non-strike path has no knee, ceiling or second gain',
     !/brightKnee/.test(brightParts) && !/brightCeiling/.test(brightParts) &&
     !/brightGain/.test(brightParts) && !/ambientGain/.test(brightParts),
     'no knee, no ceiling, no second gain');
-  check('the bloom composite adds HDR light before tone mapping',
+  check('the legacy post path adds HDR light before tone mapping',
     /bloom = shapedBloom\(texture\(bloomTex, uv \+ uv \* bloomReprojection\.xy \+ bloomReprojection\.zw\)\) \* 0\.990;/.test(post));
   check('the tonemap reads both buffers through a NaN and infinity guard',
     /vec3 safeSample\(vec3 value\)/.test(post) &&

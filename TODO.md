@@ -1185,6 +1185,9 @@ Tests: `check-*.js` 132/132, `gpu-*.js` 30/41. The eleven failures also fail on 
 
 ## 2026-12-21 — glow still weak on every type (build 2026-12-21.81)
 
+**Superseded by build `.82`: the user rejected this cap-based result. Do not retune the cap;
+the active-strike path now follows Niels747's raw bright pass and composite instead.**
+
 Cause: two caps stacked. The bright pass let at most 400 of a stroke's light (60,000 at the HDR
 ceiling) into the pyramid, and `shapedBloom()` then grew what was left only logarithmically above
 0.25, keeping about 15% of it on the channel and 43% five pixels away. Every type ended up as the
@@ -1196,4 +1199,17 @@ same thin fringe.
 - [x] Short IC and CC arcs glow 1.5 to 2.0 (were 0.5 to 0.9), hyperbolt 3.2 (was 2.4).
 - [ ] Mega strikes light the whole sky in their colour. Phone frame rate is unmeasured; the passes
       are the same as before.
+
+## 2026-12-21 — upstream glow parity and strike-cost pass (build 2026-12-21.82)
+
+- [x] Active strikes use Niels747's raw HDR × 0.02 bright-pass feed and raw bloom × 0.990
+      composite, without the old cap, strike-type multiplier or `shapedBloom()` reduction.
+- [x] The existing coverage mask and strike gate provide the same raw feed during the first
+      frames before the CPU activity query answers, including canvases without coverage targets.
+- [x] The realistic display rejects off-channel pixels before rod-bend math, skips zero-coverage
+      trunk shaping, and avoids the second artwork fetch after the fork fade.
+- [x] Optional 2× HDR supersampling is suspended during the strike/coverage tail without
+      disposing its cached target; completed bloom pyramids are still reused on alternate frames.
+- [ ] Real-device visual and FPS confirmation remains necessary. Shader compilation and GPU
+      bright-pass/post-pass regression checks pass; no controlled phone or PC timing was supplied.
 

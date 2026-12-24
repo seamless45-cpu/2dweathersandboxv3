@@ -105,6 +105,11 @@ const float lightningCoreGain = 0.9;
 vec3 shapedBloom(vec4 sampled)
 {
   vec3 bloom = safeSample(sampled.rgb);
+  // Most pixels carry no bloom on most frames. Skip the shaping maths on zero-glow taps
+  // so clouds, sun, fire and empty sky do not pay for lightning shaping they do not have.
+  // This also avoids that work on every FXAA / TAA / motion-blur tap.
+  if (max(bloom.r, max(bloom.g, bloom.b)) <= 0.0)
+    return bloom;
   float peak = max(bloom.r, max(bloom.g, bloom.b));
   float bolt = isnan(sampled.a) ? 0.0 : clamp(sampled.a, 0.0, peak);
   if (bolt > 0.0) {
@@ -119,6 +124,8 @@ vec3 shapedBloom(vec4 sampled)
   return bloom;
 }
 
+// Active strikes use the same unshaped bloom composite as Niels747.
+uniform bool lightningBloomParity;
 vec3 sourceMappedColor(vec2 uv)
 {
   vec3 scene = safeSample(texture(hdrTex, uv).rgb);
@@ -128,7 +135,13 @@ vec3 sourceMappedColor(vec2 uv)
   // (and a synchronous compile) at the start of a strike. As a uniform branch it costs
   // nothing on any GPU that can execute a coherent branch, and the program never changes.
   if (bloomEnabled) {
-    bloom = shapedBloom(texture(bloomTex, uv + uv * bloomReprojection.xy + bloomReprojection.zw)) * 0.990;
+    if (lightningBloomParity) {
+      // The parity bright pass has zero alpha and raw HDR radiance. Do not run the fork's
+      // lightning halo/core shaping over it: that was reducing an already weak strike.
+      bloom = safeSample(texture(bloomTex, uv + uv * bloomReprojection.xy + bloomReprojection.zw).rgb) * 0.990;
+    } else {
+      bloom = shapedBloom(texture(bloomTex, uv + uv * bloomReprojection.xy + bloomReprojection.zw)) * 0.990;
+    }
   }
   if (lightningCoverageEnabled) {
     float coverage = clamp(texture(lightningCoverageTex, uv).r, 0.0, 1.0);

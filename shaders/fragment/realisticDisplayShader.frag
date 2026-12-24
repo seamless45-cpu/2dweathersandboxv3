@@ -506,6 +506,13 @@ float boltTrunkCoverage(float trunk, vec2 gradX, vec2 gradY)
   float width = float(textureSize(lightningTex, 0).x);
   float texelsPerPixel = length(vec2(gradX.x, gradY.x)) * width; // across the channel
   float covered = clamp((trunk - 0.5) / clamp(texelsPerPixel, 0.0625, 1.0) + 0.5, 0.0, 1.0);
+  // Most pixels in the channel's bounding rectangle are outside the actual stroke. Avoid the
+  // width, smoothstep and gain work when there is no coverage; the result is identical to the
+  // old covered == 0 branch, including the sampledTrunkGain side effect.
+  if (covered <= 0.0) {
+    sampledTrunkGain = 0.0;
+    return 0.0;
+  }
   // Only the composite is shaped, so bloom keeps the true area. Mip filtering leaves a line
   // of one or two pixels short of full coverage, which reads grey next to its forks: raise
   // its contrast. A trunk thinner than a pixel is brightened up to 3.6x to stay visible.
@@ -538,6 +545,13 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
   float spanY = max(topY - bottomY, 0.04);
   float scaleMult = 1. / spanY; // 1.0 means lightning is as tall as the simheight
 
+  // Y is unaffected by lateral distortion. Reject off-channel pixels before doing the
+  // rod-only bend, smoothstep and derivative setup; this is the same bounds test as before,
+  // but it now actually protects the expensive part of the calculation.
+  float lightningY = (texCoord.y - topY) * -scaleMult;
+  if (lightningY < 0.01 || lightningY > 1.01)
+    return vec3(0.0);
+
   vec2 lightningTexCoord;
   // A captured leader keeps its cloud origin and bends toward the mast only
   // near the ground instead of translating the entire bolt to the rod.
@@ -546,15 +560,9 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
   float bend = bendT * bendT * (3.0 - 2.0 * bendT);
   float originOffset = rodHit ? originX - pos.x : 0.0;
   lightningTexCoord.x = texCoord.x - pos.x - originOffset * (1.0 - bend);
-  lightningTexCoord.y = texCoord.y - topY;
+  lightningTexCoord.y = lightningY;
 
   lightningTexCoord.x *= scaleMult * aspectRatios[0] / lightningTexAspect;
-  lightningTexCoord.y *= -scaleMult;
-
-  // Y is unaffected by lateral distortion. Reject off-channel pixels before
-  // evaluating the fractal displacement and its derivative.
-  if (lightningTexCoord.y < 0.01 || lightningTexCoord.y > 1.01)
-    return vec3(0.0);
 
   // Use the upstream artwork directly, without the fork's additional warp or
   // procedural branches. Keep only the rod shear needed to meet a captured tip.
@@ -577,12 +585,15 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
   float pixVal;
   if (lightningTime > 1.0) { // main bolt
     sampledStrikeCoverage = trunk;
+    // The first return stroke lights the forks too, dim violet next to the white trunk.
+    // They fade within it; restrikes follow the main channel only. Compute the fade before
+    // the zero-trunk guard: forks can still emit after the trunk has disappeared.
+    float forkFade = 1.0 - smoothstep(0.1, 1.5, lightningTime - 1.0);
+    if (trunk <= 0.0 && forkFade <= 0.0)
+      return vec3(0.0);
     pixVal = trunk * (1.0 - returnThreshold); // the upstream radiance of a covered pixel
     currentLightningIntensity *= mainBoltBrightness;
     pixVal *= currentLightningIntensity;
-    // The first return stroke lights the forks too, dim violet next to the white trunk.
-    // They fade within it; restrikes follow the main channel only.
-    float forkFade = 1.0 - smoothstep(0.1, 1.5, lightningTime - 1.0);
     if (forkFade > 0.0) {
       vec2 art = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).rg;
       // Square root: thin forks and mip-averaged ones stay visible.
