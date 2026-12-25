@@ -122,7 +122,7 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
     const bounded = (scene, background, typeGlow = 1) => {
       const delta = scene.map((v, i) => v - background[i]);
       const peak = Math.max(...delta);
-      const scale = 3000 / (Math.max(peak, 0) + 12000) * typeGlow;
+      const scale = 12000 / (Math.max(peak, 0) + 12000) * typeGlow;
       const output = background.map((v, i) => v + delta[i] * scale);
       const outputPeak = Math.max(...output);
       const excess = Math.max(outputPeak - 1.05, 0);
@@ -143,7 +143,7 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
         const peak = Math.max(...output);
         const over = peak - 10;
         if (over > 0) {
-          const boundedPeak = 10 + over * 3000 / (over + 12000);
+          const boundedPeak = 10 + over * 12000 / (over + 12000);
           output = output.map(value => value * boundedPeak / peak);
         }
       }
@@ -153,6 +153,11 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
     assert(Math.abs(p.uncoveredStroke - uncovered(lit(60000), true)) < 1e-3,
       'uncovered active strike must retain bounded glow: ' + report);
     assert(p.uncoveredStroke > 0 && p.uncoveredStroke < 1200, 'uncovered stroke must be nonzero and capped: ' + report);
+    // The old 3000 ceiling produced only about 50 here and made the halo dim.
+    // Keep a regression check for the restored 12000-ceiling glow as well as
+    // the exact bounded contract above.
+    assert(p.returnStroke > 150 && p.uncoveredStroke > 150,
+      'strike halo must be brighter than the old dim 3000-ceiling path: ' + report);
     assert(Math.abs(p.uncoveredLitCloud - uncovered(cloud, true)) < 1e-3,
       'uncovered lit cloud must retain ordinary bloom: ' + report);
     // Bolt pixels in the covered path carry a share for shapedBloom. The

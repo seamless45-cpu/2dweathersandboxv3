@@ -47,7 +47,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-21.85';
+const VERSION = '2026-12-21.86';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -60,7 +60,7 @@ const MEDIA_CACHE_LIMIT = 200;
 
 const INDEX_URL = './index.html';
 
-// Install-blocking app shell (~1.6 MB). Everything the app needs to boot.
+// Install-blocking app shell. Everything the app needs to boot.
 const PRECACHE = [
   './',
   './index.html',
@@ -142,7 +142,11 @@ const PRECACHE = [
 const DEFERRED = [
   './resources/img/noise_texture.jpg',
   './resources/img/background.png',
-  './resources/img/surfaceTextureMap-2048.png'
+  './resources/img/surfaceTextureMap-2048.png',
+  // Fixed bolt art is offline-critical but too large for the install budget.
+  './resources/lightning/artwork.json',
+  './resources/lightning/bolt-0.png',
+  './resources/lightning/bolt-1.png'
 ];
 
 // Files that must never be pulled into a cache (the repo ships a 21 MB source

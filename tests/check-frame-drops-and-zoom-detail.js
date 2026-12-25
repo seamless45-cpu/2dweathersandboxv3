@@ -133,7 +133,7 @@ check('the original artwork is sampled once, pre-thresholded, without zoom-only 
 
 check('lightning source width and color remain the upstream values', () => {
   const generator = fs.readFileSync(path.join(root, 'upstreamLightningGenerator.js'), 'utf8');
-  assert(/generateUpstreamLightningBolt\(width, height, logicalScale = 1, channelWidthScale = 1\)/.test(generator));
+  assert(/generateUpstreamLightningBolt\(width, height, logicalScale = 1, channelWidthScale = 1, random = Math\.random\)/.test(generator));
   assert(/ctx\.lineWidth = lineWidth \* channelWidthScale;/.test(generator));
   assert(!/channelWidthScale\s*:\s*1\.25/.test(app), 'no widened fork override may replace the original channel');
   assert(/vec3 lightningCol = upstreamLightningColor;/.test(shader), 'the original lightning colour remains in use');
