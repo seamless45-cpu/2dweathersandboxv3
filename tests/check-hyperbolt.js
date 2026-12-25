@@ -129,9 +129,10 @@ check('hyperbolt camera shake: intensity 450 (0.450 view height at 11 Hz), 12.5 
   /const HYPERBOLT_SHAKE_PEAK_AMP = 0\.450;/.test(appSource) &&
   /const HYPERBOLT_SHAKE_DECAY_PER_SEC = 0\.44;/.test(appSource));
 
-check('camera shake has a master toggle in the Display folder (default on, checked before any shake math)',
+check('camera shake has a master toggle in the Camera folder (default on, checked before any shake math)',
   /cameraShakeEnabled : true,/.test(appSource) &&
-  /display_folder\.add\(guiControls, 'cameraShakeEnabled'\)\.name\('Camera Shake'\);/.test(appSource) &&
+  /cameraFolder\.add\(guiControls, 'cameraShakeEnabled'\)\.name\('Camera Shake'\);/.test(appSource) &&
+  !/display_folder\.add\(guiControls, 'cameraShakeEnabled'/.test(appSource) &&
   /if \(!guiControls \|\| guiControls\.cameraShakeEnabled === false\) \{/.test(appSource));
 
 check('hyperbolt shake is triggered from the readback (even when sound is off) and never stacked on the superbolt shake',

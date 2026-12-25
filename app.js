@@ -616,6 +616,7 @@ const mToFt = 3.28084;
 
 const saveFileVersionID = 263574037; // Uint32 id to check if save file is compatible
 const COMPATIBLE_SAVE_VERSION_V1 = 263574036;
+const MOTION_BLUR_WARNING = 'excessive blur can cause heavy frame drops.';
 
 const guiControls_default = {
   vorticity : 0.005,
@@ -706,7 +707,10 @@ const guiControls_default = {
   fxaaEnabled : false,
   temporalAAEnabled : false,
   motionBlurEnabled : false, // opt in; saved user settings are preserved
-  motionBlurIntensity : 100, // 0-350 (%); 0 disables the taps at shader level, 100 = subtle trails, 350 = long-exposure smear
+  // 0–12× multiplier. 1× is the old 100% setting and 3.5× is the old 350%.
+  // The units marker lets old percentage saves migrate without dividing new saves twice.
+  motionBlurIntensity : 1.0,
+  motionBlurIntensityUnits : 'multiplier',
   superSharpDetail : false,
   fullscreenMode : false,
   cameraShakeEnabled : true,
@@ -850,6 +854,267 @@ var saveFileName = '';
 
 var guiControlsFromSaveFile = null;
 var datGui;
+
+/*
+ * Uploaded sky media is deliberately session-local. Object URLs and HTMLVideoElement
+ * instances must never be serialised into a .weathersandbox file: a save file cannot
+ * recreate a browser's local media resource after the tab has closed.
+ */
+let backgroundMedia = null;
+let backgroundMediaTexture = null;
+let backgroundMediaPlaceholderTexture = null;
+let backgroundMediaRequest = 0;
+let backgroundMediaStatusElement = null;
+
+function setBackgroundMediaStatus(text)
+{
+  if (backgroundMediaStatusElement)
+    backgroundMediaStatusElement.textContent = text;
+}
+
+function backgroundMediaKind(file)
+{
+  const type = String(file && file.type || '').toLowerCase();
+  if (type.startsWith('image/')) return 'image';
+  if (type.startsWith('video/')) return 'video';
+  // Some browsers leave File.type empty for local media. The accept attribute is a
+  // hint, not validation, so use the filename as a fallback as well.
+  const name = String(file && file.name || '');
+  if (/\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name)) return 'image';
+  if (/\.(mp4|webm|ogv|ogg|m4v|mov)$/i.test(name)) return 'video';
+  return null;
+}
+
+function deleteBackgroundMediaTexture()
+{
+  if (backgroundMediaTexture && gl)
+    gl.deleteTexture(backgroundMediaTexture);
+  backgroundMediaTexture = null;
+}
+
+// Texture units are global WebGL state, not per-program state. Unit 11 is also
+// used by tornado and lightning passes, so never leave the uploaded media bound
+// there after an upload or sky draw. This helper restores both the active unit
+// and unit 11's previous texture, including when a callback changes units.
+function withBackgroundMediaTextureBinding(texture, callback)
+{
+  if (!gl || (gl.isContextLost && gl.isContextLost())) return undefined;
+  const previousUnit = gl.getParameter(gl.ACTIVE_TEXTURE);
+  gl.activeTexture(gl.TEXTURE11);
+  const previousTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  gl.bindTexture(gl.TEXTURE_2D, texture || null);
+  try {
+    return callback();
+  } finally {
+    gl.activeTexture(gl.TEXTURE11);
+    gl.bindTexture(gl.TEXTURE_2D, previousTexture);
+    gl.activeTexture(previousUnit);
+  }
+}
+
+function ensureBackgroundMediaTextures()
+{
+  if (!gl || (gl.isContextLost && gl.isContextLost())) return false;
+  return withBackgroundMediaTextureBinding(null, () => {
+    if (!backgroundMediaPlaceholderTexture) {
+      backgroundMediaPlaceholderTexture = gl.createTexture();
+      if (!backgroundMediaPlaceholderTexture) return false;
+      gl.bindTexture(gl.TEXTURE_2D, backgroundMediaPlaceholderTexture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                    new Uint8Array([0, 0, 0, 255]));
+    }
+    if (!backgroundMediaTexture) {
+      backgroundMediaTexture = gl.createTexture();
+      if (!backgroundMediaTexture) return false;
+      gl.bindTexture(gl.TEXTURE_2D, backgroundMediaTexture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                    new Uint8Array([0, 0, 0, 255]));
+    }
+    return true;
+  });
+}
+
+// Upload one current frame. WebGL2's sRGB internal format linearises the source
+// before the scene's existing exposure/tonemap/gamma stage, rather than applying
+// the display gamma twice to an ordinary RGBA8 upload.
+function writeBackgroundMediaTexture(media)
+{
+  const element = media && media.element;
+  if (!element) return false;
+  if (media.kind === 'video' && element.readyState < 2) return false;
+  const width = media.kind === 'video' ? element.videoWidth : element.naturalWidth;
+  const height = media.kind === 'video' ? element.videoHeight : element.naturalHeight;
+  if (!width || !height || !ensureBackgroundMediaTextures()) return false;
+
+  return withBackgroundMediaTextureBinding(backgroundMediaTexture, () => {
+    const previousFlip = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL) === true;
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    try {
+      const internalFormat = gl.SRGB8_ALPHA8 || gl.RGBA8 || gl.RGBA;
+      gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, gl.RGBA, gl.UNSIGNED_BYTE, element);
+    } finally {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, previousFlip);
+    }
+    media.width = width;
+    media.height = height;
+    media.ready = true;
+    media.lastUploadedTime = media.kind === 'video' ? element.currentTime : 0;
+    return true;
+  });
+}
+
+function updateBackgroundMediaTexture()
+{
+  const media = backgroundMedia;
+  if (!media || !media.ready || media.kind !== 'video' || !media.element) return;
+  const video = media.element;
+  if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+  // A video can advance between rendered frames. Upload only a new frame, and
+  // never re-upload a paused/seek-stationary video every animation frame.
+  if (media.lastUploadedTime === video.currentTime) return;
+  try {
+    writeBackgroundMediaTexture(media);
+  } catch (error) {
+    failBackgroundMedia(media, backgroundMediaRequest, 'The video frame could not be uploaded; procedural sky restored.');
+  }
+}
+
+function clearBackgroundMedia()
+{
+  backgroundMediaRequest++;
+  const media = backgroundMedia;
+  backgroundMedia = null;
+  if (media) {
+    if (media.kind === 'video' && media.element) {
+      media.element.pause();
+      media.element.removeAttribute('src');
+      if (typeof media.element.load === 'function') media.element.load();
+    }
+    if (media.url && typeof URL !== 'undefined' && URL.revokeObjectURL)
+      URL.revokeObjectURL(media.url);
+  }
+  deleteBackgroundMediaTexture();
+  setBackgroundMediaStatus('Procedural sky');
+}
+
+function failBackgroundMedia(media, request, message)
+{
+  if (request !== backgroundMediaRequest || backgroundMedia !== media) return;
+  clearBackgroundMedia();
+  setBackgroundMediaStatus(message);
+}
+
+function chooseBackgroundMedia()
+{
+  let input = document.getElementById('backgroundMediaInput');
+  if (!input) {
+    input = document.createElement('input');
+    input.id = 'backgroundMediaInput';
+    input.type = 'file';
+    input.accept = 'image/*,video/*';
+    input.multiple = false; // one active sky, never an implicit playlist
+    input.style.display = 'none';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (file) loadBackgroundMediaFile(file);
+    });
+    document.body.appendChild(input);
+  }
+  input.click();
+}
+
+function loadBackgroundMediaFile(file)
+{
+  const kind = backgroundMediaKind(file);
+  if (!kind) {
+    setBackgroundMediaStatus('Please choose an image or video file.');
+    return;
+  }
+
+  // Replacing the selection cancels any older asynchronous decode and releases
+  // its object URL. Only the newest request may write the texture or status.
+  clearBackgroundMedia();
+  const request = backgroundMediaRequest;
+  let url;
+  try {
+    url = URL.createObjectURL(file);
+  } catch (error) {
+    setBackgroundMediaStatus('This media file could not be opened.');
+    return;
+  }
+  const name = file.name || 'Uploaded media';
+  const media = {name, kind, url, element : null, ready : false, width : 1, height : 1, lastUploadedTime : -1};
+  backgroundMedia = media;
+  setBackgroundMediaStatus('Loading ' + name + '…');
+
+  if (kind === 'image') {
+    const image = new Image();
+    media.element = image;
+    image.onload = () => {
+      if (request !== backgroundMediaRequest || backgroundMedia !== media) return;
+      try {
+        if (!writeBackgroundMediaTexture(media))
+          throw new Error('The image has no usable dimensions.');
+        URL.revokeObjectURL(url);
+        media.url = null;
+        media.element = null; // the decoded image is no longer needed after upload
+        setBackgroundMediaStatus(name + ' · image · contained');
+      } catch (error) {
+        failBackgroundMedia(media, request, 'The image could not be loaded; procedural sky restored.');
+      }
+    };
+    image.onerror = () => failBackgroundMedia(media, request, 'The image could not be loaded; procedural sky restored.');
+    image.src = url;
+    return;
+  }
+
+  const video = document.createElement('video');
+  media.element = video;
+  // Muted is set both as a property and as the default for subsequent loads.
+  // playsInline prevents a phone from opening a separate native video player.
+  video.muted = true;
+  video.defaultMuted = true;
+  video.volume = 0;
+  video.playsInline = true;
+  video.autoplay = true;
+  video.loop = true; // one continuous sky, not a playlist
+  video.preload = 'auto';
+  let playbackStarted = false;
+  const ready = () => {
+    if (request !== backgroundMediaRequest || backgroundMedia !== media) return;
+    try {
+      if (!media.ready && !writeBackgroundMediaTexture(media)) return;
+      setBackgroundMediaStatus(name + ' · video · muted');
+      if (!playbackStarted) {
+        playbackStarted = true;
+        const playback = video.play();
+        if (playback && playback.catch)
+          playback.catch(() => {
+            if (request === backgroundMediaRequest && backgroundMedia === media)
+              setBackgroundMediaStatus(name + ' · video ready · muted (playback blocked)');
+          });
+      }
+    } catch (error) {
+      failBackgroundMedia(media, request, 'The video could not be loaded; procedural sky restored.');
+    }
+  };
+  video.addEventListener('loadeddata', ready);
+  video.addEventListener('canplay', ready);
+  video.onerror = () => failBackgroundMedia(media, request, 'The video could not be loaded; procedural sky restored.');
+  video.src = url;
+  // Start from the upload gesture as well as loadeddata; muted autoplay is
+  // permitted by current browsers, and the first frame remains usable if not.
+  ready();
+}
 
 var sim_res_x;
 var sim_res_y;
@@ -4489,6 +4754,9 @@ async function prepareSounding()
 
 async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initialRainDrops, initialWorldFlags = null)
 {
+  // A new simulation starts with the procedural sky; local media belongs to the
+  // previous simulation's session and cannot be restored from a save file.
+  clearBackgroundMedia();
   // A rod belongs to the terrain it was planted on, so a new simulation (or a
   // loaded save file) starts without any.
   lightningRods = [];
@@ -7682,7 +7950,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     guiControls.anisotropicFiltering = guiControls.anisotropicFiltering === true;
     guiControls.showStormLabels = guiControls.showStormLabels === true;
     guiControls.showTornadoLabels = guiControls.showTornadoLabels !== false;
-    guiControls.motionBlurIntensity = clamp(Number(guiControls.motionBlurIntensity) || 0, 0, 350);
+    const hasSavedMotionBlur = Object.prototype.hasOwnProperty.call(parsedGuiControls, 'motionBlurIntensity');
+    const legacyMotionBlurPercentage = hasSavedMotionBlur && parsedGuiControls.motionBlurIntensityUnits !== 'multiplier';
+    let motionBlurValue = Number(guiControls.motionBlurIntensity);
+    const validMotionBlurValue = Number.isFinite(motionBlurValue);
+    if (!validMotionBlurValue)
+      motionBlurValue = legacyMotionBlurPercentage ? 0 : guiControls_default.motionBlurIntensity;
+    // Before the multiplier control, the saved number was a percentage: 100
+    // meant 1× and 350 meant 3.5×. New saves carry an explicit units marker.
+    if (legacyMotionBlurPercentage && validMotionBlurValue)
+      motionBlurValue /= 100;
+    guiControls.motionBlurIntensity = clamp(motionBlurValue, 0, 12);
+    guiControls.motionBlurIntensityUnits = 'multiplier';
     guiControls.fullscreenMode = isDocumentFullscreen();
     if (!['Unlocked', '30', '60', '90', '120', '144', '165', '240'].includes(guiControls.autoFpsTarget))
       guiControls.autoFpsTarget = '60';
@@ -7718,6 +7997,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         hideOrShowGraph();
         updateSunlight();
         applySuperSharpDetail();
+        clearBackgroundMedia();
       }
     };
 
@@ -8263,9 +8543,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     display_folder.add(guiControls, 'SmoothCam').onChange(function() { cam.smooth = guiControls.SmoothCam; }).name('Smooth Camera');
 
-    // Master camera-shake toggle (superbolt / hyperbolt shake).
-    display_folder.add(guiControls, 'cameraShakeEnabled').name('Camera Shake');
-
     fullscreenModeController = display_folder.add(guiControls, 'fullscreenMode')
       .name('Fullscreen Mode')
       .listen()
@@ -8275,6 +8552,46 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     display_folder.add(guiControls, 'showGraph').onChange(hideOrShowGraph).name('Show Sounding Graph').listen();
     display_folder.add(guiControls, 'realDewPoint').name('Show Real Dew Point');
+
+    guiControls.uploadBackgroundMedia = chooseBackgroundMedia;
+    guiControls.useProceduralSky = clearBackgroundMedia;
+
+    const cameraFolder = datGui.addFolder('Camera');
+    cameraFolder.add(guiControls, 'cameraShakeEnabled').name('Camera Shake');
+    cameraFolder.add(guiControls, 'motionBlurEnabled')
+      .name('Motion Blur')
+      .onChange(() => { motionBlurHistoryValid = false; });
+    let motionBlurWarningElement = null;
+    function updateMotionBlurWarning()
+    {
+      const show = guiControls.motionBlurIntensity > 5;
+      if (!motionBlurWarningElement) {
+        motionBlurWarningElement = document.createElement('div');
+        motionBlurWarningElement.id = 'motionBlurWarning';
+        motionBlurWarningElement.setAttribute('role', 'alert');
+        motionBlurWarningElement.style.cssText = 'padding:6px 8px;color:#ffd98a;font:12px/1.4 Arial,sans-serif;';
+        cameraFolder.domElement.appendChild(motionBlurWarningElement);
+      }
+      motionBlurWarningElement.textContent = show ? MOTION_BLUR_WARNING : '';
+      motionBlurWarningElement.hidden = !show;
+      motionBlurWarningElement.style.display = show ? 'block' : 'none';
+      if (show) cameraFolder.open();
+    }
+    cameraFolder.add(guiControls, 'motionBlurIntensity', 0, 12, 0.1)
+      .name('Motion Blur Multiplier')
+      .onChange(updateMotionBlurWarning)
+      .listen();
+    updateMotionBlurWarning();
+
+    const backgroundFolder = datGui.addFolder('Background');
+    backgroundFolder.add(guiControls, 'uploadBackgroundMedia').name('Upload Image or Video…');
+    backgroundFolder.add(guiControls, 'useProceduralSky').name('Use Procedural Sky');
+    backgroundMediaStatusElement = document.createElement('div');
+    backgroundMediaStatusElement.id = 'backgroundMediaStatus';
+    backgroundMediaStatusElement.setAttribute('role', 'status');
+    backgroundMediaStatusElement.style.cssText = 'padding:6px 8px;color:#b9c6d4;font:12px/1.4 Arial,sans-serif;overflow-wrap:anywhere;';
+    backgroundFolder.domElement.appendChild(backgroundMediaStatusElement);
+    setBackgroundMediaStatus(backgroundMedia && backgroundMedia.ready ? backgroundMedia.name : 'Procedural sky');
 
     const performanceFolder = datGui.addFolder('Performance');
     function applyRenderQuality()
@@ -8322,11 +8639,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       ['fxaaEnabled', 'FXAA Anti-Aliasing'],
       ['temporalAAEnabled', 'Temporal Anti-Aliasing']
     ];
-    performanceFolder.add(guiControls, 'motionBlurEnabled')
-      .name('Motion Blur');
-    performanceFolder.add(guiControls, 'motionBlurIntensity', 0, 350, 10)
-      .name('Motion Blur Strength %')
-      .listen();
     renderTechnologySettings.forEach(([setting, label]) =>
       performanceFolder.add(guiControls, setting).name(label).onChange(function() { temporalHistoryValid = false; }));
     const superSharpDetailWarning =
@@ -8410,7 +8722,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     const performanceHelp = {
       'Motion Blur': ['Adds a velocity shutter and a previous-frame exposure for scene changes. Extra render work can reduce FPS; lightning may ghost and precipitation particles are not included.', 'High', 'high'],
-      'Motion Blur Strength %': ['Controls the shutter trail length and the weight of the previous unblurred exposure. Zero disables the visible effect.', 'High', 'high'],
+      'Motion Blur Multiplier': ['Controls the shutter trail length and the weight of the previous unblurred exposure from 0× to 12×. Zero disables the visible effect; above 5× shows a frame-drop warning.', 'High', 'high'],
       'Spatial Upscaling (67%)': ['Opt in: renders the scene at 67% of the selected HDR scale per axis and reconstructs it at full canvas resolution. Can soften or lose fine detail. Zoomed-out lightning supersampling takes priority.', 'Variable', 'low'],
       'HDR Render Scale': ['Sets the resolution used to render the HDR scene before it is upscaled. Lower values can improve rendering speed but make details softer.', 'Low', 'low'],
       'Bloom Quality': ['Controls the resolution used for bloom lighting. Lower settings reduce post-processing work and produce softer, less detailed glow.', 'Low', 'low'],
@@ -8439,7 +8751,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     const performanceDescription = performanceTooltip.querySelector('.performance-tooltip-description');
     const performanceImpact = performanceTooltip.querySelector('.performance-tooltip-impact');
-    const performanceRows = performanceFolder.domElement.querySelectorAll('.cr');
+    const performanceRows = [
+      ...performanceFolder.domElement.querySelectorAll('.cr'),
+      ...cameraFolder.domElement.querySelectorAll('.cr')
+    ];
     performanceRows.forEach(function(row) {
       const settingName = row.querySelector('.property-name')?.textContent.trim();
       const help = performanceHelp[settingName];
@@ -11818,8 +12133,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-21.86'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.86')
+    loadSourceFile('shaders/common.glsl?v=2026-12-21.87'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.87')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -13072,7 +13387,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getPreGeneratedLightningManifest()
   {
     if (!preGeneratedLightningManifestPromise) {
-      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-21.86')
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-21.87')
         .then(response => {
           if (!response.ok)
             throw new Error(`Lightning artwork manifest returned ${response.status}`);
@@ -13092,7 +13407,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
     if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
       throw new Error(`Missing pre-rendered lightning tile ${index}`);
-    const image = await loadImage(entry.image + '?v=2026-12-21.86');
+    const image = await loadImage(entry.image + '?v=2026-12-21.87');
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     let width = entry.width, height = entry.height;
     if (mobileArtwork || width > maxTexture || height > maxTexture) {
@@ -13174,7 +13489,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lightningGeneratorWorker;
     try {
-      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.86');
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.87');
     } catch (error) {
       lightningTextureFailures++;
       lightningTextureLastStart = performance.now() + 6000;
@@ -13653,6 +13968,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(getUniformLoc(precipDisplayProgram, 'wallTex'), 2);
 
   const skyVariants = new Array(4).fill(null);
+  function syncBackgroundMediaUniforms(program, viewportWidth, viewportHeight)
+  {
+    const media = backgroundMedia;
+    const enabled = !!(media && media.ready && backgroundMediaTexture);
+    gl.uniform1i(getUniformLoc(program, 'backgroundMediaTex'), 11);
+    gl.uniform2f(getUniformLoc(program, 'backgroundMediaSize'), enabled ? media.width : 1, enabled ? media.height : 1);
+    gl.uniform2f(getUniformLoc(program, 'backgroundMediaViewportSize'), viewportWidth, viewportHeight);
+    gl.uniform1i(getUniformLoc(program, 'backgroundMediaEnabled'), enabled);
+  }
   function syncSkyDynamicUniforms(program)
   {
     let s = program.__skySynced;
@@ -13685,6 +14009,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1i(getUniformLoc(program, 'precipFeedbackTex'), 7);
     gl.uniform1i(getUniformLoc(program, 'planeTex'), 8);
     gl.uniform1i(getUniformLoc(program, 'planeGearTex'), 10);
+    syncBackgroundMediaUniforms(program, canvas.width, canvas.height);
     syncSkyDynamicUniforms(program);
   }
   function selectSkyBackgroundDisplayProgram(noCoverage, noAirplane)
@@ -13699,6 +14024,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       realDispVertexShader, skyBackgroundDisplayShaderSource, defs, 'shaders/fragment/skyBackgroundDisplayShader.frag', initSkyBackgroundDisplayProgram)
       || baseSkyBackgroundDisplayProgram;
   }
+  ensureBackgroundMediaTextures();
   gl.useProgram(skyBackgroundDisplayProgram);
   gl.uniform2f(getUniformLoc(skyBackgroundDisplayProgram, 'resolution'), sim_res_x, sim_res_y);
   gl.uniform2f(getUniformLoc(skyBackgroundDisplayProgram, 'texelSize'), texelSizeX, texelSizeY);
@@ -13709,6 +14035,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(getUniformLoc(skyBackgroundDisplayProgram, 'precipFeedbackTex'), 7);
   gl.uniform1i(getUniformLoc(skyBackgroundDisplayProgram, 'planeTex'), 8);
   gl.uniform1i(getUniformLoc(skyBackgroundDisplayProgram, 'planeGearTex'), 10);
+  syncBackgroundMediaUniforms(skyBackgroundDisplayProgram, canvas.width, canvas.height);
   gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'planePos'), 0.0, -10.0, 0.0);
   skyVariants[0] = baseSkyBackgroundDisplayProgram;
   // Precompile every sky variant at load time.
@@ -14658,7 +14985,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   function getLightningShakeOffset(nowMs)
   {
-    // Master Camera Shake toggle (Display folder): when off, no shake is ever
+    // Master Camera Shake toggle (Camera folder): when off, no shake is ever
     // applied and any pending shake is forgotten, so it cannot flare back up
     // the moment the toggle is flipped back on.
     if (!guiControls || guiControls.cameraShakeEnabled === false) {
@@ -16004,7 +16331,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindTexture(gl.TEXTURE_2D, A380GearTexture);
 
       skyBackgroundDisplayProgram = selectSkyBackgroundDisplayProgram(!hasLightningCoverage, !airplaneMode);
+      updateBackgroundMediaTexture();
+      ensureBackgroundMediaTextures();
       gl.useProgram(skyBackgroundDisplayProgram);
+      syncBackgroundMediaUniforms(skyBackgroundDisplayProgram, sceneHdrFBO.width, sceneHdrFBO.height);
       syncSkyDynamicUniforms(skyBackgroundDisplayProgram);
       gl.uniform2f(getUniformLoc(skyBackgroundDisplayProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
       gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'view'), renderViewX, renderViewY, cam.curZoom);
@@ -16029,7 +16359,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.scissor(0, skyScissorY, sceneHdrFBO.width, sceneHdrFBO.height - skyScissorY);
       }
       gpuProfiler.begin('sky');
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to hdrFramebuffer
+      const skyMediaTexture = backgroundMedia && backgroundMedia.ready && backgroundMediaTexture
+        ? backgroundMediaTexture : backgroundMediaPlaceholderTexture;
+      withBackgroundMediaTextureBinding(skyMediaTexture, () => {
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to hdrFramebuffer
+      });
       gpuProfiler.end('sky');
       if (skyScissorActive)
         gl.disable(gl.SCISSOR_TEST);
@@ -16487,8 +16821,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // Capture this frame without temporal effects before drawing the final shutter.
       // The previous history remains bound on unit 2 for the final pass. This
       // extra pass is only paid for when motion blur is enabled.
-      // Motion blur at 0% consumes the history never (the trail needs strength
-      // > 0 and the temporal exposure is strength * 0.5 == 0), so the extra
+      // Motion blur at 0× consumes the history never (the trail needs strength
+      // > 0 and the temporal exposure is strength * 0.22 == 0), so the extra
       // full-screen capture pass and canvas copy it feeds are pure waste —
       // skip both. The trail/shutter paths below are unchanged.
       if (guiControls.motionBlurEnabled && !SETUP_MODE && temporalHistoryTexture && guiControls.motionBlurIntensity > 0) {
@@ -16517,7 +16851,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, canvas.width, canvas.height);
           motionBlurHistoryValid = false;
         } else {
-          // Motion blur at 0% consumes the history never: skip the canvas copy
+          // Motion blur at 0× consumes the history never: skip the canvas copy
           // too and keep the history marked invalid (the next frame with
           // strength > 0 starts from a clean history automatically).
           motionBlurHistoryValid = false;
@@ -17439,7 +17773,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.86');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.87');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
