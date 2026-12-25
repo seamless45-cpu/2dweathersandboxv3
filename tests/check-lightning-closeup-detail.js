@@ -59,7 +59,7 @@ for (let y = 500; y < 502; y++) {
 
 // The worker runs it when asked, and the app asks for every tile size.
 const worker = fs.readFileSync('lightningGenerator.js', 'utf8');
-assert.match(worker, /if \(msg\.detail\)\s*addCloseUpDetail\(packed, width, height, msg\.logicalScale \|\| 1\);/);
+assert.match(worker, /if \(msg\.detail\)\s*addCloseUpDetail\(packed, width, height, msg\.logicalScale \|\| 1, random\);/);
 const posts = fs.readFileSync('app.js', 'utf8').match(/lightningGeneratorWorker\.postMessage\(\{width : .*\}\);/g);
 assert.strictEqual(posts.filter(p => p.includes('detail : true')).length, 3, posts.join('\n'));
 console.log('Close-up lightning detail: jitter, spurs and slit fill keep the channel whole');

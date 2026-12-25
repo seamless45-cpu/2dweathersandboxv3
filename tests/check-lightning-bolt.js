@@ -266,11 +266,11 @@ check('and the trunk stays inside the sprite',
     !/startLightningTextureWorker\(\);\s*\}\);/.test(workerBlock),
     'the old code chained the next worker straight out of onmessage');
   check('the artwork is capped at two tiles, and at one after a context loss',
-    /const numLightningTextures = mobileArtwork \? 1 : readLightningTileBudget\(\);/.test(app) &&
+    /const numLightningTextures = readLightningTileBudget\(\);/.test(app) &&
     /if \(Number\.isFinite\(stored\) && stored >= 1 && stored <= 2\)\s*\n\s*return stored;/.test(app) &&
     /return 2;/.test(app) &&
     /if \(lightningTexturesReady < numLightningTextures\)/.test(workerBlock),
-    '12.5 MB a tile: two is a quarter of the renderer, ten was all of it and more');
+    'two fixed tiles provide variety; the stored context-loss budget can reduce them to one');
   check('the artwork crosses to the main thread as two bytes per texel',
     /postMessage\(\{width : artwork\.width, height : artwork\.height, data : artwork\.data\},/.test(source) &&
     /const rgba = ctx\.getImageData\(0, 0, width, height\)\.data;/.test(source) &&

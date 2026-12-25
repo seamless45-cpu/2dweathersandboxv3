@@ -749,6 +749,18 @@ const artificialVariantUniforms = {
   hyperbolt: 12
 };
 
+// An opt-in, repeatable demonstration sequence. `at` is a simulation-iteration
+// offset from the start button, not a wall-clock timer, so pause and variable FPS
+// do not change the order or spacing of the events.
+const FIXED_LIGHTNING_SCHEDULE = Object.freeze([
+  Object.freeze({at : 30,  x : 0.18, y : 0.82, variant : 'ordinary_cg'}),
+  Object.freeze({at : 180, x : 0.72, y : 0.78, variant : 'intra_cloud'}),
+  Object.freeze({at : 360, x : 0.45, y : 0.84, variant : 'superbolt'}),
+  Object.freeze({at : 600, x : 0.82, y : 0.76, variant : 'hyperbolt'}),
+  Object.freeze({at : 900, x : 0.28, y : 0.80, variant : 'positive_cg'}),
+  Object.freeze({at : 1200, x : 0.58, y : 0.72, variant : 'cc_negative'})
+]);
+
 var horizontalDisplayMult = 3.0; // 3.0 to cover srceen while zoomed out
 
 // The display vertices are view-transformed world meshes, not fullscreen
@@ -4496,6 +4508,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   updateLightningRodStatus();
   updatePowerLineStatus();
   const artificialLightningStatus = { status : 'Ready' };
+  const fixedLightningDemo = {
+    enabled : false,
+    status : 'Off',
+    play : () => startFixedLightningSchedule(),
+    stop : () => stopFixedLightningSchedule()
+  };
+  let fixedScheduleStartIteration = -1;
+  let fixedScheduleNextEvent = 0;
+  let fixedScheduleHoldUntil = -1;
+  let fixedScheduleRun = 0;
 
   let loadedShaderCount = 0;
   const totalShaderCount = 38;
@@ -7911,6 +7933,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const artificialVariantSelect = artificialVariantController.domElement.querySelector('select');
     if (artificialVariantSelect)
       artificialVariantSelect.title = 'Which kind of event the Artificial Lightning tool queues. Ordinary cloud-to-ground behaves as before; the other variants take the slot the moment it is free.';
+    UI_folder.add(fixedLightningDemo, 'enabled')
+      .name('Fixed Strike Schedule (Demo)')
+      .onChange(value => value ? startFixedLightningSchedule() : stopFixedLightningSchedule())
+      .listen();
+    UI_folder.add(fixedLightningDemo, 'play').name('Play Fixed Schedule');
+    UI_folder.add(fixedLightningDemo, 'stop').name('Stop Fixed Schedule');
+    const fixedScheduleStatusController = UI_folder.add(fixedLightningDemo, 'status')
+      .name('Schedule Status').listen();
+    const fixedScheduleStatusInput = fixedScheduleStatusController.domElement.querySelector('input');
+    if (fixedScheduleStatusInput)
+      fixedScheduleStatusInput.readOnly = true;
     const windPushControllers = [
       UI_folder.add(guiControls, 'windPushStrengthMph', 0, 300, 1).name('Wind Push Strength (mph)'),
       UI_folder.add(guiControls, 'windPushDirection', {
@@ -11206,6 +11239,63 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let lastLightningSlotIter = -1e9;
   let lightningRenderStateCleared = false;
   let lightningRenderStateRodVersion = -1;
+
+  function startFixedLightningSchedule()
+  {
+    // Invalidate an in-flight event from an earlier run before replacing its queue.
+    stopFixedLightningSchedule();
+    fixedScheduleRun++;
+    fixedLightningDemo.enabled = true;
+    fixedScheduleStartIteration = iterNum + 15;
+    fixedScheduleNextEvent = 0;
+    fixedScheduleHoldUntil = -1;
+    fixedLightningDemo.status = 'Scheduled';
+  }
+
+  function stopFixedLightningSchedule(completed = false)
+  {
+    fixedScheduleRun++;
+    fixedLightningDemo.enabled = false;
+    fixedScheduleStartIteration = -1;
+    fixedScheduleNextEvent = 0;
+    fixedScheduleHoldUntil = -1;
+    for (let i = pendingArtificialLightning.length - 1; i >= 0; i--)
+      if (pendingArtificialLightning[i].fixedSchedule)
+        pendingArtificialLightning.splice(i, 1);
+    fixedLightningDemo.status = completed ? 'Complete' : 'Off';
+  }
+
+  function updateFixedLightningSchedule()
+  {
+    if (!fixedLightningDemo.enabled)
+      return;
+    const elapsed = iterNum - fixedScheduleStartIteration;
+    if (elapsed < 0) {
+      fixedLightningDemo.status = 'Scheduled';
+      return;
+    }
+    while (fixedScheduleNextEvent < FIXED_LIGHTNING_SCHEDULE.length &&
+           elapsed >= FIXED_LIGHTNING_SCHEDULE[fixedScheduleNextEvent].at) {
+      if (pendingArtificialLightning.length >= 16) {
+        fixedLightningDemo.status = 'Queue full';
+        return;
+      }
+      const event = FIXED_LIGHTNING_SCHEDULE[fixedScheduleNextEvent++];
+      pendingArtificialLightning.push({
+        x : event.x, y : event.y, tipY : 0.02, variant : event.variant,
+        fixedSchedule : true, scheduleRun : fixedScheduleRun
+      });
+    }
+    const hasQueuedEvent = pendingArtificialLightning.some(strike => strike.fixedSchedule);
+    if (fixedScheduleNextEvent >= FIXED_LIGHTNING_SCHEDULE.length &&
+        !hasQueuedEvent && iterNum > fixedScheduleHoldUntil) {
+      stopFixedLightningSchedule(true);
+    } else {
+      fixedLightningDemo.status = hasQueuedEvent ? 'Running' :
+        `Event ${fixedScheduleNextEvent}/${FIXED_LIGHTNING_SCHEDULE.length}`;
+    }
+  }
+
   function queueArtificialLightningAtClientPoint(clientX, clientY)
   {
     if (pendingArtificialLightning.length >= 16) {
@@ -11728,8 +11818,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-21.85'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.85')
+    loadSourceFile('shaders/common.glsl?v=2026-12-21.86'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.86')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12344,12 +12434,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     } catch (error) { /* private mode, storage disabled: the default stands */ }
     return 2;
   }
-  // Mobile browsers share a tight memory budget with the GPU. A scaled tile
-  // keeps the same world-space channel shape while avoiding a 50 MB canvas and
-  // a second resident artwork. User quality settings are left untouched.
+  // Both fixed tiles remain available on mobile. Mobile decoding scales each
+  // source tile down instead of reusing one tile for every strike; the stored
+  // budget can still reduce the count after a context-loss memory fallback.
   const mobileArtwork = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
                         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const numLightningTextures = mobileArtwork ? 1 : readLightningTileBudget();
+  const numLightningTextures = readLightningTileBudget();
   const originalBoltBottomUs = new Float32Array(numLightningTextures).fill(0.5);
   // Per tile: where its trunk runs, for the variants other than ordinary CG (zero until made).
   const lightningPaths = Array.from({length : numLightningTextures}, () => new Float32Array(512));
@@ -12461,6 +12551,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     superboltShakeStartTimeMs = -1;
     hyperboltShakeStartTimeMs = -1;
     pendingArtificialLightning.length = 0;
+    stopFixedLightningSchedule();
     artificialLightningStatus.status = 'Ready';
     manualLightningActiveUntil = -1;
     precipFeedbackCleared = false;
@@ -12879,8 +12970,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
    * A tile is 1600 x 3200 RG8 on a phone and 2500 x 5000 on a desktop: 5 to 12.5 MB
    * of pixels. Uploading that in a single texImage2D from a JS array, then building
    * the whole mip chain with generateMipmap, is tens of milliseconds. It also does
-   * not happen inside draw(): the worker's message arrives as its own task between
-   * two animation frames, so no profiler section and no CPU timer can attribute it,
+   * not happen inside draw(): the artwork arrives as its own task between two
+   * animation frames, so no profiler section and no CPU timer can attribute it,
    * and what the user sees is "a lag spike every few seconds" for as long as the
    * tiles are still arriving.
    *
@@ -12896,7 +12987,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   function generateLightningTexture(i, artwork)
   {
-    originalBoltBottomUs[i] = findBoltBottomU(artwork, 1);
+    originalBoltBottomUs[i] = Number.isFinite(artwork.bottomU) ? artwork.bottomU : findBoltBottomU(artwork, 1);
     lightningPaths[i].set(artwork.path);
     // RG: upstream return coverage and raw leader intensity; no legacy art.
     gl.bindTexture(gl.TEXTURE_2D, lightningTextures[i]);
@@ -12945,29 +13036,27 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
 
   /*
-   * Lightning artwork, generated one tile at a time and only when it is needed.
+   * Lightning artwork is loaded one fixed tile at a time, only when it is needed.
+   * The normal path decodes a bundled PNG; the legacy worker is only a fallback.
+   * This avoids the old loading-screen hitch from drawing two 2500 x 5000 canvases
+   * and uploading their pixels during shader compilation.
    *
-   * This used to start two workers right here, in the middle of shader
-   * compilation and buffer creation, and each of them was a 2500 x 5000 canvas
-   * (a 50 MB backing store) being drawn with tens of thousands of segments and
-   * then uploaded as a 12.5 MB texture. That is the hitch at the end of the
-   * loading bar, and on a device with a tight memory budget it is also what takes
-   * the graphics context down with it.
-   *
-   * So: one worker at a time, never while the loading screen is still up, at
-   * least a second apart, only for the tile the simulation has actually reached,
-   * and never more than numLightningTextures of them. The display clamps to the
-   * newest tile it has (see the draw loop), so a bolt is never invisible while
-   * the artwork is still catching up.
+   * So: one artwork load/upload at a time, never while the loading screen is still
+   * up, at least a second apart, and never more than numLightningTextures of them.
+   * The display clamps to the newest ready tile (see the draw loop), so a bolt is
+   * never invisible while the artwork is still catching up.
    */
   let lightningTexturesReady = 0;        // tiles 0 .. ready-1 are filled
-  let lightningTextureWorkerBusy = false;
+  let lightningTextureWorkerBusy = false; // one artwork load/upload at a time
   let lightningTextureLastStart = 0;
   let lightningTextureFailures = 0;
+  let preGeneratedLightningManifestPromise = null;
 
   /*
-   * All variants share the original bolt tile. Generate one at a time, only
-   * as the simulation reaches it; no separate network job is needed.
+   * All variants share two fixed, pre-rendered bolt tiles. The PNGs contain the
+   * same RG channels as the worker output; artwork.json also carries the trunk
+   * path and bottom position so no path reconstruction is needed at runtime.
+   * The legacy worker remains only as a fallback for a missing/corrupt asset.
    */
   function nextLightningJob()
   {
@@ -12978,6 +13067,59 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (lightningTexturesReady < numLightningTextures)
       return {kind : 'bolt', index : lightningTexturesReady};
     return null;
+  }
+
+  function getPreGeneratedLightningManifest()
+  {
+    if (!preGeneratedLightningManifestPromise) {
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-21.86')
+        .then(response => {
+          if (!response.ok)
+            throw new Error(`Lightning artwork manifest returned ${response.status}`);
+          return response.json();
+        })
+        .catch(error => {
+          preGeneratedLightningManifestPromise = null;
+          throw error;
+        });
+    }
+    return preGeneratedLightningManifestPromise;
+  }
+
+  async function loadPreGeneratedLightningArtwork(index)
+  {
+    const manifest = await getPreGeneratedLightningManifest();
+    const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
+    if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
+      throw new Error(`Missing pre-rendered lightning tile ${index}`);
+    const image = await loadImage(entry.image + '?v=2026-12-21.86');
+    const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    let width = entry.width, height = entry.height;
+    if (mobileArtwork || width > maxTexture || height > maxTexture) {
+      // Scale the finished picture, not the bolt generator. Normalized paths and
+      // bottomU therefore remain valid at every artwork resolution.
+      if (maxTexture >= 3200) { width = 1600; height = 3200; }
+      else { width = 1250; height = 2500; }
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', {willReadFrequently : true});
+    if (!context)
+      throw new Error('Cannot read pre-rendered lightning pixels');
+    context.drawImage(image, 0, 0, width, height);
+    const rgba = context.getImageData(0, 0, width, height).data;
+    const data = new Uint8Array(width * height * 2);
+    for (let i = 0, j = 0; i < data.length; i += 2, j += 4) {
+      const alpha = rgba[j + 3] / 255;
+      data[i] = Math.round(rgba[j] * alpha);
+      data[i + 1] = Math.round(rgba[j + 1] * alpha);
+    }
+    return {
+      width, height, data,
+      path : new Float32Array(entry.path),
+      bottomU : Number.isFinite(entry.bottomU) ? entry.bottomU : undefined
+    };
   }
 
   function startLightningTextureWorker()
@@ -13001,11 +13143,48 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     lightningTextureLastStart = performance.now();
     lightningTextureWorkerBusy = true;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      lightningTextureWorkerBusy = false;
+    };
+    // The function name is retained for the existing startup/draw call sites;
+    // the normal path now loads the pre-rendered asset instead of starting a worker.
+    loadPreGeneratedLightningArtwork(job.index).then(artwork => {
+      if (finished) return;
+      if (graphicsContextLost) { finish(); return; }
+      try {
+        generateLightningTexture(job.index, artwork);
+      } catch (error) {
+        pendingLightningUpload = null;
+        lightningTextureFailures++;
+        lightningTextureLastStart = performance.now() + 6000;
+        console.error('Lightning artwork upload failed: ' + error.message);
+      }
+      finish();
+    }, error => {
+      if (finished) return;
+      console.warn('Pre-generated lightning artwork unavailable; using the legacy generator.', error);
+      startLegacyLightningTextureWorker(job, finish);
+    });
+  }
 
-    const lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.85');
+  function startLegacyLightningTextureWorker(job, finish)
+  {
+    let lightningGeneratorWorker;
+    try {
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.86');
+    } catch (error) {
+      lightningTextureFailures++;
+      lightningTextureLastStart = performance.now() + 6000;
+      console.error('Lightning artwork generator could not be started: ' + error.message);
+      finish();
+      return;
+    }
     const stop = () => {
       lightningGeneratorWorker.terminate();
-      lightningTextureWorkerBusy = false;
+      finish();
     };
     lightningGeneratorWorker.onmessage = event => {
       // Starts the banded upload; lightningTexturesReady is bumped by the last band
@@ -13037,8 +13216,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     };
 
     if (mobileArtwork) {
-      // A modest source-resolution increase retains more of the original kinks.
-      // Older GPUs that cannot fit the taller tile keep the previous size.
       if (gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 3200)
         lightningGeneratorWorker.postMessage({width : 1600, height : 3200, logicalScale : 0.64, detail : true});
       else
@@ -14333,9 +14510,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (!sample) return;
     manualLightningReadbackPending = false;
     if (sample.generation !== lightningReadbackGeneration) return;
+    if (sample.strike.fixedSchedule && sample.strike.scheduleRun !== fixedScheduleRun) return;
     let acceptedSlot = -1;
     for (let slot = 0; slot < numLightningSlots; slot++) {
-      if (Math.abs(manualSlotReadback[slot * 4 + 2] - sample.iteration) < 0.5) {
+      const metaZ = manualSlotReadback[(numLightningSlots + slot) * 4 + 2];
+      const artificialSlot = metaZ < -0.5 || metaZ >= 10.0;
+      // Natural storm strikes may share an iteration with the opt-in schedule.
+      // Only acknowledge a scheduled event against an artificial slot; a natural
+      // flash at the same iteration must not be consumed as the scheduled event.
+      if (Math.abs(manualSlotReadback[slot * 4 + 2] - sample.iteration) < 0.5 &&
+          (!sample.strike.fixedSchedule || artificialSlot)) {
         acceptedSlot = slot;
         break;
       }
@@ -14350,6 +14534,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     else
       triggerOrdinaryLightningCameraShake();
     if (pendingArtificialLightning[0] === sample.strike) pendingArtificialLightning.shift();
+    if (sample.strike.fixedSchedule)
+      fixedScheduleHoldUntil = Math.max(fixedScheduleHoldUntil, sample.iteration + 1200);
     artificialLightningStatus.status = pendingArtificialLightning.length ? 'Queued: ' + pendingArtificialLightning.length : 'Ready';
     manualLightningActiveUntil = Math.max(manualLightningActiveUntil, sample.iteration + 504);
     const offset = acceptedSlot * 4;
@@ -14925,7 +15111,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           const hasVaporGeneratorsBnd = lightningRods.some(rod => rod.isVapor);
           const hasTornadoBnd = tornadoes.length > 0;
           const hasLightningSlotsBnd = guiControls.enablePrecipitation || pendingArtificialLightning.length > 0 ||
-                                       iterNum <= manualLightningActiveUntil || iterNum <= lastLightningSlotIter + 4;
+                                       fixedLightningDemo.enabled || iterNum <= manualLightningActiveUntil || iterNum <= lastLightningSlotIter + 4;
           const canSkipPrecipBnd = (precipFeedbackCleared && !guiControls.enablePrecipitation && iterNum > precipToolForcedUntil) ||
                                    (numIterations === 1 && !precipQueryPending && !precipFeedbackActiveDetected &&
                                     !(leftMousePressed && guiControls.tool === 'TOOL_PRECIPITATION'));
@@ -15152,6 +15338,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
             }
 
+            // Queue due demo events before deciding whether the slot pass is needed.
+            updateFixedLightningSchedule();
             // The slot pass also runs for manually queued strikes when rain is off.
             if (guiControls.enablePrecipitation || pendingArtificialLightning.length > 0) {
               // Strike slot manager: a new strike takes a free slot and every
@@ -17251,7 +17439,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.85');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.86');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

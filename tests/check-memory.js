@@ -80,7 +80,7 @@ const SURFACE_MAP = (2048 * 1280 * 4) / MB;                 // half of the 4096 
 
 console.log('Graphics memory at the default resolution\n');
 const DEFAULTS = { x : 2000, y : 300 };
-const boltBudget = /const numLightningTextures = mobileArtwork \? 1 : readLightningTileBudget\(\);/.test(app) ? 2 : 4;
+const boltBudget = /const numLightningTextures = readLightningTileBudget\(\);/.test(app) ? 2 : 4;
 const boltTiles = boltBudget * (2500 * 5000) * 2 * 4 / 3 / MB;  // RG8 with mip chain
 
 const rows = [

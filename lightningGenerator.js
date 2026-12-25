@@ -2,10 +2,13 @@
  * leader intensity. Both come from Niels747's artwork; no unused second bolt
  * is generated. The legacy network API remains for offline compatibility. */
 if (typeof importScripts === 'function')
-  importScripts('./upstreamLightningGenerator.js?v=2026-12-21.85');
+  importScripts('./upstreamLightningGenerator.js?v=2026-12-21.86');
 
 onmessage = (event) => {
   const msg = event.data || {};
+  // Fixed seeds make the shipped artwork reproducible. Ordinary runtime requests
+  // keep the original Math.random path.
+  const random = Number.isFinite(msg.seed) ? makeRng(msg.seed) : Math.random;
   const network = msg.kind === 'network';
   const fallback = network ? IC_ARTWORK_SIZE : ARTWORK_SIZE;
   const width = Math.max(32, Math.round(msg.width || fallback.width));
@@ -16,7 +19,7 @@ onmessage = (event) => {
     return;
   }
   const original = generateUpstreamLightningBolt(width, height, msg.logicalScale || 1,
-                                                  msg.channelWidthScale || 1).data;
+                                                  msg.channelWidthScale || 1, random).data;
   const packed = new Uint8Array(width * height * 2);
   for (let i = 0; i < width * height; i++) {
     // The canvas keeps its anti-aliasing in alpha and leaves colour unpremultiplied.
@@ -28,7 +31,7 @@ onmessage = (event) => {
     packed[i * 2 + 1] = raw > 255 * 0.95 ? packed[i * 2] : Math.round(raw * alpha);
   }
   if (msg.detail)
-    addCloseUpDetail(packed, width, height, msg.logicalScale || 1);
+    addCloseUpDetail(packed, width, height, msg.logicalScale || 1, random);
   const path = trunkPath(packed, width, height);
   postMessage({width : width, height : height, data : packed, path : path}, [packed.buffer, path.buffer]);
 };

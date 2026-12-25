@@ -52,7 +52,10 @@ void main()
   // high enough to light a wide halo: the post pass stops the glow next to the channel
   // from clipping to white. Everything else in the scene (sky, clouds, rod coronas)
   // reaches bloom unchanged.
-  const float lightningBloomMax = 3000.0;
+  // Keep the core bounded, but do not starve the blurred outer halo. The post
+  // pass shapes this share before tone mapping; a 12000 ceiling restores the
+  // visible halo without restoring the old raw whole-scene 2% feed.
+  const float lightningBloomMax = 12000.0;
   const float lightningBloomHalf = 12000.0; // emission that glows at half the maximum
   vec3 lightning = sceneCol - background;
   // The app aliases this sampler to the scene when no coverage target exists.
