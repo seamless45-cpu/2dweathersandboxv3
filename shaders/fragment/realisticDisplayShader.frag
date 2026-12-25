@@ -25,6 +25,9 @@ uniform sampler2D lightningTex;        // the bolt: one channel, for a stroke
 uniform sampler2D lightningDataTex;
 uniform sampler2D lightningRenderStateTex;
 uniform sampler2D lightningActiveTex; // 1 x 1 flag from the render-state pass: is any slot animating?
+uniform sampler2D lightningDetailBoundsTex; // 1 x 1 union of active channel bounds
+uniform bool lightningDetailOnly;
+uniform bool lightningSceneDetailEnabled; // ordinary scene may omit pixels handled by the detail pass
 uniform sampler2D lightningIlluminationTex; // half-resolution smooth lightning-light field
 uniform bool lightningIlluminationEnabled; // false uses the exact per-pixel fallback
 uniform vec2 lightningIlluminationSceneTexelSize;
@@ -310,6 +313,58 @@ float findCapturedRodTipY(float strikeX)
 bool inLightningWorldTile()
 {
   return texCoord.x >= 0.0 && texCoord.x < 1.0;
+}
+
+// The vertex and fragment stages share this validity test. An incomplete or
+// stale state disables the optional path and leaves the ordinary renderer in
+// control, so a bad bounds texel can never erase a strike.
+bool lightningDetailStateValid()
+{
+  if (texelFetch(lightningActiveTex, ivec2(0, 0), 0).r < 0.5)
+    return false;
+  vec4 bounds = texelFetch(lightningDetailBoundsTex, ivec2(0, 0), 0);
+  return all(lessThan(abs(bounds), vec4(1e20))) &&
+         any(notEqual(bounds, vec4(0.0))) &&
+         bounds.x <= bounds.y && bounds.z <= bounds.w;
+}
+
+// The detail vertex stage clamps the horizontal union to the canonical artwork
+// tile. Use the same intersection here: an ordinary pixel may be skipped only
+// when the detail draw actually covers it. In particular, a strike outside the
+// union must remain on the ordinary path rather than disappearing with the
+// optional target.
+bool lightningDetailBoundsContain(vec4 bounds)
+{
+  bounds.x = max(bounds.x, 0.0);
+  bounds.y = min(bounds.y, 1.0);
+  return texCoord.x >= 0.0 && texCoord.x < 1.0 &&
+         texCoord.y >= 0.0 && texCoord.y <= 1.0 &&
+         bounds.x <= bounds.y && bounds.z <= bounds.w &&
+         texCoord.x >= bounds.x && texCoord.x <= bounds.y &&
+         texCoord.y >= bounds.z && texCoord.y <= bounds.w;
+}
+
+// Only the bounded lightning-detail pass uses this gate. Normal scene pixels
+// always take the original path. Incomplete state disables detail rather than
+// risking a clipped or stale channel.
+bool lightningDetailFragmentVisible()
+{
+  if (!lightningDetailOnly)
+    return true;
+  if (!lightningDetailStateValid())
+    return false;
+  return lightningDetailBoundsContain(texelFetch(lightningDetailBoundsTex, ivec2(0, 0), 0));
+}
+
+// This is the same eligibility test used by the detail fragment's early-out.
+// Keep the ordinary channel everywhere else (terrain, above-sky and near-surface
+// overlays), while allowing the ordinary scene to skip only pixels that the
+// optional target will replace.
+bool lightningDetailSceneEligible()
+{
+  return texCoord.y >= 0.0 && texCoord.y <= 1.0 &&
+         wall[DISTANCE] != 0 &&
+         !(wall[VERT_DISTANCE] >= 0 && wall[VERT_DISTANCE] < 10);
 }
 
 float extTriWave(float x)
@@ -907,8 +962,12 @@ vec4 computeAirColor(vec2 bndFragCoord)
   float cloudDensity = max(cloudwater * 13.6, 0.0);
   float opacity = 0.0;
   vec3 color = vec3(0.0);
+  bool detailScene = lightningSceneDetailEnabled && lightningDetailStateValid() &&
+                     lightningDetailSceneEligible() &&
+                     lightningDetailBoundsContain(texelFetch(lightningDetailBoundsTex, ivec2(0, 0), 0));
 
   if (cloudDensity > 0.0 || precip > 0.0 || smoke > 0.0) {
+    if (!lightningDetailOnly) {
     float totalDensity = cloudDensity + precip * 0.8; // visualize precipitation
     float cloudOpacity = totalDensity > 0.0 ? clamp(1.0 - (1.0 / (1.0 + totalDensity)), 0.0, 1.0) : 0.0;
 
@@ -946,6 +1005,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
           : smokeOrFireCol;
       }
     }
+    }
   }
 
 
@@ -968,6 +1028,10 @@ vec4 computeAirColor(vec2 bndFragCoord)
   for (int slot = 0; lightningStrikeActive && slot < lightningStrikeSlotLimit; slot++) {
     if (!inLightningWorldTile())
       break; // no channel, crawler or lightning illumination in repeated tiles
+    // The cached illumination pass owns broad light in this case. The ordinary
+    // scene does not need to evaluate a channel that the detail pass replaces.
+    if (detailScene && lightningIlluminationEnabled)
+      continue;
     // The per-strike timeline is calculated once for each slot in the tiny
     // lightning state pass, rather than separately for every scene pixel.
     vec4 strikeState = texelFetch(lightningRenderStateTex, ivec2(slot, 0), 0);
@@ -1026,6 +1090,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
       lightningCloudShape = texelFetch(lightningRenderStateTex, ivec2(slot, 2), 0);
       lightningCloudCurve = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
     }
+    if (!detailScene) {
     vec3 strikeChannel = vec3(0.0);
     if (isExternalPositive) {
       strikeChannel += displayExternalLightning(lightningPos, lightningMeta.x, effectiveLightningTime, extCurve,
@@ -1090,10 +1155,12 @@ vec4 computeAirColor(vec2 bndFragCoord)
       upstreamGroundLight += strikeChannel;
     else
       lightningBoltLight += look.rgb * max(strikePeak, 0.0);
+    }
     // Transparent, unobstructed air has no surface for this illumination to
     // light. Keep the channel and bloom above, and retain lighting anywhere a
     // later terrain, vegetation, powerline or rod overlay can make the pixel opaque.
     if (!lightningIlluminationEnabled) {
+    if (!lightningDetailOnly) {
 #if defined(DISABLE_RODS_DISPLAY) && defined(DISABLE_POWER_LINES_DISPLAY)
     if (opacity != 0.0 || wall[VERT_DISTANCE] < 10) {
 #elif defined(DISABLE_RODS_DISPLAY)
@@ -1145,13 +1212,14 @@ vec4 computeAirColor(vec2 bndFragCoord)
       }
     }
     }
+    }
   }
 
   // The slow, spatially smooth cloud-light lobes are evaluated once at half
   // resolution in a dedicated pass. Sampling the screen-aligned field here
   // replaces their per-strike full-resolution divisions without changing the
   // bolt/channel path. Allocation failure keeps the exact shader fallback above.
-  if (lightningIlluminationEnabled && lightningStrikeActive) {
+  if (!lightningDetailOnly && lightningIlluminationEnabled && lightningStrikeActive) {
 #if defined(DISABLE_RODS_DISPLAY) && defined(DISABLE_POWER_LINES_DISPLAY)
     if (opacity != 0.0 || wall[VERT_DISTANCE] < 10)
 #elif defined(DISABLE_RODS_DISPLAY)
@@ -1233,6 +1301,50 @@ void main()
   bool skipAboveSky = false;
   bool clearAirCursorCheck = false;
   vec3 cursorBaseScene = vec3(0.0);
+
+  if (lightningDetailOnly) {
+    // The optional 2x target is a channel/coverage pass, not another scene
+    // render. Only clear open air is eligible here: solid terrain, water and
+    // near-surface vegetation retain the ordinary pass so foregrounds and the
+    // existing coverage fallback cannot be overwritten.
+    fragmentColor = vec4(0.0);
+    lightningBloomOutput = vec4(0.0);
+    lightningBackgroundOutput = vec4(0.0);
+    lightningCoverageOutput = vec4(0.0);
+    if (!lightningDetailFragmentVisible())
+      return;
+    vec2 detailBndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y));
+    vec2 nearestCellUV;
+#ifdef DISABLE_VECTORS_DISPLAY
+    bilerpWallVisScene(baseTex, waterTex, wallTex, detailBndFragCoord, false, base, water, wall, nearestCellUV);
+#else
+    bilerpWallVisScene(baseTex, waterTex, wallTex, detailBndFragCoord, displayVectorField != 0.0, base, water, wall, nearestCellUV);
+#endif
+    lightSampleCoord = detailBndFragCoord * texelSize;
+    shadowLight = minShadowLight;
+    bool detailOpenAir = texCoord.y >= 0.0 && texCoord.y <= 1.0 &&
+                         wall[DISTANCE] != 0 &&
+                         !(wall[VERT_DISTANCE] >= 0 && wall[VERT_DISTANCE] < 10);
+    if (!detailOpenAir)
+      return;
+
+    vec2 detailGateState = texelFetch(lightningActiveTex, ivec2(0, 0), 0).rg;
+    lightningStrikeActive = detailGateState.r > 0.5;
+    lightningStrikeSlotLimit = int(round(detailGateState.g * 255.0));
+    computeAirColor(detailBndFragCoord);
+
+    float rawCoverage = lightningPixelCoverage;
+    float detailCoverage = rawCoverage;
+    if (rawCoverage > 0.0 && lightningCoverageGain > 0.0)
+      detailCoverage = min(1.0, detailCoverage * lightningCoverageGain);
+    // Store full channel radiance with separate coverage. Post-processing divides
+    // by coverage only for the tone-mapped core resolve; bloom can use the same
+    // high-resolution channel without a second low-resolution scene subtraction.
+    vec3 detailChannel = softHdrClamp(min(lightningEmission, emittedLight));
+    fragmentColor = vec4(detailChannel, detailCoverage);
+    lightningCoverageOutput = vec4(detailCoverage, detailCoverage * lightningGlowGain, 0.0, 0.0);
+    return;
+  }
 
 #ifdef SUBSURFACE_ONLY_DISPLAY
   if (texCoord.y >= 0.0) {

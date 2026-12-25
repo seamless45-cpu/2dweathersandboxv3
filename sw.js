@@ -92,6 +92,7 @@ const PRECACHE = [
   './shaders/fragment/lightningLocationShader.frag',
   './shaders/fragment/lightningRenderStateShader.frag',
   './shaders/fragment/lightningActiveShader.frag',
+  './shaders/fragment/lightningDetailBoundsShader.frag',
   './shaders/fragment/lightningIlluminationShader.frag',
   './shaders/fragment/lightningEventShader.frag',
   './shaders/fragment/postProcessingShader.frag',
