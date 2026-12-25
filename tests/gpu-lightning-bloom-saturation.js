@@ -1,7 +1,6 @@
-// Optional browser test: active lightning uses Niels747's raw HDR × 0.02 bloom feed, with
-// coverage targets and without them, including the onset fallback before the CPU activity
-// query answers. Non-bolt highlights retain the bounded path, and raw bolt texels have zero
-// alpha so the post pass cannot reshape them back into a weaker glow.
+// Optional browser test: active lightning uses bounded, bolt-only HDR emission for bloom,
+// with coverage targets and with the safe uncovered-strike fallback. Non-bolt highlights
+// retain the ordinary bounded path, and the lightning share is available for post shaping.
 // Run: node tests/gpu-lightning-bloom-saturation.js
 const fs = require('fs'), assert = require('assert'), {chromium} = require('playwright-core');
 (async () => {
@@ -118,24 +117,52 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
     }, {shader, shaping, cases});
     assert.strictEqual(result.error, 0);
     const p = result.peaks, report = JSON.stringify(p);
-    // Non-bolt highlights retain the thresholded path. Active bolt pixels instead match
-    // Niels747's raw HDR × 0.02 feed, without a cap or strike-type multiplier.
-    const untouched = rgb => (Math.max(...rgb) - 1.05) * 0.02;
-    const rawUpstream = rgb => Math.max(...rgb) * 0.02;
-    for (const [name, scene] of [
-      ['returnStroke', lit(60000)], ['hyperboltStroke', lit(60000)],
-      ['intraCloudStroke', lit(60000)], ['lateStroke', lit(500)],
-      ['uncoveredStroke', lit(60000)],
+    // The bright pass caps only the bolt/background difference. Recompute that
+    // contract here instead of requiring the removed raw full-scene 2% feed.
+    const bounded = (scene, background, typeGlow = 1) => {
+      const delta = scene.map((v, i) => v - background[i]);
+      const peak = Math.max(...delta);
+      const scale = 3000 / (Math.max(peak, 0) + 12000) * typeGlow;
+      const output = background.map((v, i) => v + delta[i] * scale);
+      const outputPeak = Math.max(...output);
+      const excess = Math.max(outputPeak - 1.05, 0);
+      return excess > 0 ? excess * 0.02 : 0;
+    };
+    for (const [name, scene, background, glow] of [
+      ['returnStroke', lit(60000), sky, 1], ['hyperboltStroke', lit(60000), sky, 2.4],
+      ['intraCloudStroke', lit(60000), sky, 0.5], ['lateStroke', lit(500), sky, 1],
     ])
-      assert(Math.abs(p[name] - rawUpstream(scene)) < 1e-3,
-        name + ' must use raw upstream bloom: ' + report);
-    // Zero alpha is intentional: it tells the post pass not to apply shapedBloom to raw
-    // strike radiance. Non-bolt highlights have no lightning share either.
+      assert(Math.abs(p[name] - bounded(scene, background, glow)) < 1e-3,
+        name + ' must use bounded bolt-only bloom: ' + report);
+    // Without a background target the fallback cannot subtract a bolt. It caps
+    // only the above-cloud peak instead of feeding the raw scene or suppressing
+    // the strike. A lit cloud below that ceiling keeps its ordinary bloom.
+    const uncovered = (scene, active) => {
+      let output = [...scene];
+      if (active) {
+        const peak = Math.max(...output);
+        const over = peak - 10;
+        if (over > 0) {
+          const boundedPeak = 10 + over * 3000 / (over + 12000);
+          output = output.map(value => value * boundedPeak / peak);
+        }
+      }
+      const peak = Math.max(...output);
+      return Math.max(peak - 1.05, 0) * 0.02;
+    };
+    assert(Math.abs(p.uncoveredStroke - uncovered(lit(60000), true)) < 1e-3,
+      'uncovered active strike must retain bounded glow: ' + report);
+    assert(p.uncoveredStroke > 0 && p.uncoveredStroke < 1200, 'uncovered stroke must be nonzero and capped: ' + report);
+    assert(Math.abs(p.uncoveredLitCloud - uncovered(cloud, true)) < 1e-3,
+      'uncovered lit cloud must retain ordinary bloom: ' + report);
+    // Bolt pixels in the covered path carry a share for shapedBloom. The
+    // uncovered fallback has no mask, so its alpha stays conservatively zero.
     const s = result.shares, shares = JSON.stringify(s);
-    for (const name of Object.keys(s))
-      assert.strictEqual(s[name], 0, name + ' raw/non-bolt alpha: ' + shares);
-    // The legacy shapedBloom helper still handles ordinary non-parity glow correctly; the
-    // active-strike path bypasses it rather than weakening the raw upstream composite.
+    for (const name of ['returnStroke', 'hyperboltStroke', 'intraCloudStroke', 'lateStroke'])
+      assert(s[name] > 0, name + ' lightning alpha: ' + shares);
+    for (const name of ['lampBesideStrike', 'lampWithoutStrike', 'uncoveredStroke', 'uncoveredLitCloud', 'uncoveredQuietBright', 'setupAliasQuiet'])
+      assert.strictEqual(s[name], 0, name + ' non-bolt/unmasked alpha: ' + shares);
+    // The ordinary shapedBloom helper remains unchanged for non-lightning glow.
     const [lampGlow, faint, strong, halo, onChannel, mostlyLamp] = result.shaped, glow = JSON.stringify(result.shaped);
     const near = (a, b) => Math.abs(a - b) < 1e-5;
     assert([3, 2, 1].every((v, i) => near(lampGlow[i], v)) && near(faint[0], 0.2), glow);
@@ -143,9 +170,9 @@ const fs = require('fs'), assert = require('assert'), {chromium} = require('play
     assert(near(strong[1] / strong[0], 0.49) && near(halo[1] / halo[0], 0.49), glow);
     assert(onChannel[0] > 1.8 && onChannel[0] < 1.9 && onChannel[1] / onChannel[0] > 0.55, glow);
     assert(mostlyLamp[0] === 20, glow);
-    for (const [name, scene] of [['lampBesideStrike', lamp], ['lampWithoutStrike', lamp], ['uncoveredQuietBright', lamp], ['setupAliasQuiet', lamp], ['uncoveredLitCloud', cloud]])
-      assert(Math.abs(p[name] - untouched(scene)) < 1e-3, name + ' ' + report);
-    console.log('GPU: strikes use raw upstream bloom and non-bolt highlights remain bounded', report);
+    for (const [name, scene] of [['lampBesideStrike', lamp], ['lampWithoutStrike', lamp], ['uncoveredQuietBright', lamp], ['setupAliasQuiet', lamp]])
+      assert(Math.abs(p[name] - bounded(scene, scene)) < 1e-3, name + ' ' + report);
+    console.log('GPU: bolt-only bloom is bounded and non-bolt highlights retain their contract', report);
   } finally {
     await browser.close();
   }

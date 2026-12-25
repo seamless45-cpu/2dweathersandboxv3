@@ -2253,6 +2253,54 @@ function selectZoomHdrFBO(zoom, enabled, suspend = false)
   return zoomHdrFBO;
 }
 
+// Lightning-only detail target. The ordinary scene target and its HDR scale are
+// untouched. This target stores channel/coverage only; it is never a full-scene
+// replacement. Keep it cached across quiet frames to avoid strike-onset allocation.
+let lightningDetailFBO = null;
+let lightningDetailFailedSize = '';
+const LIGHTNING_DETAIL_SCALE = 2;
+function selectLightningDetailFBO(enabled, boundsReady)
+{
+  if (!enabled || !boundsReady)
+    return null;
+  const width = Math.max(1, canvas.width * LIGHTNING_DETAIL_SCALE);
+  const height = Math.max(1, canvas.height * LIGHTNING_DETAIL_SCALE);
+  const sizeKey = `${width}x${height}`;
+  if (lightningDetailFBO && (lightningDetailFBO.width !== width || lightningDetailFBO.height !== height)) {
+    lightningDetailFBO.dispose();
+    lightningDetailFBO = null;
+    lightningDetailFailedSize = '';
+  }
+  if (lightningDetailFBO)
+    return lightningDetailFBO;
+  if (lightningDetailFailedSize === sizeKey)
+    return null;
+  const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  // RGBA16F channel (8 B) + RG16F coverage (4 B), including the FBO's color plane.
+  if (width > maxSize || height > maxSize || width * height * 12 > 64 * 1024 * 1024) {
+    lightningDetailFailedSize = sizeKey;
+    return null;
+  }
+  try {
+    const candidate = new FBO(width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, candidate.frameBuffer);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE &&
+        ensureLightningDetailCoverageTarget(candidate) &&
+        gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      lightningDetailFBO = candidate;
+      lightningDetailFailedSize = '';
+      return candidate;
+    }
+    candidate.dispose();
+  } catch (error) {
+    console.warn('Lightning detail target unavailable; keeping the ordinary scene path.', error);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  lightningDetailFailedSize = sizeKey;
+  return null;
+}
+
 // Query a sim_res_x x 1 GPU predicate before downloading the four full-grid
 // tornado genesis textures. Clear or thin-cloud skies pass zero fragments and
 // avoid multi-megabyte readbacks completely.
@@ -2381,6 +2429,34 @@ function ensureLightningCoverageTarget(target)
     return false;
   }
   target.lightningBackgroundTexture = background;
+  target.lightningCoverageTexture = coverage;
+  return true;
+}
+
+// The detail pass does not need a second background plane: post-processing uses
+// the ordinary target's bolt-free background. Attach only RG16F coverage to the
+// detail FBO, keeping its memory use to channel RGBA16F + coverage RG16F.
+function ensureLightningDetailCoverageTarget(target)
+{
+  if (target.lightningCoverageTexture) return true;
+  if (target.lightningCoverageAttempted) return false;
+  target.lightningCoverageAttempted = true;
+  if (target.width * target.height * 12 > 64 * 1024 * 1024) return false;
+  const coverage = gl.createTexture();
+  if (!coverage) return false;
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, coverage);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, target.width, target.height, 0, gl.RG, gl.HALF_FLOAT, null);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT3, gl.TEXTURE_2D, coverage, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT3, gl.TEXTURE_2D, null, 0);
+    gl.deleteTexture(coverage);
+    return false;
+  }
   target.lightningCoverageTexture = coverage;
   return true;
 }
@@ -11680,6 +11756,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningLocationShader,
     lightningRenderStateShader,
     lightningActiveShader,
+    lightningDetailBoundsShader,
     lightningIlluminationShader,
     lightningEventShader,
     tornadoGateShader,
@@ -11717,6 +11794,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     'lightningLocationShader.frag',
     'lightningRenderStateShader.frag',
     'lightningActiveShader.frag',
+    'lightningDetailBoundsShader.frag',
     'lightningIlluminationShader.frag',
     'lightningEventShader.frag',
     'tornadoGateShader.frag',
@@ -11755,6 +11833,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightningLocationProgram = createProgram(simVertexShader, lightningLocationShader);
   const lightningRenderStateProgram = createProgram(simVertexShader, lightningRenderStateShader);
   const lightningActiveProgram = createProgram(simVertexShader, lightningActiveShader);
+  const lightningDetailBoundsProgram = createProgram(simVertexShader, lightningDetailBoundsShader);
   lightningIlluminationProgram = null;
   if (lightningIlluminationShader) {
     try {
@@ -12293,12 +12372,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const lightningDataFrameBuffs = [gl.createFramebuffer(), gl.createFramebuffer()];
   const lightningRenderStateFrameBuff = gl.createFramebuffer();
   const lightningActiveFrameBuff = gl.createFramebuffer();
+  const lightningDetailBoundsFrameBuff = gl.createFramebuffer();
   // 1 x 1 "is any strike animating right now?" flag, refreshed by a tiny pass
   // after the render-state pass each frame. The full-screen scene shader
   // samples it to skip the six-tap per-pixel slot scan when the sky is quiet.
   // Initialised to 255 (active) so the first frames behave exactly like the
   // unconditional scan until the flag pass runs.
   const lightningActiveTexture = gl.createTexture();
+  const lightningDetailBoundsTexture = gl.createTexture();
+  let lightningDetailBoundsReady = false;
   const tornadoGateFrameBuff = gl.createFramebuffer();
   const tornadoGateTexture = gl.createTexture();
 
@@ -12616,6 +12698,26 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.bindFramebuffer(gl.FRAMEBUFFER, lightningActiveFrameBuff);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, lightningActiveTexture, 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+
+  // The optional bounds target is deliberately separate from the active/event
+  // target. Mixing RGBA8 and RGBA32F attachments can change the event gate's
+  // draw-buffer state, and the two passes have different lifecycles.
+  gl.bindTexture(gl.TEXTURE_2D, lightningDetailBoundsTexture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, lightningDetailBoundsFrameBuff);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, lightningDetailBoundsTexture, 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  lightningDetailBoundsReady = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  if (lightningDetailBoundsReady)
+    gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
+  // Leave the original target in its known single-attachment state for the
+  // lightning event query and every other existing consumer.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, lightningActiveFrameBuff);
   gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
 
   gl.bindTexture(gl.TEXTURE_2D, tornadoGateTexture);
@@ -13467,6 +13569,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1i(getUniformLoc(program, 'lightningDataTex'), 8);
     gl.uniform1i(getUniformLoc(program, 'lightningRenderStateTex'), 11);
     gl.uniform1i(getUniformLoc(program, 'lightningActiveTex'), 12);
+    gl.uniform1i(getUniformLoc(program, 'lightningDetailBoundsTex'), 14);
+    gl.uniform1i(getUniformLoc(program, 'lightningDetailOnly'), 0);
+    gl.uniform1i(getUniformLoc(program, 'lightningSceneDetailEnabled'), 0);
     gl.uniform1i(getUniformLoc(program, 'lightningIlluminationTex'), 15);
     gl.uniform1i(getUniformLoc(program, 'lightningIlluminationEnabled'), 0);
     gl.uniform2f(getUniformLoc(program, 'lightningIlluminationSceneTexelSize'), 1.0, 1.0);
@@ -13588,6 +13693,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return program;
   }
   initRealisticDisplayProgram(realisticDisplayProgram);
+  // The detail pass uses the full-MRT program so all lightning and coverage
+  // outputs retain their original locations, including subsurface/above-sky paths.
+  const lightningDetailDisplayProgram = realisticDisplayProgram;
   realisticDisplayVariants[0] = realisticDisplayProgram;
   const subsurfaceDisplayProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY'], true);
   const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY'], true);
@@ -13901,6 +14009,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1i(getUniformLoc(program, 'motionBlurWallTex'), 4);
     gl.uniform1i(getUniformLoc(program, 'lightningCoverageTex'), 5);
     gl.uniform1i(getUniformLoc(program, 'lightningBackgroundTex'), 6);
+    gl.uniform1i(getUniformLoc(program, 'lightningDetailTex'), 8);
+    gl.uniform1i(getUniformLoc(program, 'lightningDetailCoverageTex'), 9);
+    gl.uniform1i(getUniformLoc(program, 'lightningDetailEnabled'), 0);
     gl.uniform2f(getUniformLoc(program, 'motionBlurResolution'), sim_res_x, sim_res_y);
     gl.uniform1f(getUniformLoc(program, 'exposure'), guiControls.exposure);
     postExposureCache.set(program, guiControls.exposure);
@@ -13915,6 +14026,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningBackgroundTex'), 1);
   gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningActiveTex'), 2);
   gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningCoverageTex'), 3);
+  gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningDetailTex'), 4);
+  gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningDetailCoverageTex'), 5);
+  gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningDetailEnabled'), 0);
   const isolateBrightPartsGateProgram = compileFragmentVariant(
     postProcessingVertexShader, isolateBrightPartsShaderSource, ['BLOOM_DISCARD_DARK'],
     'shaders/fragment/isolateBrightPartsShader.frag'
@@ -13924,6 +14038,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBackgroundTex'), 1);
   gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningActiveTex'), 2);
   gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningCoverageTex'), 3);
+  gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningDetailTex'), 4);
+  gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningDetailCoverageTex'), 5);
+  gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningDetailEnabled'), 0);
 
   const lightningActiveGateProgram = compileFragmentVariant(
     simVertexShader, lightningActiveShaderSource, ['DISCARD_QUIET'],
@@ -13931,6 +14048,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   );
   gl.useProgram(lightningActiveGateProgram);
   gl.uniform1i(getUniformLoc(lightningActiveGateProgram, 'lightningRenderStateTex'), 0);
+  gl.useProgram(lightningDetailBoundsProgram);
+  gl.uniform1i(getUniformLoc(lightningDetailBoundsProgram, 'lightningRenderStateTex'), 0);
 
   gl.useProgram(lightningLocationProgram);
   gl.uniform1i(getUniformLoc(lightningLocationProgram, 'compactFeedback'), compactPrecipitationFeedback ? 1 : 0);
@@ -14570,10 +14689,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       lightningCoverageHold--;
     if (lightningActiveForFrame)
       fireOrBuiltTransient = true;
-    // The bright pass and post pass share this runtime flag. It selects Niels747's raw
-    // 2% bloom feed and unshaped 0.990 composite only while a strike (or its short coverage
-    // tail) needs them, without compiling a new program at strike onset.
-    const lightningBloomParityForFrame = !SETUP_MODE && (lightningActiveForFrame || lightningCoverageHeldForFrame);
+    // The scene and its optional lightning targets share the same strike/coverage lifetime.
+    // Keep that state available before target selection; the detail pass is bounded by it.
+    const lightningStateNeeded = !SETUP_MODE && (lightningActiveForFrame || lightningCoverageHeldForFrame);
     gpuProfiler.cpuBegin('manual lightning readback poll');
     acknowledgeManualLightning(manualLightningReadback.poll());
     gpuProfiler.cpuEnd('manual lightning readback poll');
@@ -15454,7 +15572,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     temporalPreviousDisplayMode = guiControls.displayMode;
 
     const sceneHdrFBO = selectZoomHdrFBO(cam.curZoom, guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE,
-                                         lightningBloomParityForFrame);
+                                         lightningStateNeeded);
     const lightningIlluminationTarget = guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE
       ? ensureLightningIlluminationTarget(sceneHdrFBO) : null;
     let lightningIlluminationUpdatedThisFrame = false;
@@ -15469,7 +15587,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     previousZoomSupersampleActive = zoomSupersampleActive;
     if (guiControls.displayMode == 'DISP_REAL') {
       // Held, not literal: see LIGHTNING_COVERAGE_HOLD_FRAMES.
-      const lightningStateNeeded = !SETUP_MODE && (lightningActiveForFrame || lightningCoverageHeldForFrame);
       if (!SETUP_MODE && (lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048 || !lightningRenderStateCleared || lightningRenderStateRodVersion !== lightningRodsVersion)) {
         // Only 30 fragments compute strike age, lifetime, flicker, intensity,
         // variant curves and channel bounds; scene pixels consume that state directly.
@@ -15497,6 +15614,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // pixel. Cheap (six taps on a 1 x 1 target) and exact.
         gl.bindFramebuffer(gl.FRAMEBUFFER, lightningActiveFrameBuff);
         gl.viewport(0, 0, 1, 1);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
         gl.clearBufferfv(gl.COLOR, 0, clearLightningBloom);
         gl.useProgram(lightningActiveGateProgram);
         gl.activeTexture(gl.TEXTURE0);
@@ -15510,6 +15628,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.endQuery(gl.ANY_SAMPLES_PASSED);
           lightActQueryPending = true;
         }
+
+        // Bounds have their own single-attachment target and program. In
+        // particular, never add COLOR_ATTACHMENT1 to the active/event FBO.
+        if (lightningDetailBoundsReady) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, lightningDetailBoundsFrameBuff);
+          gl.viewport(0, 0, 1, 1);
+          gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+          gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
+          gl.useProgram(lightningDetailBoundsProgram);
+          gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, lightningActiveFrameBuff);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
         if (lightningIlluminationTarget && lightningStateNeeded) {
           gl.disable(gl.SCISSOR_TEST);
           gl.bindVertexArray(fluidVao);
@@ -15615,6 +15747,22 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         strikeFrameStats.coverageTransitions++;
       }
       strikeFrameStats.coverageAllocMs += performance.now() - coverageStartMs;
+      // Allocate/reallocate on a quiet frame when possible. A strike then reuses
+      // the cached target instead of paying a first-flash allocation hitch.
+      if (!SETUP_MODE && !lightningStateNeeded && lightningDetailBoundsReady)
+        selectLightningDetailFBO(true, true);
+      // Foreground overlays stay on the ordinary scene path. The detail target
+      // is only for clear-air channel pixels, where it cannot erase a rod,
+      // power line, cursor or aircraft.
+      const lightningDetailSceneSafe = lightningRods.length === 0 && powerLines.length === 0 &&
+                                       cursorType === 0 && !airplaneMode;
+      const lightningDetailTarget = lightningStateNeeded && hasLightningCoverage && lightningDetailSceneSafe
+        ? selectLightningDetailFBO(true, lightningDetailBoundsReady) : null;
+      const lightningDetailActive = !!lightningDetailTarget && lightningStateNeeded && lightningDetailSceneSafe;
+      // Target creation may have bound its own FBO and viewport. Restore the
+      // scene target before any clear or display draw in this frame.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sceneHdrFBO.frameBuffer);
+      gl.viewport(0, 0, sceneHdrFBO.width, sceneHdrFBO.height);
       const skyCoversViewport = displayMeshCoversViewport(renderViewX, renderViewY, cam.curZoom,
         horizontalDisplayMult, 45.0, sim_aspect, canvas_aspect);
       if (!skyCoversViewport) {
@@ -15733,6 +15881,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
       gl.activeTexture(gl.TEXTURE12);
       gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
+      gl.activeTexture(gl.TEXTURE14);
+      gl.bindTexture(gl.TEXTURE_2D, lightningDetailBoundsTexture);
       gl.activeTexture(gl.TEXTURE13);
       gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
       gl.activeTexture(gl.TEXTURE15);
@@ -15743,8 +15893,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       else if (hasLightningBloom)
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
 
-      const bindRealisticCommonUniforms = (prog) => {
+      const bindRealisticCommonUniforms = (prog, detailOnly = false) => {
         gl.useProgram(prog);
+        gl.uniform1i(getUniformLoc(prog, 'lightningDetailOnly'), detailOnly ? 1 : 0);
+        gl.uniform1i(getUniformLoc(prog, 'lightningSceneDetailEnabled'), !detailOnly && lightningDetailActive ? 1 : 0);
         const prevRealisticSolar = realisticDisplaySolarCache.get(prog);
         if (!prevRealisticSolar || prevRealisticSolar.sunAngle !== currentRealisticSunAngle || prevRealisticSolar.minShadowLight !== minShadowLight) {
           gl.uniform1f(getUniformLoc(prog, 'sunAngle'), currentRealisticSunAngle);
@@ -15835,6 +15987,40 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.disable(gl.SCISSOR_TEST);
       }
       gpuProfiler.end('scene');
+
+      if (lightningDetailActive) {
+        // Channel/coverage only: no sky or terrain color is written to this target.
+        // The active bounds gate makes fragments outside the strike cheap and the
+        // final composite samples this target only where coverage is nonzero.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, lightningDetailTarget.frameBuffer);
+        gl.viewport(0, 0, lightningDetailTarget.width, lightningDetailTarget.height);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE, gl.NONE, gl.COLOR_ATTACHMENT3]);
+        gl.clearBufferfv(gl.COLOR, 0, clearLightningBloom);
+        gl.clearBufferfv(gl.COLOR, 3, clearLightningBloom);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.disable(gl.BLEND);
+        bindRealisticCommonUniforms(lightningDetailDisplayProgram, true);
+        setBrushCursor(lightningDetailDisplayProgram, cursorType, mouseXinSim, mouseYinSim);
+        gl.uniform1f(getUniformLoc(lightningDetailDisplayProgram, 'displayVectorField'), vectorsActiveNow ? displayVectorField : 0.0);
+        gl.uniform1f(getUniformLoc(lightningDetailDisplayProgram, 'originalBoltBottomU'), originalBoltBottomUs[lightningTexNum]);
+        const detailPathLocation = getUniformLoc(lightningDetailDisplayProgram, 'lightningPath');
+        gl.uniform4fv(detailPathLocation, lightningPaths[lightningTexNum]);
+        if (rodsActiveNow) {
+          uploadLightningRodUniforms(lightningDetailDisplayProgram);
+          gl.activeTexture(gl.TEXTURE10);
+          gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
+        }
+        if (powerLines.length > 0) {
+          uploadPowerLineUniforms(lightningDetailDisplayProgram);
+          gl.activeTexture(gl.TEXTURE13);
+          gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
+        }
+        gpuProfiler.begin('lightning detail');
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gpuProfiler.end('lightning detail');
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sceneHdrFBO.frameBuffer);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+      }
       if (hasLightningBloom || hasLightningCoverage)
         gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
 
@@ -15892,6 +16078,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // Each strike type's glow strength. Without the target there is no bolt to scale.
         gl.activeTexture(gl.TEXTURE3);
         gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningCoverageTexture : sceneHdrFBO.texture);
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, lightningDetailActive ? lightningDetailTarget.texture : sceneHdrFBO.texture);
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_2D, lightningDetailActive && lightningDetailTarget.lightningCoverageTexture
+          ? lightningDetailTarget.lightningCoverageTexture : sceneHdrFBO.texture);
         gl.activeTexture(gl.TEXTURE0);
 
         // The scene pass scissors itself to the simulation band; bloom must not inherit
@@ -15915,7 +16106,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.uniform1f(getUniformLoc(isolateBrightPartsProgram, 'lightningBloomScale'), bloomLightningScale);
           gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningInScene'), bloomLightningInScene);
           gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningCoverageEnabled'), hasLightningCoverage);
-          gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningBloomParity'), lightningBloomParityForFrame);
+          gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningDetailEnabled'), lightningDetailActive);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // render bright parts to seperate texture
         } else {
           bloomGateFrames.gated++;
@@ -15930,7 +16121,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.uniform1f(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBloomScale'), bloomLightningScale);
           gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningInScene'), bloomLightningInScene);
           gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningCoverageEnabled'), hasLightningCoverage);
-          gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBloomParity'), lightningBloomParityForFrame);
+          gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningDetailEnabled'), lightningDetailActive);
           if (drawGateQuerySupported && !bloomQueryPending && !bloomQuery)
             bloomQuery = gl.createQuery();
           const q = drawGateQuerySupported && !bloomQueryPending ? bloomQuery : null;
@@ -16055,8 +16246,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningCoverageTexture : sceneHdrFBO.texture);
       gl.activeTexture(gl.TEXTURE6);
       gl.bindTexture(gl.TEXTURE_2D, hasLightningCoverage ? sceneHdrFBO.lightningBackgroundTexture : sceneHdrFBO.texture);
+      gl.activeTexture(gl.TEXTURE8);
+      gl.bindTexture(gl.TEXTURE_2D, lightningDetailActive ? lightningDetailTarget.texture : sceneHdrFBO.texture);
+      gl.activeTexture(gl.TEXTURE9);
+      gl.bindTexture(gl.TEXTURE_2D, lightningDetailActive && lightningDetailTarget.lightningCoverageTexture
+        ? lightningDetailTarget.lightningCoverageTexture : sceneHdrFBO.texture);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'lightningCoverageEnabled'), hasLightningCoverage);
-      gl.uniform1i(getUniformLoc(postProcessingProgram, 'lightningBloomParity'), lightningBloomParityForFrame);
+      gl.uniform1i(getUniformLoc(postProcessingProgram, 'lightningDetailEnabled'), lightningDetailActive);
       gl.uniform1f(getUniformLoc(postProcessingProgram, 'motionBlurIterPerFrame'), motionBlurSimulationSteps);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurWrap'), guiControls.wrapHorizontally);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'bloomEnabled'), bloomActiveThisFrame);

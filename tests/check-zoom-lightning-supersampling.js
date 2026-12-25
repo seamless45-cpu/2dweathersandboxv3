@@ -23,7 +23,7 @@ max=10000;canvas.width=2000;canvas.height=2000;assert.strictEqual(c.selectZoomHd
 canvas.width=400;canvas.height=300;guiControls.superSharpDetail=true;assert.strictEqual(c.selectZoomHdrFBO(.6,true),hdrFBO);assert.equal(made,3);
 guiControls.superSharpDetail=false;c.hdrRenderScale=2;assert.strictEqual(c.selectZoomHdrFBO(.6,true),hdrFBO);assert.equal(made,3);c.hdrRenderScale=1;
 assert.equal(guiControls.hdrQuality,'100%');assert.equal(c.hdrRenderScale,1);
-assert.match(app,/sceneHdrFBO = selectZoomHdrFBO\(cam\.curZoom[\s\S]{0,180}lightningBloomParityForFrame/);
+assert.match(app,/sceneHdrFBO = selectZoomHdrFBO\(cam\.curZoom[\s\S]{0,180}lightningStateNeeded/);
 assert.match(app,/zoomSupersampleEnabled : false/);
 assert.match(app,/zoomSupersampleEnabled && \(zoomHdrWanted/);
 guiControls.zoomSupersampleEnabled=false;

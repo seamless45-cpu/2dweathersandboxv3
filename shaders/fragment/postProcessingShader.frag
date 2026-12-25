@@ -19,6 +19,9 @@ uniform sampler2D hdrTex;
 uniform sampler2D lightningCoverageTex;
 uniform sampler2D lightningBackgroundTex;
 uniform bool lightningCoverageEnabled;
+uniform sampler2D lightningDetailTex;
+uniform sampler2D lightningDetailCoverageTex;
+uniform bool lightningDetailEnabled;
 uniform sampler2D bloomTex;
 uniform sampler2D historyTex;
 uniform vec2 outputTexelSize;
@@ -124,23 +127,27 @@ vec3 shapedBloom(vec4 sampled)
   return bloom;
 }
 
-// Active strikes use the same unshaped bloom composite as Niels747.
-uniform bool lightningBloomParity;
 vec3 sourceMappedColor(vec2 uv)
 {
   vec3 scene = safeSample(texture(hdrTex, uv).rgb);
   vec3 bloom = vec3(0.0);
-  // Runtime uniforms, not #ifdefs. Lightning coverage is on for the frames around every
-  // strike and off in between; as a compile-time key that meant a different post program
-  // (and a synchronous compile) at the start of a strike. As a uniform branch it costs
-  // nothing on any GPU that can execute a coherent branch, and the program never changes.
+  // Runtime uniforms, not #ifdefs. Lightning coverage and detail are on for the
+  // frames around every strike and off in between; neither changes the program.
   if (bloomEnabled) {
-    if (lightningBloomParity) {
-      // The parity bright pass has zero alpha and raw HDR radiance. Do not run the fork's
-      // lightning halo/core shaping over it: that was reducing an already weak strike.
-      bloom = safeSample(texture(bloomTex, uv + uv * bloomReprojection.xy + bloomReprojection.zw).rgb) * 0.990;
-    } else {
-      bloom = shapedBloom(texture(bloomTex, uv + uv * bloomReprojection.xy + bloomReprojection.zw)) * 0.990;
+    bloom = shapedBloom(texture(bloomTex, uv + uv * bloomReprojection.xy + bloomReprojection.zw)) * 0.990;
+  }
+  if (lightningDetailEnabled) {
+    vec3 detailChannel = safeSample(texture(lightningDetailTex, uv).rgb);
+    float detailCoverage = clamp(texture(lightningDetailCoverageTex, uv).r, 0.0, 1.0);
+    if (detailCoverage > 1e-6 || max(detailChannel.r, max(detailChannel.g, detailChannel.b)) > 1e-6) {
+      // The detail target contains full channel radiance and separate coverage,
+      // not scene color. Start with the ordinary bolt-free background so the low-resolution
+      // bolt is replaced, not added twice. A zero-coverage emission remains additive.
+      vec3 background = safeSample(texture(lightningBackgroundTex, uv).rgb) + bloom;
+      vec3 core = background + (detailCoverage > 1e-6 ? detailChannel / detailCoverage : detailChannel);
+      if (detailCoverage > 1e-6)
+        return mix(mapRadiance(background), mapRadiance(core), detailCoverage);
+      return mapRadiance(core);
     }
   }
   if (lightningCoverageEnabled) {
