@@ -35,7 +35,7 @@ uniform bool temporalAAEnabled;
 uniform bool temporalHistoryValid;
 uniform bool motionBlurEnabled;
 uniform bool motionBlurHistoryValid;
-uniform float motionBlurStrength; // 0..350 (%)
+uniform float motionBlurStrength; // 0..12 multiplier; 1 = legacy 100%, 3.5 = legacy 350%
 uniform vec3 motionBlurView;        // current render view (x, y, zoom) including shake
 uniform vec3 motionBlurPrevView;    // view the history texture was rendered with
 uniform vec2 motionBlurAspects;     // (sim aspect, canvas aspect)
@@ -319,8 +319,11 @@ void main()
     // recursive history smears lightning and leaves trails after motion stops.
     vec2 flowPixels = flow / max(canvasTexelSize, vec2(1e-8));
     float flowLength = length(flowPixels);
-    float strength = clamp(motionBlurStrength / 350.0, 0.0, 1.0);
+    // The old percentage uniform was divided by 350. A 1× multiplier is the
+    // old 100% setting, so divide by 3.5 instead; the upper bound is 12×.
+    float strength = clamp(motionBlurStrength / 3.5, 0.0, 12.0 / 3.5);
     if (strength > 0.0 && flowLength > 0.1 && flowLength < 256.0) {
+      // 3.5 * strength is exactly the selected multiplier (1× at the old default).
       float shutter = 3.5 * strength;
       vec2 trailPixels = flowPixels * shutter;
       float trailLength = length(trailPixels);

@@ -1,5 +1,5 @@
 // Verification harness for the Real Time Cycle toggle (Sun & Radiation folder)
-// and the Motion Blur toggle + strength slider (Performance folder).
+// and the Motion Blur toggle + multiplier slider (Camera folder).
 //
 // Real Time Cycle (2026-11-18): the simulation clock is synchronized to the
 // user's wall clock (full date and time), so the sun tracks the real sun for
@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -35,15 +36,44 @@ function check(name, condition, detail) {
 
 /* ----------------------------------------------------------- gui defaults */
 
-check('guiControls defaults: realTimeCycle and motion blur off by default, strength 100',
+check('guiControls defaults: realTimeCycle and motion blur off by default, multiplier 1x',
   /realTimeCycle : false, \/\/ sync the sun to the user's wall clock/.test(appSource) &&
   /motionBlurEnabled : false,/.test(appSource) &&
-  /motionBlurIntensity : 100, \/\/ 0-350 \(%\);/.test(appSource));
+  /motionBlurIntensity : 1\.0,/.test(appSource) &&
+  /motionBlurIntensityUnits : 'multiplier',/.test(appSource));
 
-check('old saves load cleanly: booleans normalized, saved motion-blur choice respected, strength clamped to 0..350',
+check('old saves migrate percentages once and new multiplier saves are clamped to 0..12',
   /\['filmicToneMapping', 'fxaaEnabled', 'temporalAAEnabled', 'superSharpDetail', 'realTimeCycle', 'motionBlurEnabled'\]/.test(appSource) &&
   !/guiControls\.motionBlurEnabled = true;/.test(appSource) &&
-  /guiControls\.motionBlurIntensity = clamp\(Number\(guiControls\.motionBlurIntensity\) \|\| 0, 0, 350\);/.test(appSource));
+  /legacyMotionBlurPercentage = hasSavedMotionBlur && parsedGuiControls\.motionBlurIntensityUnits !== 'multiplier'/.test(appSource) &&
+  /if \(legacyMotionBlurPercentage && validMotionBlurValue\)\s*\n\s*motionBlurValue \/= 100;/.test(appSource) &&
+  /guiControls\.motionBlurIntensity = clamp\(motionBlurValue, 0, 12\);/.test(appSource));
+
+// Execute the actual normalization block with representative old and new saves.
+const migrationStart = appSource.indexOf('    const hasSavedMotionBlur');
+const migrationEnd = appSource.indexOf('    guiControls.fullscreenMode', migrationStart);
+const migrationSource = appSource.slice(migrationStart, migrationEnd);
+function migrateMotionBlur(saved) {
+  const context = {
+    parsedGuiControls: saved,
+    guiControls: {motionBlurIntensity: 1.0, ...saved},
+    guiControls_default: {motionBlurIntensity: 1.0},
+    clamp: (value, low, high) => Math.min(Math.max(value, low), high)
+  };
+  vm.createContext(context);
+  vm.runInContext(migrationSource, context);
+  return context.guiControls.motionBlurIntensity;
+}
+check('save migration executes legacy percentages once and preserves multiplier saves',
+  migrationStart >= 0 && migrationEnd > migrationStart &&
+  migrateMotionBlur({motionBlurIntensity: 100}) === 1 &&
+  migrateMotionBlur({motionBlurIntensity: 350}) === 3.5 &&
+  migrateMotionBlur({motionBlurIntensity: 1200}) === 12 &&
+  migrateMotionBlur({motionBlurIntensity: 1, motionBlurIntensityUnits: 'multiplier'}) === 1 &&
+  migrateMotionBlur({motionBlurIntensity: 12, motionBlurIntensityUnits: 'multiplier'}) === 12 &&
+  migrateMotionBlur({motionBlurIntensity: 20, motionBlurIntensityUnits: 'multiplier'}) === 12 &&
+  migrateMotionBlur({motionBlurIntensity: 'invalid'}) === 0 &&
+  migrateMotionBlur({}) === 1);
 
 /* ------------------------------------------------------- Real Time Cycle */
 
@@ -69,24 +99,38 @@ check('the synced clock drives the sun through updateSunlight(0) - no iteration-
 
 /* -------------------------------------------------------------- motion blur */
 
-check('Performance folder adds the Motion Blur toggle and the 0-350 strength slider',
-  /performanceFolder\.add\(guiControls, 'motionBlurEnabled'\)\s*\n\s*\.name\('Motion Blur'\);/.test(appSource) &&
-  /performanceFolder\.add\(guiControls, 'motionBlurIntensity', 0, 350, 10\)\s*\n\s*\.name\('Motion Blur Strength %'\)\s*\n\s*\.listen\(\);/.test(appSource));
+check('Camera folder groups Camera Shake and Motion Blur with a 0-12x multiplier slider',
+  /const cameraFolder = datGui\.addFolder\('Camera'\);/.test(appSource) &&
+  /cameraFolder\.add\(guiControls, 'cameraShakeEnabled'\)\.name\('Camera Shake'\);/.test(appSource) &&
+  /cameraFolder\.add\(guiControls, 'motionBlurEnabled'\)/.test(appSource) &&
+  /cameraFolder\.add\(guiControls, 'motionBlurIntensity', 0, 12, 0\.1\)/.test(appSource) &&
+  /\.name\('Motion Blur Multiplier'\)/.test(appSource) &&
+  !/performanceFolder\.add\(guiControls, 'motionBlur/.test(appSource) &&
+  !/display_folder\.add\(guiControls, 'cameraShakeEnabled'/.test(appSource));
 
-check('motion blur strength scales the shutter mix linearly 0..1 at 350%, gated by motion',
+check('above 5x shows the exact heavy-frame-drop warning and 5x itself does not',
+  /const show = guiControls\.motionBlurIntensity > 5;/.test(appSource) &&
+  /MOTION_BLUR_WARNING = 'excessive blur can cause heavy frame drops\.'/.test(appSource) &&
+  /motionBlurWarningElement\.textContent = show \? MOTION_BLUR_WARNING : ''/.test(appSource));
+
+check('multiplier maps legacy 100% to 1x shutter and legacy 350% to 3.5x, through 12x',
   (() => {
-    const strengthAt = (s) => Math.min(Math.max(s / 350, 0), 1);
-    const blendAt = (s) => strengthAt(s) * 1.0; // flowGate == 1 once there is motion
+    const strengthAt = (multiplier) => Math.min(Math.max(multiplier / 3.5, 0), 12 / 3.5);
+    const shutterAt = (multiplier) => 3.5 * strengthAt(multiplier);
     return strengthAt(0) === 0 &&
-           Math.abs(strengthAt(100) - 0.2857) < 0.001 &&
-           Math.abs(strengthAt(350) - 1.0) < 1e-9 &&
-           blendAt(100) < blendAt(200) && blendAt(200) < blendAt(350);
+           Math.abs(strengthAt(1) - 2 / 7) < 1e-9 &&
+           Math.abs(shutterAt(1) - 1) < 1e-9 &&
+           Math.abs(shutterAt(3.5) - 3.5) < 1e-9 &&
+           Math.abs(shutterAt(12) - 12) < 1e-9 &&
+           shutterAt(1) < shutterAt(5) && shutterAt(5) < shutterAt(12);
   })());
 
 check('post shader declares the motion blur uniforms (incl. the scene-velocity path) and guards on history validity',
   /uniform bool motionBlurEnabled;/.test(postShader) &&
   /uniform bool motionBlurHistoryValid;/.test(postShader) &&
-  /uniform float motionBlurStrength; \/\/ 0\.\.350 \(%\)/.test(postShader) &&
+  /uniform float motionBlurStrength; \/\/ 0\.\.12 multiplier/.test(postShader) &&
+  /motionBlurStrength \/ 3\.5/.test(postShader) &&
+  /12\.0 \/ 3\.5/.test(postShader) &&
   /uniform vec3 motionBlurView;/.test(postShader) &&
   /uniform vec3 motionBlurPrevView;/.test(postShader) &&
   /uniform vec2 motionBlurAspects;/.test(postShader) &&

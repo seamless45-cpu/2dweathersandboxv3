@@ -16,6 +16,13 @@ uniform sampler2D planeGearTex;
 
 uniform sampler2D ambientLightTex;
 
+// Optional session-local image/video sky. The texture is uploaded as sRGB so
+// its colours pass through the scene's existing linear-light post pipeline.
+uniform sampler2D backgroundMediaTex;
+uniform vec2 backgroundMediaSize;       // source pixels
+uniform vec2 backgroundMediaViewportSize; // current HDR target pixels
+uniform bool backgroundMediaEnabled;
+
 uniform float minShadowLight;
 
 uniform float iterNum;
@@ -140,27 +147,70 @@ void main()
 
   // Constant hue = 0.6 specialization of hsv2rgb(vec3(0.6, sat, val)).
   vec3 mixedCol = val * vec3(1.0 - sat, 1.0 - 0.6 * sat, 1.0); // blue air
+  vec3 mediaCol = vec3(0.0);
+  bool mediaSkyPixel = false;
+
+  if (backgroundMediaEnabled && backgroundMediaSize.x > 0.0 && backgroundMediaSize.y > 0.0 &&
+      backgroundMediaViewportSize.x > 0.0 && backgroundMediaViewportSize.y > 0.0) {
+    // Fit the complete source inside the viewport (CSS object-fit: contain).
+    // gl_FragCoord is bottom-left oriented, matching the flipped DOM upload.
+    vec2 screenUV = gl_FragCoord.xy / backgroundMediaViewportSize;
+    float viewportAspect = backgroundMediaViewportSize.x / backgroundMediaViewportSize.y;
+    float mediaAspect = backgroundMediaSize.x / backgroundMediaSize.y;
+    vec2 mediaUV;
+    if (viewportAspect > mediaAspect) {
+      // Wide viewport: height fills, with procedural letterbox bars at the sides.
+      mediaUV = vec2((screenUV.x - 0.5) * viewportAspect / mediaAspect + 0.5, screenUV.y);
+    } else {
+      // Narrow/tall viewport: width fills, with procedural bars above and below.
+      mediaUV = vec2(screenUV.x, (screenUV.y - 0.5) * mediaAspect / viewportAspect + 0.5);
+    }
+    bool mediaInside = all(greaterThanEqual(mediaUV, vec2(0.0))) &&
+                       all(lessThanEqual(mediaUV, vec2(1.0)));
+    if (mediaInside) {
+      mediaCol = texture(backgroundMediaTex, mediaUV).rgb;
+      mediaSkyPixel = true;
+    }
+  }
 
   vec3 airplaneLights = vec3(0.0);
   vec3 airplaneOnLight = vec3(0.0);
+  vec4 airplaneColor = vec4(0.0);
 
 #ifndef DISABLE_AIRPLANE_SKY
   if (planePos.y > -1.0 && abs(texCoord.y - planePos.y) < 0.15) {
     vec4 A380Col = displayA380(planePos.xy, planePos.z, airplaneLights, airplaneOnLight);
+    airplaneColor = A380Col;
+    // Keep the original procedural/letterbox composition unchanged.
     mixedCol *= 1.0 - A380Col.a;
     mixedCol += A380Col.rgb * A380Col.a;
   }
 #endif
 
-  vec3 finalColor = mixedCol * (light + minShadowLight + airplaneOnLight);
-
-  if (texCoord.y < 1.0) {
-    float airDensityFactor = clamp(1.0 - texCoord.y, 0., 1.);
-    ambientLight = texture(ambientLightTex, texCoord).rgb;
-    finalColor += ambientLight * 0.1 * airDensityFactor / standardSunBrightness;
+  vec3 finalColor;
+  if (mediaSkyPixel) {
+    // The upload is an authored background, not a procedural light source.
+    // Keep its colours unchanged and composite only the aircraft over it with
+    // the scene's normal aircraft lighting. The procedural path below retains
+    // the original sky and ambient-light behaviour exactly.
+    finalColor = mediaCol * (1.0 - airplaneColor.a);
+    finalColor += airplaneColor.rgb * airplaneColor.a *
+                  (light + minShadowLight + airplaneOnLight);
+    if (airplaneColor.a > 0.0 && texCoord.y < 1.0) {
+      float airDensityFactor = clamp(1.0 - texCoord.y, 0., 1.);
+      ambientLight = texture(ambientLightTex, texCoord).rgb;
+      finalColor += airplaneColor.a * ambientLight * 0.1 * airDensityFactor / standardSunBrightness;
+    }
+    finalColor += airplaneLights;
+  } else {
+    finalColor = mixedCol * (light + minShadowLight + airplaneOnLight);
+    if (texCoord.y < 1.0) {
+      float airDensityFactor = clamp(1.0 - texCoord.y, 0., 1.);
+      ambientLight = texture(ambientLightTex, texCoord).rgb;
+      finalColor += ambientLight * 0.1 * airDensityFactor / standardSunBrightness;
+    }
+    finalColor += airplaneLights;
   }
-
-  finalColor += airplaneLights;
 
   fragmentColor = vec4(finalColor, 1.0);
 #ifndef DISABLE_LIGHTNING_COVERAGE_SKY
