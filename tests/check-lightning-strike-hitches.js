@@ -63,14 +63,22 @@ function sliceBlock(source, opening) {
 
 /* ------------------------------------ 1. the post pass cannot compile at a strike */
 
-check('the post pass is one program, with no variant family at all', () => {
+check('the post pass uses only a fixed full/fast pair, with no variant family', () => {
   assert(!/postProcessingVariants/.test(app),
     'a post-pass variant cache means some frame can select an unbuilt key and compile it inline');
-  assert(!/selectPostProcessingProgram/.test(app), 'the variant selector must be gone');
+  assert(!/selectPostProcessingProgram/.test(app), 'the lazy variant selector must be gone');
   assert(/const postExposureCache = new WeakMap\(\);/.test(app), 'the surviving cache is the exposure memo');
+  assert(/const fullPostProcessingProgram = createProgram\(postProcessingVertexShader, postProcessingShader\);/.test(app),
+    'the full program must still be created at load');
+  assert(/const postProcessingFastProgram = compileFragmentVariant\([\s\S]*?\[\],/.test(app),
+    'the fast program must also be linked at load with no compile-time effect keys');
   assert(/initPostProcessingProgram\(postProcessingProgram\);/.test(app),
-    'the single program must still be initialised at load');
-  assert(/gl\.useProgram\(postProcessingProgram\);/.test(app), 'the frame must draw with it');
+    'the full program must still be initialised at load');
+  assert(/initPostProcessingProgram\(postProcessingFastProgram\);/.test(app),
+    'the fast program must be initialised at load too');
+  assert(/postProcessingProgram = useFastPostProcessing \? postProcessingFastProgram : fullPostProcessingProgram;/.test(app),
+    'the frame must select only between the two precompiled programs');
+  assert(/gl\.useProgram\(postProcessingProgram\);/.test(app), 'the frame must draw with the selected program');
 });
 
 check('every optional post path is a runtime uniform branch', () => {

@@ -12325,7 +12325,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const realisticDisplayProgram = createProgram(realDispVertexShader, realisticDisplayShader);
   const IRtempDisplayProgram = createProgram(dispVertexShader, IRtempDisplayShader);
 
-  const postProcessingProgram = createProgram(postProcessingVertexShader, postProcessingShader);
+  const fullPostProcessingProgram = createProgram(postProcessingVertexShader, postProcessingShader);
+  // The active program is switched only between these two precompiled programs.
+  // Keep the original name for the existing uniform setup and draw code.
+  let postProcessingProgram = fullPostProcessingProgram;
   const isolateBrightPartsProgram = createProgram(postProcessingVertexShader, isolateBrightPartsShader);
   const bloomBlurProgram = createProgram(postProcessingVertexShader, bloomBlurShader);
   // const lightBlurProgram = createProgram(postProcessingVertexShader, bloomBlurShader);
@@ -14538,7 +14541,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(getUniformLoc(capeColumnProgram, 'waterTex'), 1);
   gl.uniform1i(getUniformLoc(capeColumnProgram, 'wallTex'), 2);
 
-  // One post-processing program, for the whole session.
+  // The full post-processing program has no compile-time effect keys.
   //
   // It used to be a family of #define variants keyed on the frame's flags - including
   // lightning coverage and bloom, which flip around *every strike*, and the zoom
@@ -14549,11 +14552,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // GPU-profiled passes and therefore invisible to the profiler. It also handed the driver
   // a new pipeline mid-strike.
   //
-  // Every optional path in postProcessingShader.frag is a `uniform bool` now (coverage,
-  // bloom, zoom supersample, spatial upscaling, FXAA, TAA, motion blur), which the GPU
-  // executes as a coherent branch for essentially nothing, so no frame can compile a
-  // post-processing shader at all. That also removes the post-pass hitch on the frame a
-  // graphics setting changes.
+  // Every optional path in the full shader remains a runtime uniform, so strikes and
+  // graphics-setting changes never compile it. The separate simplified main below is
+  // also linked during loading; draw only selects between these two precompiled programs.
   const postExposureCache = new WeakMap();
   function initPostProcessingProgram(program)
   {
@@ -14572,9 +14573,31 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1f(getUniformLoc(program, 'exposure'), guiControls.exposure);
     postExposureCache.set(program, guiControls.exposure);
   }
+  // A second, precompiled main path avoids evaluating the zoom/TAA/FXAA/motion-blur
+  // branches when they are inactive. It still calls the shared mappedColor function,
+  // so bloom, lightning coverage/detail, spatial upscaling, exposure and tone mapping
+  // retain their existing behavior. This is deliberately not a uniform early return:
+  // software rasterizers can still evaluate those branches.
+  function makePostProcessingFastSource(source)
+  {
+    const mainStart = source.indexOf('void main()');
+    if (mainStart < 0)
+      throw new Error('Post-processing main function is missing');
+    return source.slice(0, mainStart) + `void main()
+{
+  vec3 outputCol = mappedColor(texCoord);
+  fragmentColor = vec4(outputCol, 1.0);
+}
+`;
+  }
+  const postProcessingFastProgram = compileFragmentVariant(
+    postProcessingVertexShader, makePostProcessingFastSource(postProcessingShaderSource), [],
+    'shaders/fragment/postProcessingShader.frag (fast path)'
+  );
   initPostProcessingProgram(postProcessingProgram);
   gl.uniform1i(getUniformLoc(postProcessingProgram, 'velocityTex'), 3);
   gl.uniform2f(getUniformLoc(postProcessingProgram, 'motionBlurResolution'), sim_res_x, sim_res_y);
+  initPostProcessingProgram(postProcessingFastProgram);
 
 
   gl.useProgram(isolateBrightPartsProgram);
@@ -16803,10 +16826,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       if (guiControls.temporalAAEnabled && !temporalHistoryTexture)
         createTemporalHistoryTexture();
-      // One program for every frame: coverage, bloom, zoom supersample, spatial upscaling,
-      // FXAA, TAA and motion blur are all runtime uniforms (see initPostProcessingProgram),
-      // so a strike - or a settings change - can never trigger a compile here.
+      // Both post programs are precompiled. Selecting between them never compiles a
+      // shader here, including on a strike or a graphics-settings change.
       const targetPostExposure = SETUP_MODE ? SETUP_POST_EXPOSURE : ((cursorType != 0 && cursorType < 4.0 && !sunIsUp) ? 2.0 : guiControls.exposure);
+      // Both programs were linked during loading. In this state the full shader's
+      // zoom branch is its else branch and its TAA/FXAA/motion-blur conditions are
+      // false, so the simplified main is exactly the same output. Any effect requiring
+      // the full main keeps the original program; source effects remain in mappedColor.
+      const useFastPostProcessing = !zoomSupersampleActive &&
+        !guiControls.temporalAAEnabled && !guiControls.fxaaEnabled && !motionBlurConsuming;
+      postProcessingProgram = useFastPostProcessing ? postProcessingFastProgram : fullPostProcessingProgram;
       gl.useProgram(postProcessingProgram);
       if (postExposureCache.get(postProcessingProgram) !== targetPostExposure) {
         gl.uniform1f(getUniformLoc(postProcessingProgram, 'exposure'), targetPostExposure);

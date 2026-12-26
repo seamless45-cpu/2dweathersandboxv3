@@ -192,12 +192,10 @@ vec3 mappedColor(vec2 uv)
 void main()
 {
   vec3 outputCol;
-  // One program for the whole session: every optional path below is a `uniform bool`,
-  // which a GPU executes as a coherent branch for essentially nothing. Compile-time
-  // variants used to be selected from the frame, and the ones a lightning strike changes
-  // (coverage, bloom, and the zoom supersample, which is held back during a flash) meant a
-  // program switch - and, for an unbuilt key, a synchronous compile - at the start of the
-  // strike. Nothing about the strike can compile a shader any more.
+  // This is the full post path. Every optional path below is a `uniform bool`;
+  // app.js also links a precompiled fast main for frames without zoom supersampling,
+  // TAA, FXAA, or motion blur. Both programs share these mapping functions, and neither
+  // is selected from a strike-dependent compile-time key.
   if (zoomSupersampleEnabled) {
     // Resolve display-mapped samples, not HDR averages: clipping HDR first
     // turns subpixel lightning into fully white square pixels.

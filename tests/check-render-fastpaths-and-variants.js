@@ -27,8 +27,9 @@ assert.match(app, /function selectSkyBackgroundDisplayProgram\(/);
 assert.match(app, /const realisticDisplayVariantsByKey = new Map\(\);/);
 assert.match(app, /const subsurfaceDisplayProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY'\], true\);/); // startup program: compiled before the first frame
 assert.match(app, /const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant\(\['SUBSURFACE_ONLY_DISPLAY'\], true\);/);
-// Round 9: the post pass is a single program (every optional path is a runtime uniform),
-// so no frame can compile a post-processing shader - see tests/check-lightning-strike-hitches.js.
+// Round 9: the post pass has a fixed full/fast pair, both linked at load. The full
+// shader's optional paths remain runtime uniforms; the fast main shares its mapping
+// functions. No frame can compile a post-processing shader - see the hitch checks.
 assert.doesNotMatch(app, /postProcessingVariants/);
 // Round 9: bloom and lightning coverage are runtime uniforms in the post pass, not
 // compile-time keys - coverage flips around every strike, and a key that flips is a
