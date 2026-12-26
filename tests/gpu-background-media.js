@@ -107,7 +107,7 @@ const {chromium} = require('playwright-core');
       uniform1i('backgroundMediaTex', 11);
       uniform2f('backgroundMediaSize', 100, 100);
 
-      function render(width, height, mediaEnabled) {
+      function render(width, height, mediaEnabled, shake = [0, 0]) {
         canvas.width = width;
         canvas.height = height;
         const output = texture(0, width, height, null);
@@ -120,6 +120,7 @@ const {chromium} = require('playwright-core');
         gl.disable(gl.BLEND);
         uniform2f('aspectRatios', 1, width / height);
         uniform2f('backgroundMediaViewportSize', width, height);
+        uniform2f('backgroundMediaShake', shake[0], shake[1]);
         uniform1i('backgroundMediaEnabled', mediaEnabled ? 1 : 0);
         gl.clearColor(0, 0, 0, 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
@@ -146,6 +147,17 @@ const {chromium} = require('playwright-core');
         }
         return {samples, error: gl.getError()};
       }
+      function shakePair() {
+        const baseline = render(200, 100, true, [0, 0]);
+        const shaken = render(200, 100, true, [0.1, 0.05]);
+        return {
+          horizontalBaseline: sample(baseline, 110, 25),
+          horizontalShaken: sample(shaken, 110, 25),
+          verticalBaseline: sample(baseline, 75, 52),
+          verticalShaken: sample(shaken, 75, 52),
+          error: gl.getError()
+        };
+      }
       return {
         wide: renderPair(200, 100, {
           leftBar: [25, 50], rightBar: [175, 50],
@@ -156,7 +168,8 @@ const {chromium} = require('playwright-core');
           bottomBar: [50, 25], topBar: [50, 175],
           bottomLeft: [25, 75], bottomRight: [75, 75],
           topLeft: [25, 125], topRight: [75, 125]
-        })
+        }),
+        shake: shakePair()
       };
     }, fragment);
 
@@ -164,7 +177,8 @@ const {chromium} = require('playwright-core');
     const green = [0, 255, 0, 255];
     const blue = [0, 0, 255, 255];
     const yellow = [255, 255, 0, 255];
-    for (const [name, value] of Object.entries(result)) {
+    for (const name of ['wide', 'tall']) {
+      const value = result[name];
       assert.strictEqual(value.error, 0, name + ' GL error');
       for (const bar of name === 'wide' ? ['leftBar', 'rightBar'] : ['bottomBar', 'topBar']) {
         assert.deepStrictEqual(value.samples[bar].uploaded, value.samples[bar].baseline,
@@ -175,7 +189,12 @@ const {chromium} = require('playwright-core');
       assert.deepStrictEqual(value.samples.topLeft.uploaded, blue, name + ' top-left source');
       assert.deepStrictEqual(value.samples.topRight.uploaded, yellow, name + ' top-right source');
     }
-    console.log('GPU background media: contain fit, quadrants and procedural letterbox pass');
+    assert.strictEqual(result.shake.error, 0, 'shake GL error');
+    assert.deepStrictEqual(result.shake.horizontalBaseline, green, 'unshaken horizontal source');
+    assert.deepStrictEqual(result.shake.horizontalShaken, red, 'horizontal shake moves the uploaded source');
+    assert.deepStrictEqual(result.shake.verticalBaseline, blue, 'unshaken vertical source');
+    assert.deepStrictEqual(result.shake.verticalShaken, red, 'vertical shake moves the uploaded source');
+    console.log('GPU background media: contain fit, quadrants, procedural letterbox and shake pass');
   } finally {
     await browser.close();
   }

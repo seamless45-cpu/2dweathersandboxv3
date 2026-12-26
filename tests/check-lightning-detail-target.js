@@ -41,7 +41,7 @@ assert.strictEqual(context.selectLightningDetailFBO(false, true), null);
 assert.strictEqual(context.selectLightningDetailFBO(true, false), null);
 assert.strictEqual(made, 0, 'disabled or unavailable bounds must not allocate');
 const first = context.selectLightningDetailFBO(true, true);
-assert(first && first.width === 800 && first.height === 600, 'detail target is 2x canvas only');
+assert(first && first.width === 400 && first.height === 300, 'detail target follows the scene resolution without supersampling');
 assert.strictEqual(made, 1);
 assert.strictEqual(context.selectLightningDetailFBO(true, true), first);
 assert.strictEqual(made, 1, 'cached target is reused');
@@ -52,7 +52,7 @@ assert.strictEqual(context.selectLightningDetailFBO(true, true), first, 'quiet f
 
 canvas.width = 500;
 const resized = context.selectLightningDetailFBO(true, true);
-assert(resized && resized.width === 1000 && resized.height === 600);
+assert(resized && resized.width === 500 && resized.height === 300);
 assert.strictEqual(disposed, 1, 'resize disposes the old detail target');
 assert.strictEqual(made, 2);
 
@@ -72,9 +72,20 @@ canvas.width = 500;
 assert.strictEqual(context.selectLightningDetailFBO(true, true), null);
 assert.strictEqual(made, 4, 'texture-size limit falls back without allocation');
 maxSize = 10000;
-canvas.width = 2000; canvas.height = 2000;
+canvas.width = 3000; canvas.height = 3000;
 assert.strictEqual(context.selectLightningDetailFBO(true, true), null);
 assert.strictEqual(made, 4, 'memory cap falls back without allocation');
+
+// A low HDR scene shrinks the detail pass too; a zoom supersample never makes
+// it larger than the canvas. These are the two costs that used to ignore HDR.
+canvas.width = 400; canvas.height = 300;
+const lowResolution = context.selectLightningDetailFBO(true, true, {width: 100, height: 75});
+assert(lowResolution && lowResolution.width === 100 && lowResolution.height === 75,
+  'HDR 25% must also reduce lightning-detail fill');
+const canvasCapped = context.selectLightningDetailFBO(true, true, {width: 800, height: 600});
+assert(canvasCapped && canvasCapped.width === 400 && canvasCapped.height === 300,
+  'detail resolution is capped at canvas size');
+assert.strictEqual(made, 6);
 
 const display = fs.readFileSync('shaders/fragment/realisticDisplayShader.frag', 'utf8');
 const vertex = fs.readFileSync('shaders/vertex/realDispShader.vert', 'utf8');
@@ -93,6 +104,11 @@ assert.match(vertex, /texelFetch\(lightningDetailBoundsTex/);
 assert.match(post, /uniform bool lightningDetailEnabled/);
 assert.match(post, /texture\(lightningDetailCoverageTex, uv\)/);
 assert.match(post, /detailChannel \/ detailCoverage/);
+assert.match(app, /selectLightningDetailFBO\(true, true, hdrFBO\)/,
+  'the quiet-frame cache must follow the ordinary HDR target used for strikes');
+assert.match(app, /selectLightningDetailFBO\(true, lightningDetailBoundsReady, hdrFBO\)/,
+  'the strike pass must use the same HDR-following target, not a temporary zoom target');
+assert.doesNotMatch(app, /LIGHTNING_DETAIL_SCALE\s*=\s*2/);
 const bright = fs.readFileSync('shaders/fragment/isolateBrightPartsShader.frag', 'utf8');
 assert.match(bright, /uniform bool lightningDetailEnabled/);
 assert.match(bright, /lightning = detailChannel/);

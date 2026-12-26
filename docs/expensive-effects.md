@@ -1,6 +1,8 @@
 # Expensive effects & heavy calculations — audit (2026-12-06; refreshed 2026-12-08)
 
 > Historical audit: as of 2026-12-14 charge systems are removed, defaults are 75% HDR / 50% bloom, and lightning feedback is sampled every six frames. Earlier measurements and settings below describe the builds tested at the time.
+>
+> 2026-12-21 follow-up: the lightning-only detail target now follows the active HDR target (capped at canvas resolution), and motion blur uses four current-frame taps with no extra capture pass or previous-frame exposure. The older measurements below remain historical, not a claim about this follow-up's FPS on a particular device.
 
 Inventory of every render pass and heavy calculation in 2D Weather Sandbox, what it
 costs, when it runs, and which knob turns it down. Measured against a canvas of
@@ -93,9 +95,10 @@ polynomial. Extra features multiply that:
   extra `mappedColor()` evaluations per pixel in the worst case; each is a full
   HDR+bloom+gamma evaluation, **not** a cheap tap. The most expensive anti-aliasing
   option this app ships.
-- **Motion blur** (opt-in): 16 taps of `mappedColor()` along the shutter (bounded to
-  48 px) *plus a full extra unblurred capture pass* (an entire extra fullscreen
-  draw) per frame.
+- **Motion blur** (opt-in): four current-frame `mappedColor()` taps along the
+  shutter (bounded to 48 px), with triangular weights and no recursive history.
+  It does **not** allocate an extra unblurred capture texture or draw an extra
+  fullscreen capture pass; TAA alone owns the canvas history copy.
 - **Zoom supersample HDR 2×**: renders scene at 4× pixels + 2× lightning coverage
   re-render — the zoomed-out lag fix shipped 2026-11; opt-in, off by default.
 - **Super Sharp Detail** (opt-in): every display-side target (HDR, bloom, post)
@@ -322,7 +325,8 @@ user decision (100% HDR / 100% bloom, Bloom Effects on).
    ~10-level downsample + ~9 additive upsample draws at FP16, canvas-area
    scaled; ≈2× the bloom-resolution pixels of traffic per frame.
 3. Post pass to canvas (1 mappedColor; FXAA opt-in ≈6–10 mappedColors; ACES
-   off by default; motion blur opt-in adds a full extra capture pass).
+   off by default; motion blur opt-in adds four current-frame shutter taps,
+   without an extra capture pass).
 4. Ambient-light pyramid — sim-res FP16, two down/up rounds (~34 draws),
    every second frame, on `ambientLightDirty`; already halved 2026-12-06.
 5. Sky background pass per frame (cheap taps, full-screen).
@@ -777,16 +781,14 @@ invisible to every timer in the app and is the most expensive thing found in fiv
 | `.main-nav { position: fixed; backdrop-filter: blur(10px) }` | a full-width fixed bar over the canvas: the canvas region behind it is re-sampled and re-blurred **every frame** |
 | `.storm-cell-label { backdrop-filter: blur(4px) }` × up to 12 | same, under elements that are *moved* every frame by `renderStormLabels()` |
 | `.cape-hover-tooltip`, `.performance-tooltip`, `.weather-station-menu-hint`, `.diagnostic-legend`, `.display-mode-toast` | same, whenever visible |
-| `.main-nav, .simulation-clock, .diagnostic-legend { animation: rainbowHudGlow 8s infinite }` and `text-shadow` version on `.main-nav h1` | `box-shadow` and `text-shadow` are **paint** properties: animating them repaints those elements on every animation frame, forever |
+| *Historical, removed in the 2026-12-21 follow-up:* `.main-nav, .simulation-clock, .diagnostic-legend { animation: rainbowHudGlow 8s infinite }` and its `text-shadow` version on `.main-nav h1` | `box-shadow` and `text-shadow` are **paint** properties: animating them repaints those elements on every animation frame, forever |
 | `body { animation: liveWeatherBackdrop 34s infinite }` animating `background-position` and `background-color`, with `background-attachment: fixed` | a full-viewport repaint on every frame, behind an opaque fixed canvas, i.e. entirely wasted |
 
 Fixes: every `backdrop-filter` over the canvas is gone and the translucency is a darker
 flat fill (`rgba(6,14,26,.62)` for the nav, `rgba(0,0,0,.75)` for tooltips, `rgba(10,18,30,.86)`
-for storm labels) — the same reading, painted once. The rainbow HUD glow stays as a
-*static* pink/violet `box-shadow` + `text-shadow` (`body.simulation-started { animation: none }`
-stops the backdrop drift the moment the canvas opens; the landing page keeps it, where it
-is the thing you are looking at). Storm labels get `will-change: transform`. The only
-remaining infinite animation is the loading strip, which is a different phase.
+for storm labels) — the same reading, painted once. The 2026-12-21 follow-up also
+removed the animated rainbow HUD and loading keyframes; the remaining HUD treatment is
+static. Storm labels get `will-change: transform`.
 
 **(2) dat.gui was writing the whole panel to the DOM every frame.** `listen()` puts a
 controller in a list that dat.gui's own `requestAnimationFrame` loop walks once per frame,

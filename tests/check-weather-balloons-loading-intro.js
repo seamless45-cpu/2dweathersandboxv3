@@ -24,14 +24,14 @@ check('intro background has a slow multistage live transition and honors reduced
 check('loading bar is restored to the simple green strip with black task caption',
   /backgroundColor: 'green'/.test(loader) && /backgroundColor: 'black'/.test(loader) &&
   /position: 'fixed', top: '40vh'/.test(loader) && /aria-valuenow/.test(loader));
-check('HUD glow is lightweight, limited to small HUD pieces, and respects reduced motion',
-  /@keyframes rainbowHudGlow/.test(html) && /@keyframes rainbowTextGlow/.test(html) &&
-  /box-shadow: 0 0 0 1px/.test(html) && /\.simulation-clock/.test(html) &&
+check('HUD is flat and neutral, with no neon rainbow override',
+  !/@keyframes rainbowHudGlow/.test(html) && !/@keyframes rainbowTextGlow/.test(html) &&
+  !/box-shadow: 0 0 0 1px/.test(html) && /\.simulation-clock/.test(html) &&
   !/filter: drop-shadow/.test(html) && !/#stormLabelsLayer, \.dg\.ac/.test(html) &&
   /prefers-reduced-motion: reduce/.test(html));
-check('loading progress fill and task caption get rainbow color and glow',
-  /#loadingScreen > div:first-child/.test(html) && /@keyframes loadingRainbow/.test(html) &&
-  /#loadingScreen > div:last-child/.test(html));
+check('loading progress uses the neutral green strip and black caption',
+  !/#loadingScreen > div:first-child/.test(html) && !/@keyframes loadingRainbow/.test(html) &&
+  /backgroundColor: 'green'/.test(app) && /backgroundColor: 'black'/.test(app));
 check('loading strip stays viewport-visible over the canvas during startup',
   /position: 'fixed', top: '40vh'/.test(app) && /zIndex: '20000'/.test(app) &&
   /#mainCanvas/.test(html));

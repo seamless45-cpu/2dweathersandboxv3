@@ -103,9 +103,13 @@ check('the canvas itself is not filtered, faded or blended', () => {
   assert(!/opacity\s*:/.test(body), 'a faded canvas is composited every frame');
 });
 
-check('the HUD still has its neon, statically', () => {
-  assert(/\.main-nav, \.simulation-clock, \.diagnostic-legend\s*\{\s*box-shadow/.test(css),
-    'the static glow replacement is missing; the look must not regress to nothing');
+check('the HUD and loader have no neon rainbow glow', () => {
+  assert(!/rainbowHudGlow|rainbowTextGlow|loadingRainbow/.test(css),
+    'rainbow neon keyframes must stay removed');
+  assert(!/\.main-nav, \.simulation-clock, \.diagnostic-legend\s*\{\s*box-shadow/.test(css),
+    'the HUD must not receive a rainbow box-shadow override');
+  assert(!/#loadingScreen > div:first-child\s*\{[^}]*linear-gradient/.test(css),
+    'the loading progress must use its neutral inline green/black colors');
 });
 
 /* ------------------------------------------------------------ 2. dat.gui loop */

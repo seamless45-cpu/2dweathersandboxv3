@@ -209,14 +209,16 @@ void main()
   } else {
     outputCol = mappedColor(texCoord);
   }
-  // World-space reprojection of the previous frame, shared by TAA and the
-  // motion-blur shutter. Unproject the current fragment into an absolute
-  // world position, backtrace it by the fluid advection that acted since the
-  // previous frame, then project through the previous view. With a stationary
-  // view and no fluid motion previousNdc == ndc, so historyUV == texCoord and
-  // stationary frames blend exactly as before. Without reprojection the same
-  // screen UV is a different part of the world — blending that in froze the
-  // old camera view onto the new one as a ghost.
+  // World-space reprojection shared by TAA and the motion-blur shutter.
+  // TAA consumes its history texture; the lightweight shutter measures flow
+  // through the previous view and gathers the current frame instead. Unproject
+  // the current fragment into an absolute world position, backtrace it by the
+  // fluid advection that acted since the previous frame, then project through
+  // the previous view. With a stationary view and no fluid motion
+  // previousNdc == ndc, so historyUV == texCoord and stationary TAA frames
+  // blend exactly as before. Without reprojection the same screen UV is a
+  // different part of the world — blending that in froze the old camera view
+  // onto the new one as a ghost.
   bool historyValid = false;
   vec2 historyUV = texCoord;
   vec2 ndc = vec2(0.0);
@@ -330,7 +332,11 @@ void main()
       // Bound the cost and footprint on teleports and very fast pans.
       trailPixels *= min(1.0, 48.0 / max(trailLength, 1e-6));
       vec2 trail = trailPixels * canvasTexelSize;
-      const int TAPS = 12;
+      // Four taps are enough for a bounded shutter without evaluating the full
+      // post pipeline twelve times. There is deliberately no previous-frame
+      // exposure here: that required an extra capture pass and could recursively
+      // smear lightning after the camera stopped.
+      const int TAPS = 4;
       vec3 acc = vec3(0.0);
       float coveredWeight = 0.0;
       for (int i = 0; i < TAPS; i++) {
@@ -350,18 +356,6 @@ void main()
         float blend = smoothstep(0.1, 1.0, length(trailPixels));
         outputCol = mix(outputCol, blurred, blend);
       }
-    }
-    // Add a restrained second exposure at the reprojected world point. Reject
-    // large color changes (flashes, disocclusions, and rapidly changing clouds)
-    // so the history does not leave bright ghosts after the motion has stopped.
-    if (historyValid) {
-      vec3 previousExposure = texture(historyTex, historyUV).rgb;
-      float historyDifference = max(max(abs(outputCol.r - previousExposure.r),
-                                        abs(outputCol.g - previousExposure.g)),
-                                    abs(outputCol.b - previousExposure.b));
-      float historyTrust = 1.0 - smoothstep(0.035, 0.22, historyDifference);
-      float temporalShutter = strength * 0.22 * historyTrust;
-      outputCol = mix(outputCol, previousExposure, temporalShutter);
     }
   }
 

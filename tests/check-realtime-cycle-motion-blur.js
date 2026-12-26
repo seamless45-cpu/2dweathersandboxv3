@@ -139,17 +139,17 @@ check('post shader declares the motion blur uniforms (incl. the scene-velocity p
   /uniform float motionBlurIterPerFrame;/.test(postShader) &&
   /if \(motionBlurEnabled && motionBlurHistoryValid\) \{/.test(postShader));
 
-check('motion blur reprojects camera and fluid motion and gathers the current frame without history feedback',
+check('motion blur reprojects camera and fluid motion with four taps and no history feedback',
   /vec2 worldUV = vec2\(\(ndc\.x \/ zoom - motionBlurView\.x\)/.test(postShader) &&
   /if \(motionBlurWrap\)/.test(postShader) &&
   /texelFetch\(motionBlurWallTex, cell, 0\)\.y != 0/.test(postShader) &&
   /previousWorld = worldUV - velocity \* motionBlurIterPerFrame/.test(postShader) &&
   /vec2 flow = \(previousNdc - ndc\) \* 0\.5;/.test(postShader) &&
-  /const int TAPS = 12;/.test(postShader) &&
+  /const int TAPS = 4;/.test(postShader) &&
   /float tapWeight = 1\.0 - abs\(2\.0 \* t - 1\.0\)/.test(postShader) &&
   /acc \+= mappedColor\(sampleUV\) \* tapWeight/.test(postShader) &&
-  /texture\(historyTex, historyUV\)/.test(postShader.slice(postShader.indexOf('if (motionBlurEnabled && motionBlurHistoryValid)'))) &&
-  /temporalHistoryTexture, motionBlurCaptureTexture/.test(appSource));
+  !/temporalShutter|previousExposure/.test(postShader.slice(postShader.indexOf('if (motionBlurEnabled && motionBlurHistoryValid)'))) &&
+  !/motionBlurCaptureTexture/.test(appSource));
 
 check('shutter and discontinuous motion are bounded in display pixels',
   /flowLength < 256\.0/.test(postShader) &&
@@ -161,8 +161,8 @@ check('motion blur applies to the final image, after both TAA and FXAA',
   postShader.indexOf('if (fxaaEnabled) {') < postShader.indexOf('if (motionBlurEnabled') &&
   postShader.indexOf('if (motionBlurEnabled') < postShader.indexOf('fragmentColor = vec4(outputCol, 1.0);'));
 
-check('app.js uploads the motion blur uniforms (velocity + resolution + iterations) and copies the canvas history when either feedback effect runs',
-  /gl\.uniform1i\(getUniformLoc\(postProcessingProgram, 'motionBlurEnabled'\), guiControls\.motionBlurEnabled\);/.test(appSource) &&
+check('app.js uploads motion uniforms and keeps TAA history separate from the view-only shutter',
+  /gl\.uniform1i\(getUniformLoc\(postProcessingProgram, 'motionBlurEnabled'\), motionBlurConsuming\);/.test(appSource) &&
   /gl\.uniform1i\(getUniformLoc\(postProcessingProgram, 'motionBlurHistoryValid'\), motionBlurHistoryValid\);/.test(appSource) &&
   /gl\.uniform1f\(getUniformLoc\(postProcessingProgram, 'motionBlurStrength'\), guiControls\.motionBlurIntensity\);/.test(appSource) &&
   /gl\.uniform1i\(getUniformLoc\(postProcessingProgram, 'velocityTex'\), 3\);/.test(appSource) &&
@@ -172,18 +172,20 @@ check('app.js uploads the motion blur uniforms (velocity + resolution + iteratio
   /gl\.uniform3f\(getUniformLoc\(postProcessingProgram, 'motionBlurView'\), renderViewX, renderViewY, cam\.curZoom\);/.test(appSource) &&
   /gl\.uniform3f\(getUniformLoc\(postProcessingProgram, 'motionBlurPrevView'\), mbPrev\[0\], mbPrev\[1\], mbPrev\[2\]\);/.test(appSource) &&
   /gl\.uniform2f\(getUniformLoc\(postProcessingProgram, 'motionBlurAspects'\), sim_aspect, canvas_aspect\);/.test(appSource) &&
-  /if \(\(guiControls\.temporalAAEnabled \|\| motionBlurConsuming\) && !SETUP_MODE && temporalHistoryTexture\) \{/.test(appSource) &&
-  /motionBlurConsuming = guiControls\.motionBlurEnabled && guiControls\.motionBlurIntensity > 0/.test(appSource) &&
-  /temporalHistoryValid = guiControls\.temporalAAEnabled;\s*\n\s*motionBlurPreviousView = \[renderViewX, renderViewY, cam\.curZoom\];/.test(appSource));
+  /if \(guiControls\.temporalAAEnabled && !SETUP_MODE && temporalHistoryTexture\) \{/.test(appSource) &&
+  /const motionBlurConsuming = guiControls\.motionBlurEnabled && guiControls\.motionBlurIntensity > 0;/.test(appSource) &&
+  /motionBlurHistoryValid = motionBlurConsuming && !motionBlurViewChanged;/.test(appSource) &&
+  /if \(motionBlurConsuming && !SETUP_MODE\) \{\s*\n\s*motionBlurPreviousView = \[renderViewX, renderViewY, cam\.curZoom\];/.test(appSource) &&
+  !/motionBlurCaptureTexture/.test(appSource));
 
-check('the history view is snapshotted after the copy and dropped when the effect idles',
+check('the previous view is snapshotted only while the shutter consumes and dropped when idle',
   /motionBlurPreviousView = \[renderViewX, renderViewY, cam\.curZoom\];/.test(appSource) &&
   /motionBlurPreviousView = null;/.test(appSource) &&
   /let motionBlurPreviousView = null;/.test(appSource) &&
   /const mbPrev = motionBlurPreviousView \|\| \[renderViewX, renderViewY, cam\.curZoom\];/.test(appSource));
 
-check('motion blur is invalidated only on setup / display-mode change, never on a camera move, and the trail record is reprojected instead',
-  /if \(!guiControls\.motionBlurEnabled \|\| motionBlurViewChanged\) \{\s*\n\s*motionBlurHistoryValid = false;\s*\n\s*\}/.test(appSource) &&
+check('motion blur view validity survives camera moves but resets on setup / display-mode changes',
+  /motionBlurHistoryValid = motionBlurConsuming && !motionBlurViewChanged;/.test(appSource) &&
   /const motionBlurViewChanged = SETUP_MODE \|\| temporalPreviousDisplayMode != guiControls\.displayMode \|\| !motionBlurPreviousView;/.test(appSource) &&
   !/postProcessingViewChanged\) \{\s*\n\s*motionBlurHistoryValid/.test(appSource));
 

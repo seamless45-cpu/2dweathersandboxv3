@@ -1303,7 +1303,7 @@ void main()
   vec3 cursorBaseScene = vec3(0.0);
 
   if (lightningDetailOnly) {
-    // The optional 2x target is a channel/coverage pass, not another scene
+    // The optional detail target is a channel/coverage pass, not another scene
     // render. Only clear open air is eligible here: solid terrain, water and
     // near-surface vegetation retain the ordinary pass so foregrounds and the
     // existing coverage fallback cannot be overwritten.
