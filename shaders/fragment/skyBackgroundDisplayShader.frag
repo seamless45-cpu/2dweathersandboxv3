@@ -21,6 +21,7 @@ uniform sampler2D ambientLightTex;
 uniform sampler2D backgroundMediaTex;
 uniform vec2 backgroundMediaSize;       // source pixels
 uniform vec2 backgroundMediaViewportSize; // current HDR target pixels
+uniform vec2 backgroundMediaShake;      // screen-UV offset caused by camera shake
 uniform bool backgroundMediaEnabled;
 
 uniform float minShadowLight;
@@ -154,7 +155,9 @@ void main()
       backgroundMediaViewportSize.x > 0.0 && backgroundMediaViewportSize.y > 0.0) {
     // Fit the complete source inside the viewport (CSS object-fit: contain).
     // gl_FragCoord is bottom-left oriented, matching the flipped DOM upload.
-    vec2 screenUV = gl_FragCoord.xy / backgroundMediaViewportSize;
+    // The procedural mesh moves with the camera; apply the same shake to this
+    // screen-fitted upload instead of leaving it pinned while the scene moves.
+    vec2 screenUV = gl_FragCoord.xy / backgroundMediaViewportSize - backgroundMediaShake;
     float viewportAspect = backgroundMediaViewportSize.x / backgroundMediaViewportSize.y;
     float mediaAspect = backgroundMediaSize.x / backgroundMediaSize.y;
     vec2 mediaUV;

@@ -31,7 +31,7 @@ void main()
   if (lightningDetailOnly) {
     // Draw only the conservative active-channel rectangle. The fragment shader
     // still performs the exact channel test, but outside this rectangle there
-    // are no 2x fragments to shade. Invalid state emits a clipped quad.
+    // are no detail-pass fragments to shade. Invalid state emits a clipped quad.
     vec4 activeState = texelFetch(lightningActiveTex, ivec2(0, 0), 0);
     vec4 bounds = texelFetch(lightningDetailBoundsTex, ivec2(0, 0), 0);
     bool valid = activeState.r > 0.5 && all(lessThan(abs(bounds), vec4(1e20))) &&

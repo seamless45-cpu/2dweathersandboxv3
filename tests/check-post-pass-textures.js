@@ -58,7 +58,7 @@ function check(name, ok, detail) {
 
 // Post-pass section: from the lazy history-texture allocation to the draw to canvas.
 const postPass = (() => {
-  const start = appSource.indexOf('if ((guiControls.temporalAAEnabled || guiControls.motionBlurEnabled) && !temporalHistoryTexture)');
+  const start = appSource.indexOf('if (guiControls.temporalAAEnabled && !temporalHistoryTexture)');
   const end = appSource.indexOf('gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to canvas', start);
   return start >= 0 && end > start ? appSource.slice(start, end) : '';
 })();

@@ -17,8 +17,8 @@
 //   - the post pass steps neighborhood/FXAA taps by the *source* (HDR) texel,
 //     so a supersampled source is read correctly instead of with double-wide
 //     taps,
-//   - the TAA / motion-blur history texture is allocated lazily (only when
-//     one of those effects is used), not on every load/resize,
+//   - the TAA history texture is allocated lazily (only when TAA is used),
+//     while motion blur keeps only its previous view, not a canvas texture,
 //   - the post pass does not clear the canvas behind its own fullscreen draw.
 //
 // Usage:  node tests/check-hdr-supersample.js
@@ -67,10 +67,11 @@ check('post pass steps by the HDR source texel, not the canvas pixel',
 check('HDR viewport follows the FBO size, not the canvas',
   /gl\.viewport\(0, 0, sceneHdrFBO\.width, sceneHdrFBO\.height\);/.test(appSource));
 
-check('TAA/motion-blur history is allocated lazily, not unconditionally at load or resize',
+check('TAA history is allocated lazily and motion blur needs no canvas history',
   !/  createHdrFBO\(\);\n\n  createBloomFBOs\(\);\n  createTemporalHistoryTexture\(\);/.test(appSource) &&
-  /if \(guiControls\.temporalAAEnabled \|\| guiControls\.motionBlurEnabled\)\s*\n\s*createTemporalHistoryTexture\(\);/.test(appSource) &&
-  /if \(temporalHistoryTexture\)\s*\n\s*createTemporalHistoryTexture\(\);/.test(appSource));
+  /if \(guiControls\.temporalAAEnabled\)\s*\n\s*createTemporalHistoryTexture\(\);/.test(appSource) &&
+  /if \(guiControls\.temporalAAEnabled && !temporalHistoryTexture\)\s*\n\s*createTemporalHistoryTexture\(\);/.test(appSource) &&
+  !/motionBlurCaptureTexture/.test(appSource));
 
 check('post pass does not clear the canvas behind its own fullscreen draw',
   !/gl\.viewport\(0, 0, canvas\.width, canvas\.height\);\s*\n\s*gl\.clearColor\(0\.0, 0\.0, 0\.0, 1\.0\);\s*\n\s*gl\.clear\(gl\.COLOR_BUFFER_BIT\);\s*\n\s*\n\s*gl\.drawBuffers\(\[ gl\.BACK \]\);/.test(appSource));

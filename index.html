@@ -713,49 +713,9 @@
             width: 150px;
         }
 
-        /* Rainbow neon accents are decorative only: keep the original loading
-           strip intact while animating the HUD/chrome and its readable text. */
-        @keyframes rainbowHudGlow {
-            0%, 100% { box-shadow: 0 0 0 1px rgba(255, 55, 130, .38), 0 0 8px rgba(255, 55, 130, .18); }
-            25% { box-shadow: 0 0 0 1px rgba(255, 194, 55, .42), 0 0 8px rgba(255, 194, 55, .2); }
-            50% { box-shadow: 0 0 0 1px rgba(55, 245, 220, .42), 0 0 8px rgba(55, 245, 220, .2); }
-            75% { box-shadow: 0 0 0 1px rgba(112, 100, 255, .42), 0 0 8px rgba(112, 100, 255, .2); }
-        }
-        @keyframes rainbowTextGlow {
-            0%, 100% { text-shadow: 0 0 3px rgba(255,55,130,.48); }
-            25% { text-shadow: 0 0 3px rgba(255,194,55,.5); }
-            50% { text-shadow: 0 0 3px rgba(55,245,220,.5); }
-            75% { text-shadow: 0 0 3px rgba(112,100,255,.5); }
-        }
-        @keyframes loadingRainbow {
-            to { background-position: 200% 50%; }
-        }
-        /* The rainbow neon stays, animating it does not. box-shadow and text-shadow
-           are paint properties: an infinite animation of either one repaints that
-           element on every animation frame, forever, and these three sit over the
-           canvas (the nav is a full-width fixed bar). A static pink/violet glow is
-           the same look at zero per-frame cost. The keyframes stay for the loading
-           strip, which repaints anyway. */
-        .main-nav, .simulation-clock, .diagnostic-legend {
-            box-shadow: 0 0 0 1px rgba(255, 55, 130, .38), 0 0 8px rgba(112, 100, 255, .22);
-        }
-        .main-nav h1, .simulation-clock, .diagnostic-legend {
-            text-shadow: 0 0 3px rgba(255, 55, 130, .48);
-        }
-        #loadingScreen > div:first-child {
-            background: linear-gradient(100deg, #ff3b86, #ffbf3b, #55e7d0, #7280ff, #ff3b86) !important;
-            background-size: 200% 100% !important;
-            animation: loadingRainbow 3s linear infinite;
-            box-shadow: 0 0 12px rgba(119, 114, 255, .55);
-        }
-        #loadingScreen > div:last-child {
-            text-shadow: 0 0 4px #ff55ae, 0 0 8px rgba(64, 220, 255, .7);
-        }
-        #loadingScreen { outline: 1px solid rgba(106, 230, 255, .5); }
-        @media (prefers-reduced-motion: reduce) {
-            body, .main-nav, .simulation-clock, .diagnostic-legend,
-            .main-nav h1, #loadingScreen > div:first-child { animation: none; }
-        }
+        /* Keep the HUD and loading chrome flat and neutral. Neon rainbow
+           shadows and animated gradients are decorative paint work over the
+           live canvas; the diagnostic color scales below remain data graphics. */
 
         .main-nav { zoom: 0.88; }
 

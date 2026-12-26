@@ -1609,7 +1609,6 @@ let lightningIlluminationProgram = null;
 let lightningIlluminationFailedSize = '';
 const LIGHTNING_ILLUMINATION_SCALE = 0.5;
 let temporalHistoryTexture;
-let motionBlurCaptureTexture;
 let temporalHistoryValid = false;
 let motionBlurHistoryValid = false;
 let motionBlurPreviousView = null;
@@ -2535,13 +2534,20 @@ function selectZoomHdrFBO(zoom, enabled, suspend = false)
 // replacement. Keep it cached across quiet frames to avoid strike-onset allocation.
 let lightningDetailFBO = null;
 let lightningDetailFailedSize = '';
-const LIGHTNING_DETAIL_SCALE = 2;
-function selectLightningDetailFBO(enabled, boundsReady)
+function selectLightningDetailFBO(enabled, boundsReady, target = null)
 {
   if (!enabled || !boundsReady)
     return null;
-  const width = Math.max(1, canvas.width * LIGHTNING_DETAIL_SCALE);
-  const height = Math.max(1, canvas.height * LIGHTNING_DETAIL_SCALE);
+  // The old fixed 2x target made strike cost independent of HDR quality: at
+  // HDR 25% it still shaded four times the canvas pixels. Follow the ordinary
+  // HDR target used for strikes (not a temporary zoom target), and never
+  // allocate above canvas resolution. This keeps the detail composite while
+  // making low-quality strikes genuinely cheaper and avoiding strike-time resizes.
+  const source = target || (typeof hdrFBO !== 'undefined' ? hdrFBO : null);
+  const sourceWidth = source && source.width ? source.width : canvas.width;
+  const sourceHeight = source && source.height ? source.height : canvas.height;
+  const width = Math.max(1, Math.min(canvas.width, Math.floor(sourceWidth)));
+  const height = Math.max(1, Math.min(canvas.height, Math.floor(sourceHeight)));
   const sizeKey = `${width}x${height}`;
   if (lightningDetailFBO && (lightningDetailFBO.width !== width || lightningDetailFBO.height !== height)) {
     lightningDetailFBO.dispose();
@@ -2950,24 +2956,6 @@ function createTemporalHistoryTexture()
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, canvas.width, canvas.height, 0, gl.RGB, gl.UNSIGNED_BYTE, null);
   temporalHistoryValid = false;
   motionBlurHistoryValid = false;
-  if (motionBlurCaptureTexture) { gl.deleteTexture(motionBlurCaptureTexture); motionBlurCaptureTexture = null; }
-}
-
-function createMotionBlurCaptureTexture()
-{
-  // Same invariant as createTemporalHistoryTexture: re-creation must delete first.
-  if (motionBlurCaptureTexture) {
-    gl.deleteTexture(motionBlurCaptureTexture);
-    motionBlurCaptureTexture = null;
-  }
-  motionBlurCaptureTexture = gl.createTexture();
-  if (!motionBlurCaptureTexture) throw new Error('Unable to allocate motion blur capture texture.');
-  gl.bindTexture(gl.TEXTURE_2D, motionBlurCaptureTexture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, canvas.width, canvas.height, 0, gl.RGB, gl.UNSIGNED_BYTE, null);
 }
 
 function createAmbientLightFBOs()
@@ -5548,6 +5536,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // Buffers that have finished decoding, keyed by file name. A strike reads this map and
     // never starts a decode: see soundThunder.
     #decodedBuffers = new Map();
+    #flashCrackleBuffer = null;
     #ambientSoundLoads = new Set();
     #ambientSoundLevels = new Map();
     #ambientWallReadbackBuffer = null;
@@ -5571,6 +5560,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     {
       this.audioCtx = new window.AudioContext();
       this.jetEngineSound = new JetEngineSound(this);
+      this.#flashCrackleBuffer = this.#createFlashCrackleBuffer();
       // Fetch the thunder set in the background once startup has settled, so the
       // first strike does not wait on a download and decode before it can sound.
       setTimeout(() => this.preloadThunderSounds(), 3000);
@@ -5639,6 +5629,48 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const gain = Math.max(left, right);
       const pan = gain > 0 ? (right - left) / gain : 0;
       this.setAmbientSoundGainAndPan(property, filename, gain, pan);
+    }
+
+    #createFlashCrackleBuffer()
+    {
+      if (!this.audioCtx.createBuffer)
+        return null;
+      const sampleRate = this.audioCtx.sampleRate || 48000;
+      const length = Math.max(1, Math.floor(sampleRate * 0.18));
+      const buffer = this.audioCtx.createBuffer(1, length, sampleRate);
+      const samples = buffer.getChannelData(0);
+      let seed = 0x1f123bb5;
+      for (let i = 0; i < length; i++) {
+        const t = i / sampleRate;
+        // A sharp electrical transient with two small restrikes. It is made once,
+        // not on the strike frame, and has no fetch or decode cost.
+        const envelope = Math.exp(-t * 28) +
+          0.42 * Math.exp(-Math.abs(t - 0.055) * 100) +
+          0.20 * Math.exp(-Math.abs(t - 0.115) * 130);
+        seed = (seed * 16807) % 2147483647;
+        const noise = (seed / 2147483647) * 2 - 1;
+        const fadeIn = Math.min(1, i / Math.max(1, sampleRate * 0.002));
+        const fadeOut = Math.min(1, (length - 1 - i) / Math.max(1, sampleRate * 0.02));
+        samples[i] = noise * envelope * 0.65 * fadeIn * fadeOut;
+      }
+      return buffer;
+    }
+
+    soundLightningFlash(x, y, intensity)
+    {
+      // The visible flash gets an immediate, quiet crackle. The full thunder
+      // remains in soundThunder() with its physically distance-based delay.
+      let camXnorm = 1. - (cam.curXpos + 1.0) / 2.0;
+      let camDistFromSim = cellHeight * sim_res_x * 0.5 / cam.curZoom;
+      let wrappedDx = (x - camXnorm) - Math.round(x - camXnorm);
+      let camHorDistFromStrike = wrappedDx * cellHeight * sim_res_x;
+      let vecStrikeToCam = new Vec2D(camDistFromSim, camHorDistFromStrike);
+      let distance = vecStrikeToCam.mag();
+      let leftRightBalance = -vecStrikeToCam.angle();
+      const safeIntensity = Number.isFinite(intensity) ? Math.max(0, intensity) : 1;
+      const gain = clamp(safeIntensity / Math.max(distance * 0.001, 0.001), 0, 1) * 0.14;
+      if (gain > 0 && this.#flashCrackleBuffer)
+        this.playOnce(this.#flashCrackleBuffer, gain, leftRightBalance, 0);
     }
 
     soundThunder(x, y, intensity)
@@ -8721,8 +8753,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
 
     const performanceHelp = {
-      'Motion Blur': ['Adds a velocity shutter and a previous-frame exposure for scene changes. Extra render work can reduce FPS; lightning may ghost and precipitation particles are not included.', 'High', 'high'],
-      'Motion Blur Multiplier': ['Controls the shutter trail length and the weight of the previous unblurred exposure from 0× to 12×. Zero disables the visible effect; above 5× shows a frame-drop warning.', 'High', 'high'],
+      'Motion Blur': ['Adds a lightweight four-tap velocity shutter using the current frame. It needs no extra capture pass or recursive history; precipitation particles are not included.', 'High', 'high'],
+      'Motion Blur Multiplier': ['Controls the shutter trail length from 0× to 12×. Zero disables the visible effect; above 5× shows a frame-drop warning.', 'High', 'high'],
       'Spatial Upscaling (67%)': ['Opt in: renders the scene at 67% of the selected HDR scale per axis and reconstructs it at full canvas resolution. Can soften or lose fine detail. Zoomed-out lightning supersampling takes priority.', 'Variable', 'low'],
       'HDR Render Scale': ['Sets the resolution used to render the HDR scene before it is upscaled. Lower values can improve rendering speed but make details softer.', 'Low', 'low'],
       'Bloom Quality': ['Controls the resolution used for bloom lighting. Lower settings reduce post-processing work and produce softer, less detailed glow.', 'Low', 'low'],
@@ -11547,6 +11579,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // A bounded queue survives pause and full slot arrays; a click inserts one
   // ordinary CG event on the next available simulation iteration.
   const pendingArtificialLightning = [];
+  // A full slot array can reject a click after its optimistic crackle. Keep a
+  // per-strike marker so a retried readback never plays that crackle twice.
+  const playedManualFlashStrikes = new WeakSet();
   let manualLightningActiveUntil = -1;
   let precipToolForcedUntil = 0; // iteration until which the droplet pass stays on after a Precipitation-tool stroke
   let precipFeedbackCleared = false;
@@ -11642,6 +11677,21 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       artificialLightningStatus.status = 'Queued: ' + pendingArtificialLightning.length;
     });
     return true;
+  }
+
+  function manualFlashSoundIntensity(strike)
+  {
+    // Nominal shader values for the click's variant. The later thunder
+    // acknowledgement still uses the exact slot intensity and final target.
+    const intensities = {
+      ordinary_cg : 2.8, intra_cloud : 0.85, positive_ic : 0.95,
+      cc_negative : 1.95, cc_positive : 5.75, positive_cg : 4.8,
+      superbolt : 5.0, hyperbolt : 5.0, lightning_generator : 0.9
+    };
+    const nominal = intensities[strike.variant] ?? 1.0;
+    // The manual acknowledgement historically passed intensity squared to the
+    // flash gain, except for the generator's fixed muffled value.
+    return strike.variant === 'lightning_generator' ? nominal : nominal * nominal;
   }
 
   function mouseDownEvent(e)
@@ -13586,9 +13636,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   createHdrFBO();
 
   createBloomFBOs();
-  // The TAA / motion-blur history costs one canvas-sized RGB8 texture;
-  // allocate it lazily - only when one of those effects is in use.
-  if (guiControls.temporalAAEnabled || guiControls.motionBlurEnabled)
+  // Only TAA needs a canvas-sized history texture. Motion blur uses a cheap
+  // four-tap shutter and keeps just its previous view, not another full-frame
+  // capture texture and copy.
+  if (guiControls.temporalAAEnabled)
     createTemporalHistoryTexture();
 
   var texelSizeX = 1.0 / sim_res_x;
@@ -13968,13 +14019,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(getUniformLoc(precipDisplayProgram, 'wallTex'), 2);
 
   const skyVariants = new Array(4).fill(null);
-  function syncBackgroundMediaUniforms(program, viewportWidth, viewportHeight)
+  function syncBackgroundMediaUniforms(program, viewportWidth, viewportHeight, shakeX = 0, shakeY = 0)
   {
     const media = backgroundMedia;
     const enabled = !!(media && media.ready && backgroundMediaTexture);
     gl.uniform1i(getUniformLoc(program, 'backgroundMediaTex'), 11);
     gl.uniform2f(getUniformLoc(program, 'backgroundMediaSize'), enabled ? media.width : 1, enabled ? media.height : 1);
     gl.uniform2f(getUniformLoc(program, 'backgroundMediaViewportSize'), viewportWidth, viewportHeight);
+    gl.uniform2f(getUniformLoc(program, 'backgroundMediaShake'), shakeX, shakeY);
     gl.uniform1i(getUniformLoc(program, 'backgroundMediaEnabled'), enabled);
   }
   function syncSkyDynamicUniforms(program)
@@ -15715,6 +15767,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               lightningRenderStateCleared = false;
               if (manualStrike) {
                 artificialAttemptedThisFrame = true;
+                // The click has passed its coordinate/terrain checks and the
+                // slot pass has been submitted. Start the quiet crackle now,
+                // rather than waiting for the fenced slot download. A full
+                // slot array can still reject it; that optimistic sound is the
+                // deliberate immediate-audio policy. Thunder stays fenced.
+                if (guiControls.sound && soundSystem && !playedManualFlashStrikes.has(manualStrike)) {
+                  soundSystem.soundLightningFlash?.(manualStrike.x, manualStrike.y,
+                    manualFlashSoundIntensity(manualStrike));
+                  playedManualFlashStrikes.add(manualStrike);
+                }
                 // Keep the click queued until its fenced GPU snapshot confirms
                 // whether the slot was accepted. Never issue it twice in flight.
                 const sample = {strike: manualStrike, iteration: iterNum, generation: lightningReadbackGeneration};
@@ -15882,6 +15944,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             let newestIteration = lastLightningSoundIteration;
             for (let slot = 0; slot < numLightningSlots; slot++) {
               const start = Math.round(lightningDataValues[slot * 4 + START_ITERNUM_INDEX]);
+              const metaZ = lightningDataValues[(numLightningSlots + slot) * 4 + 2];
+              // Manual clicks already have an immediate crackle and their own
+              // fenced thunder acknowledgement; do not consume them twice here.
+              if (metaZ < -0.5 || metaZ >= 10.0)
+                continue;
               if (start > newestIteration && start <= completedLightning.iteration) {
                 newestIteration = start;
                 newestSlot = slot;
@@ -15898,6 +15965,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               const strikeClassMetaW = lightningDataValues[metaOffset + 3];
               const isSuperbolt = strikeClassMetaW >= 0.5;
               const strikeSoundMult = strikeClassMetaW >= 1.5 ? 2.5 : (isSuperbolt ? 1.5 : 1.0);
+              if (Math.abs(metaType - 5.0) >= 0.25)
+                soundSystem.soundLightningFlash?.(targetX, originY, strikeIntensity);
               if (Math.abs(metaType - 5.0) < 0.25) {
                 // Ignore legacy upward-leader slots from older saved simulations.
               } else if (metaType >= 3.5) {
@@ -16070,13 +16139,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (!guiControls.temporalAAEnabled || postProcessingViewChanged) {
       temporalHistoryValid = false;
     }
-    // Motion blur reprojects its history through the view delta, so a camera
-    // change no longer forces invalidation; it only needs a scene match, which
-    // setup mode and display-mode switches break.
+    // The lightweight shutter keeps only the previous view, not a framebuffer.
+    // Reprojection remains valid through camera moves; setup and display-mode
+    // switches invalidate it for one frame so the next shutter starts cleanly.
+    // At zero strength skip even the velocity fetch and view bookkeeping.
+    const motionBlurConsuming = guiControls.motionBlurEnabled && guiControls.motionBlurIntensity > 0;
     const motionBlurViewChanged = SETUP_MODE || temporalPreviousDisplayMode != guiControls.displayMode || !motionBlurPreviousView;
-    if (!guiControls.motionBlurEnabled || motionBlurViewChanged) {
-      motionBlurHistoryValid = false;
-    }
+    motionBlurHistoryValid = motionBlurConsuming && !motionBlurViewChanged;
     if (previousTemporalView) {
       previousTemporalView[0] = renderViewX;
       previousTemporalView[1] = renderViewY;
@@ -16265,14 +16334,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // Allocate/reallocate on a quiet frame when possible. A strike then reuses
       // the cached target instead of paying a first-flash allocation hitch.
       if (!SETUP_MODE && !lightningStateNeeded && lightningDetailBoundsReady)
-        selectLightningDetailFBO(true, true);
+        selectLightningDetailFBO(true, true, hdrFBO);
       // Foreground overlays stay on the ordinary scene path. The detail target
       // is only for clear-air channel pixels, where it cannot erase a rod,
       // power line, cursor or aircraft.
       const lightningDetailSceneSafe = lightningRods.length === 0 && powerLines.length === 0 &&
                                        cursorType === 0 && !airplaneMode;
       const lightningDetailTarget = lightningStateNeeded && hasLightningCoverage && lightningDetailSceneSafe
-        ? selectLightningDetailFBO(true, lightningDetailBoundsReady) : null;
+        ? selectLightningDetailFBO(true, lightningDetailBoundsReady, hdrFBO) : null;
       const lightningDetailActive = !!lightningDetailTarget && lightningStateNeeded && lightningDetailSceneSafe;
       // Target creation may have bound its own FBO and viewport. Restore the
       // scene target before any clear or display draw in this frame.
@@ -16334,7 +16403,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       updateBackgroundMediaTexture();
       ensureBackgroundMediaTextures();
       gl.useProgram(skyBackgroundDisplayProgram);
-      syncBackgroundMediaUniforms(skyBackgroundDisplayProgram, sceneHdrFBO.width, sceneHdrFBO.height);
+      // Convert the world-space shake into the same screen-UV direction as the
+      // transformed sky mesh. Uploaded media otherwise stays screen-fitted.
+      syncBackgroundMediaUniforms(skyBackgroundDisplayProgram, sceneHdrFBO.width, sceneHdrFBO.height,
+        shakeOffset.x * cam.curZoom * 0.5,
+        shakeOffset.y * canvas_aspect * cam.curZoom * 0.5);
       syncSkyDynamicUniforms(skyBackgroundDisplayProgram);
       gl.uniform2f(getUniformLoc(skyBackgroundDisplayProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
       gl.uniform3f(getUniformLoc(skyBackgroundDisplayProgram, 'view'), renderViewX, renderViewY, cam.curZoom);
@@ -16728,7 +16801,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       else if (bloomActiveThisFrame)
         lightningBloomCacheValid = true;
 
-      if ((guiControls.temporalAAEnabled || guiControls.motionBlurEnabled) && !temporalHistoryTexture)
+      if (guiControls.temporalAAEnabled && !temporalHistoryTexture)
         createTemporalHistoryTexture();
       // One program for every frame: coverage, bloom, zoom supersample, spatial upscaling,
       // FXAA, TAA and motion blur are all runtime uniforms (see initPostProcessingProgram),
@@ -16797,7 +16870,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'fxaaEnabled'), guiControls.fxaaEnabled);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'temporalAAEnabled'), guiControls.temporalAAEnabled);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'temporalHistoryValid'), temporalHistoryValid);
-      gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurEnabled'), guiControls.motionBlurEnabled);
+      gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurEnabled'), motionBlurConsuming);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurHistoryValid'), motionBlurHistoryValid);
       gl.uniform1f(getUniformLoc(postProcessingProgram, 'motionBlurStrength'), guiControls.motionBlurIntensity);
       // Neighborhood clamp and FXAA must step by the *source* (HDR) texel,
@@ -16818,48 +16891,25 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       gl.drawBuffers([ gl.BACK ]);
       gpuProfiler.begin('post');
-      // Capture this frame without temporal effects before drawing the final shutter.
-      // The previous history remains bound on unit 2 for the final pass. This
-      // extra pass is only paid for when motion blur is enabled.
-      // Motion blur at 0× consumes the history never (the trail needs strength
-      // > 0 and the temporal exposure is strength * 0.22 == 0), so the extra
-      // full-screen capture pass and canvas copy it feeds are pure waste —
-      // skip both. The trail/shutter paths below are unchanged.
-      if (guiControls.motionBlurEnabled && !SETUP_MODE && temporalHistoryTexture && guiControls.motionBlurIntensity > 0) {
-        gl.activeTexture(gl.TEXTURE7);
-        if (!motionBlurCaptureTexture) createMotionBlurCaptureTexture();
-        gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurEnabled'), false);
-        gl.uniform1i(getUniformLoc(postProcessingProgram, 'temporalAAEnabled'), false);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        gl.bindTexture(gl.TEXTURE_2D, motionBlurCaptureTexture);
-        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, canvas.width, canvas.height);
-        gl.uniform1i(getUniformLoc(postProcessingProgram, 'motionBlurEnabled'), true);
-        gl.uniform1i(getUniformLoc(postProcessingProgram, 'temporalAAEnabled'), guiControls.temporalAAEnabled);
-      }
+      // One post pass is enough: the lightweight shutter samples the current
+      // mapped scene directly and needs no unblurred canvas capture or copy.
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to canvas
       gpuProfiler.end('post');
 
-      const motionBlurConsuming = guiControls.motionBlurEnabled && guiControls.motionBlurIntensity > 0;
-      if ((guiControls.temporalAAEnabled || motionBlurConsuming) && !SETUP_MODE && temporalHistoryTexture) {
-        if (motionBlurConsuming && motionBlurCaptureTexture) {
-          // Swap in the unblurred capture; never recursively feed the shutter output back.
-          [temporalHistoryTexture, motionBlurCaptureTexture] = [motionBlurCaptureTexture, temporalHistoryTexture];
-          motionBlurHistoryValid = true;
-        } else if (guiControls.temporalAAEnabled) {
-          gl.activeTexture(gl.TEXTURE2);
-          gl.bindTexture(gl.TEXTURE_2D, temporalHistoryTexture);
-          gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, canvas.width, canvas.height);
-          motionBlurHistoryValid = false;
-        } else {
-          // Motion blur at 0× consumes the history never: skip the canvas copy
-          // too and keep the history marked invalid (the next frame with
-          // strength > 0 starts from a clean history automatically).
-          motionBlurHistoryValid = false;
-        }
-        temporalHistoryValid = guiControls.temporalAAEnabled;
-        motionBlurPreviousView = [renderViewX, renderViewY, cam.curZoom];
+      // TAA alone needs a canvas history copy. Motion blur has no recursive
+      // exposure: it reprojects the current scene with the previous view only.
+      if (guiControls.temporalAAEnabled && !SETUP_MODE && temporalHistoryTexture) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, temporalHistoryTexture);
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, canvas.width, canvas.height);
+        temporalHistoryValid = true;
       } else {
         temporalHistoryValid = false;
+      }
+
+      if (motionBlurConsuming && !SETUP_MODE) {
+        motionBlurPreviousView = [renderViewX, renderViewY, cam.curZoom];
+      } else {
         motionBlurHistoryValid = false;
         motionBlurPreviousView = null;
       }
