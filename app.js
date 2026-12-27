@@ -2105,6 +2105,7 @@ function createLightningReadback(gl, values, width, profiler, label)
 
   return {
     reset: resetAsync,
+    hasPending() { return sync !== null; },
     poll(deferDownload = false) {
       if (!sync) return null;
       if (profiler) profiler.cpuBegin(label + ' fence poll');
@@ -15538,6 +15539,34 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   await loadingBar.remove(true);
   resizeSimulationCanvases();
 
+  // Lightning snapshots are harvested at a frame boundary, before this frame's
+  // simulation and display commands are queued. Both consumers share one queue
+  // decision: a busy GPU defers both downloads, while an idle queue lets the
+  // already-fenced snapshots through without waiting for this frame's work.
+  function pollLightningReadbacksAtFrameBoundary(lightningActive = false)
+  {
+    // applyRequestedAtmosphereReset() invalidates these snapshots later in
+    // this frame. Do not download the old generation before that reset.
+    if (atmosphereResetRequested)
+      return null;
+    const manualPending = manualLightningReadback.hasPending();
+    const naturalPending = !SETUP_MODE && !guiControls.paused && lightningReadback.hasPending();
+    // Do not touch the queue/starvation counters on frames with no snapshot to
+    // harvest. hasPending() is CPU-only and does not round-trip to the GPU.
+    if (!manualPending && !naturalPending)
+      return null;
+    const deferDownload = gpuDownloadsDeferred();
+    // The manual pending flag is part of the strike-active state, but must not
+    // become a reason to postpone its own acknowledgement. The queue gate still
+    // bounds both downloads and its starvation guard forces progress.
+    if (manualPending)
+      acknowledgeManualLightning(manualLightningReadback.poll(deferDownload));
+    // The natural event consumer previously ran only in an unpaused live
+    // simulation and stayed staged while a flash was active. Keep both rules so
+    // setup, pause, and strike-frame timing do not change.
+    return !SETUP_MODE && !guiControls.paused ? lightningReadback.poll(lightningActive || deferDownload) : null;
+  }
+
   function pollPendingGpuReadbacks()
   {
     // This whole batch exists to harvest downloads, and a download on a frame whose GPU
@@ -15637,6 +15666,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       return;
     }
 
+    // Harvest both lightning snapshots now, before simulation or display submits
+    // new work. Include a pending activity probe: its answer may not have arrived
+    // yet, but a strike may already be visible. The later event consumer uses this
+    // saved sample; it must not poll and potentially flush the GPU again after
+    // the simulation batch.
+    const lightningActiveAtFrameBoundary = !SETUP_MODE && (
+      iterNum <= manualLightningActiveUntil || pendingArtificialLightning.length > 0 ||
+      manualLightningReadbackPending || lightningActiveDetected || lightActQueryPending);
+    let completedLightning = pollLightningReadbacksAtFrameBoundary(lightningActiveAtFrameBoundary);
+
     // This frame will actually render, so its spacing is what the user sees. Frames
     // skipped by the cap or the fence gate are not recorded, which is the point: the
     // ring measures presented frames, not animation-frame callbacks.
@@ -15716,9 +15755,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // The scene and its optional lightning targets share the same strike/coverage lifetime.
     // Keep that state available before target selection; the detail pass is bounded by it.
     const lightningStateNeeded = !SETUP_MODE && (lightningActiveForFrame || lightningCoverageHeldForFrame);
-    gpuProfiler.cpuBegin('manual lightning readback poll');
-    acknowledgeManualLightning(manualLightningReadback.poll());
-    gpuProfiler.cpuEnd('manual lightning readback poll');
     let camPanSpeed = guiControls.camSpeed;
 
     if (rightCtrlPressed) {
@@ -16310,11 +16346,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           pollWeatherStationReadback(); // fence-polled; never blocks
         gpuProfiler.cpuEnd('station readback poll');
         const powerLineStrikeDue = hasPowerLines && strikePollReady;
-        gpuProfiler.cpuBegin('lightning readback poll');
-        // Never download while a flash is on screen, and never on a frame whose GPU work
-        // is still queued: that is the 74 ms driver flush measured on a phone.
-        let completedLightning = lightningReadback.poll(lightningActiveForFrame || gpuDownloadsDeferred());
-        gpuProfiler.cpuEnd('lightning readback poll');
+        // completedLightning was harvested at the frame boundary, before this
+        // frame's simulation and display commands were queued.
         if (completedLightning && completedLightning.generation !== lightningReadbackGeneration)
           completedLightning = null; // a simulation reset superseded this snapshot
         gpuProfiler.cpuBegin('lightning event query poll');

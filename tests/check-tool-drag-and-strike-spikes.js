@@ -166,13 +166,55 @@ check('the batch poller is gated as a whole', () => {
   assert(firstStatement.length > 0);
 });
 
-check('the per-strike lightning download is gated and still strike-driven', () => {
-  const site = /lightningReadback\.poll\((lightningActiveForFrame \|\| gpuDownloadsDeferred\(\))\)/.exec(app);
-  assert(site, 'the lightning readback poll is gone');
-  assert(/gpuDownloadsDeferred\(\)/.test(site[1]),
-    'the strike readback must defer on a busy GPU: it is the 74 ms driver flush');
-  assert(/lightningActiveForFrame/.test(site[1]),
-    'the round-5 rule (never download while a flash is on screen) must survive');
+check('both lightning downloads are gated at the frame boundary', () => {
+  const helper = sliceBlock(app, 'function pollLightningReadbacksAtFrameBoundary(lightningActive = false)');
+  assert(/const deferDownload = gpuDownloadsDeferred\(\);/.test(helper),
+    'both snapshots must share the busy-GPU decision');
+  assert(/manualLightningReadback\.poll\(deferDownload\)/.test(helper),
+    'manual strikes must not download through the unguarded path');
+  assert(/return !SETUP_MODE && !guiControls\.paused \? lightningReadback\.poll\(lightningActive \|\| deferDownload\) : null;/.test(helper),
+    'natural strikes must keep both the active-flash and frame-boundary gates in live play');
+  assert(/manualLightningReadback\.poll\(deferDownload\)/.test(helper),
+    'the manual pending flag must not defer its own acknowledgement');
+  assert(/manualLightningReadbackPending \|\| lightningActiveDetected \|\| lightActQueryPending\);/.test(app),
+    'a pending strike-activity probe must conservatively stage the natural download');
+  assert(/if \(atmosphereResetRequested\)\s*return null;/.test(helper),
+    'an atmosphere reset must invalidate snapshots before they are harvested');
+
+  const calls = [];
+  const context = {
+    gpuDownloadsDeferred: () => false,
+    manualLightningReadback: { hasPending: () => true, poll: defer => { calls.push(['manual', defer]); return null; } },
+    lightningReadback: { hasPending: () => true, poll: defer => { calls.push(['natural', defer]); return null; } },
+    acknowledgeManualLightning: () => {},
+    atmosphereResetRequested: false,
+    SETUP_MODE: false,
+    guiControls: { paused: false }
+  };
+  vm.createContext(context);
+  vm.runInContext(helper + '\nthis.pollLightning = pollLightningReadbacksAtFrameBoundary;', context);
+  context.pollLightning(true);
+  assert.strictEqual(calls[0][0], 'manual');
+  assert.strictEqual(calls[0][1], false, 'active-flash state must not defer manual acknowledgement');
+  assert.strictEqual(calls[1][0], 'natural');
+  assert.strictEqual(calls[1][1], true, 'natural strikes must remain staged during an active flash');
+
+  let idleGateCalls = 0;
+  context.manualLightningReadback.hasPending = () => false;
+  context.lightningReadback.hasPending = () => false;
+  context.gpuDownloadsDeferred = () => { idleGateCalls++; return false; };
+  context.pollLightning(true);
+  assert.strictEqual(idleGateCalls, 0, 'idle frames must not advance the download starvation counter');
+
+  const draw = sliceBlock(app, 'function draw(frameTimestamp)');
+  const queueSample = draw.indexOf('gpuQueueBusy = gpuFrameFences.length > 0;');
+  const harvest = draw.indexOf('let completedLightning = pollLightningReadbacksAtFrameBoundary(lightningActiveAtFrameBoundary);');
+  const frameBegin = draw.indexOf("gpuProfiler.begin('frame')");
+  assert(queueSample >= 0 && harvest > queueSample && harvest < frameBegin,
+    'the snapshots must be harvested after queue sampling but before frame submission');
+  const afterFrameBegin = draw.slice(frameBegin);
+  assert(!/lightningReadback\.poll\(|manualLightningReadback\.poll\(\)/.test(afterFrameBegin),
+    'no lightning snapshot may be downloaded after simulation commands are queued');
 });
 
 check('no periodic readback was left downloading on a busy frame', () => {

@@ -185,12 +185,20 @@ check('the frame interval is available to the strike accounting', () => {
 
 /* ------------------------------------------------- 5. round-8 work stays in place */
 
-check('the round-8 download gate is untouched', () => {
+check('strike downloads are gated at the frame boundary', () => {
   assert(/function gpuDownloadsDeferred\(\)/.test(app), 'the download gate must stay');
   assert(/gpuDownloads: \{deferralsTotal : gpuDownloadDeferralsTotal/.test(app),
     'the download report must stay');
-  assert(/lightningReadback\.poll\(lightningActiveForFrame \|\| gpuDownloadsDeferred\(\)\)/.test(app),
-    'the strike readback must still defer on a busy GPU');
+  const helper = sliceBlock(app, 'function pollLightningReadbacksAtFrameBoundary(lightningActive = false)');
+  assert(/const deferDownload = gpuDownloadsDeferred\(\);/.test(helper),
+    'manual and natural snapshots must share the busy-GPU decision');
+  assert(/manualLightningReadback\.poll\(deferDownload\)/.test(helper),
+    'the manual snapshot must not use an unguarded poll');
+  assert(/return !SETUP_MODE && !guiControls\.paused \? lightningReadback\.poll\(lightningActive \|\| deferDownload\) : null;/.test(helper),
+    'the natural snapshot must keep the active-flash and frame-boundary gates in live play');
+  const draw = sliceBlock(app, 'function draw(frameTimestamp)');
+  assert(!/lightningReadback\.poll\(lightningActiveForFrame/.test(draw),
+    'the old post-simulation download path must not return');
 });
 
 check('a strike keeps its glow and its sound, shake and damage feedback', () => {
