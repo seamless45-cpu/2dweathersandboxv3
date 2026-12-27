@@ -2107,7 +2107,10 @@ function createLightningReadback(gl, values, width, profiler, label)
     reset: resetAsync,
     hasPending() { return sync !== null; },
     poll(deferDownload = false) {
-      if (!sync) return null;
+      // Deferral must precede clientWaitSync. Even a zero-timeout fence query can
+      // round-trip through the GPU process; doing that on every busy strike frame
+      // reintroduces the very hitch the download gate is meant to prevent.
+      if (!sync || deferDownload) return null;
       if (profiler) profiler.cpuBegin(label + ' fence poll');
       const status = gl.clientWaitSync(sync, 0, 0);
       if (profiler) profiler.cpuEnd(label + ' fence poll');
@@ -2119,12 +2122,9 @@ function createLightningReadback(gl, values, width, profiler, label)
       if (status !== gl.WAIT_FAILED && status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED)
         return null;
       // A completed PBO download can still stall inside the driver (notably on
-      // tile-based mobile GPUs). Keep it staged while a flash is on screen so
-      // the synchronous driver cost cannot coincide with the strike's render.
-      // The fence remains signalled and the snapshot is consumed on a later
-      // quiet frame; no event data or GPU work is lost.
-      if (deferDownload && status !== gl.WAIT_FAILED)
-        return null;
+      // tile-based mobile GPUs). The boundary helper only reaches this path when
+      // downloading is allowed; otherwise the snapshot remains staged for a later
+      // quiet frame and no event data or GPU work is lost.
       // WAIT_FAILED is exceptional; retrieve the staged snapshot before falling
       // back to synchronous reads, so an accepted event is not retried twice.
       if (profiler) profiler.cpuBegin(label + ' completed snapshot');
@@ -16664,8 +16664,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     const sceneHdrFBO = selectZoomHdrFBO(cam.curZoom, guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE,
                                          lightningStateNeeded);
+    // Keep the illumination cache on the ordinary HDR target, not the temporary
+    // zoom/strike scene target. Scene sampling is normalized to that target's
+    // screen rectangle, so alternating scene targets must not dispose and
+    // reallocate this cache on every strike. A real HDR resize still replaces it.
     const lightningIlluminationTarget = guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE
-      ? ensureLightningIlluminationTarget(sceneHdrFBO) : null;
+      ? ensureLightningIlluminationTarget(hdrFBO || sceneHdrFBO) : null;
     let lightningIlluminationUpdatedThisFrame = false;
     // Resolve every actual 2x HDR target in display space, including the user-selected
     // HDR scale. Averaging bright HDR samples before clipping makes thin channels
@@ -17142,6 +17146,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // the ordinary always-on fallback.
         const bloomFullNeeded = bloomDetectedBright || !drawGateQuerySupported;
         const useUngatedBrightPass = !drawGateQuerySupported;
+        const pyramidAge = bloomPyramidFrameNum < 0 ? Infinity : frameNum - bloomPyramidFrameNum;
         gpuProfiler.begin('bloom');
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, sceneHdrFBO.texture);
@@ -17177,10 +17182,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // so the bloom of anything near a band edge was sliced off along a straight line,
         // and a target that was not cleared kept bright texels from earlier frames. Both
         // read as hard-edged white rectangles that came and went with a moving light.
-        // The saving that matters is skipping the pyramid below, not shaving this pass:
-        // the band scissor and the "already zeroed?" bookkeeping bought a quarter-screen
+        // The saving that matters is skipping the pyramid below; held frames also
+        // skip this pass because its destination is the pyramid being reused. The
+        // band scissor and the "already zeroed?" bookkeeping bought a quarter-screen
         // of half-resolution fill and cost correctness in exchange.
-        if (useUngatedBrightPass) {
+        // bloomFBOs[0] is both the bright-pass destination and the base of a
+        // completed pyramid. Do not overwrite it while that pyramid is being
+        // held for composition; the pending query can still be collected at the
+        // frame boundary, and normal probing resumes when the hold expires.
+        if (!bloomFullNeeded && pyramidAge <= BLOOM_PYRAMID_HOLD_FRAMES) {
+          // Reuse the completed pyramid without running the bright pass.
+        } else if (useUngatedBrightPass) {
           bloomGateFrames.forced++;
           // Without queries there is no asynchronous gate; write every pixel.
           gl.useProgram(isolateBrightPartsProgram);
@@ -17218,7 +17230,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // on its own drops the glow while the scene is still emitting light. A pyramid this
         // recent is reused instead (see BLOOM_PYRAMID_HOLD_FRAMES); past the hold the gate
         // skips exactly as before.
-        const pyramidAge = bloomPyramidFrameNum < 0 ? Infinity : frameNum - bloomPyramidFrameNum;
         if (!bloomFullNeeded && pyramidAge <= BLOOM_PYRAMID_HOLD_FRAMES) {
           bloomActiveThisFrame = true;
           bloomGateFrames.heldPyramid++;

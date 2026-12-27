@@ -18,8 +18,9 @@
 // drawn since it was last cleared, and a scissor means the target is zero outside the band,
 // so the bloom of anything near a band edge was sliced off along a straight line. Either one
 // is a hard-edged white rectangle - a square - that appears and disappears with whatever is
-// moving. Both are gone: the gated path now clears its whole target every single frame and
-// runs unscissored, and the forced path writes every pixel, so the bright pass always
+// moving. Both are gone: the gated path now clears its whole target whenever it runs and
+// runs unscissored; held-pyramid frames skip the draw so they cannot overwrite the pyramid
+// being reused, and the forced path writes every pixel, so a running bright pass always
 // describes the current frame and nothing else.
 //
 // Usage: node tests/check-bloom-frame-state.js
@@ -55,7 +56,7 @@ const forced = brightPass.slice(brightPass.indexOf('if (useUngatedBrightPass) {'
 
 /* ------------------------------------------- 1. every frame defines the whole target */
 
-check('the gated bright pass clears its whole target every frame', () => {
+check('the gated bright pass clears its whole target whenever it runs', () => {
   assert(/gl\.clearBufferfv\(gl\.COLOR, 0, clearLightningBloom\);/.test(gated),
     'the gated path must clear the bright-pass target');
   // The old bookkeeping is what made the clear conditional, and with a discard shader that
@@ -110,6 +111,15 @@ check('bloom is composited only from a complete or deliberately held pyramid', (
   assert(/bloomPyramidView\[2\] = cam\.curZoom;/.test(app), 'the held view must be recorded');
   assert(/bloomScale = bloomPyramidView\[2\] \/ cam\.curZoom - 1;/.test(app),
     'a held pyramid must be reprojected for the current camera');
+});
+
+check('a held pyramid is not overwritten by the bright pass', () => {
+  // The decision has to precede the draw: bloomFBOs[0] is both the bright-pass
+  // destination and the base texture composited on a held frame.
+  assert(/if \(!bloomFullNeeded && pyramidAge <= BLOOM_PYRAMID_HOLD_FRAMES\) \{\s*\n\s*\/\/ Reuse the completed pyramid without running the bright pass\.\s*\n\s*\} else if \(useUngatedBrightPass\)/.test(brightPass),
+    'the held-frame branch must skip the bright-pass draw');
+  assert(brightPass.indexOf('const pyramidAge') < brightPass.indexOf('if (useUngatedBrightPass)'),
+    'the reuse decision must be available before the bright pass');
 });
 
 /* ------------------------------------------------- 4. the report can say which path ran */

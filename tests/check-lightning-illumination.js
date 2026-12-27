@@ -21,5 +21,7 @@ assert.match(scene, /texture\(lightningIlluminationTex,\s*gl_FragCoord\.xy \* li
 assert.match(illumination, /for \(int slot = 0; slot < LIGHTNING_SLOTS; slot\+\+\)/, 'the pass evaluates active strike slots');
 assert.match(illumination, /texelFetch\(lightningActiveTex, ivec2\(0, 0\), 0\)/, 'the pass exits when the strike gate is empty');
 assert.match(worker, /'\.\/shaders\/fragment\/lightningIlluminationShader\.frag'/, 'the shader is available to offline installs');
+assert.match(app, /ensureLightningIlluminationTarget\(hdrFBO \|\| sceneHdrFBO\)/,
+  'the illumination cache must follow the stable ordinary HDR target, not alternate sizes on every strike');
 
 console.log('Lightning illumination pass wiring and fallback checks passed.');
