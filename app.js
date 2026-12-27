@@ -5350,9 +5350,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
     center()
     {
+      // Keep the upstream full-width view, but generalize its vertical offset:
+      // -0.5 + sim_res_y / sim_res_x only aligns the simulation bottom for a
+      // 2:1 canvas. Fit the whole world when an unusually wide/short viewport
+      // needs a smaller zoom, then align its bottom without cropping the center.
+      const viewportAspect = Number.isFinite(canvas_aspect) && canvas_aspect > 0 ? canvas_aspect : 2.0;
+      const simulationAspect = Number.isFinite(sim_aspect) && sim_aspect > 0
+        ? sim_aspect : sim_res_x / sim_res_y;
+      const fitZoom = clamp(Math.min(1.0001, simulationAspect / viewportAspect), 0.5, 35.0 * simulationAspect);
+      const bottomAlignedY = 1.0 / simulationAspect - 1.0 / (fitZoom * viewportAspect);
       this.tarXpos = this.curXpos = this.curXposLin = 0.0;
-      this.tarYpos = this.curYpos = -0.5 + sim_res_y / sim_res_x;
-      this.tarZoom = this.curZoom = 1.0001;
+      this.tarYpos = this.curYpos = clamp(bottomAlignedY, -2.50, 0.50);
+      this.tarZoom = this.curZoom = fitZoom;
       this.#Xvel = 0;
       this.#Yvel = 0;
       this.#Zvel = 0;
@@ -9402,6 +9411,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const {displayWidth : initialDisplayWidth, displayHeight : initialDisplayHeight} = syncCanvasAspect();
   canvas.width = Math.max(1, Math.floor(initialDisplayWidth * initialPixelRatio));
   canvas.height = Math.max(1, Math.floor(initialDisplayHeight * initialPixelRatio));
+  // The camera is constructed before the canvas aspect is known. Fit it once
+  // the real viewport is measured, before the first setup-preview frame.
+  cam.center();
   soundingGraph.graphCanvas.height = Math.max(1, Math.floor(initialDisplayHeight));
   soundingGraph.graphCanvas.width = soundingGraph.graphCanvas.height;
 
@@ -12360,8 +12372,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-26.88'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.88')
+    loadSourceFile('shaders/common.glsl?v=2026-12-26.89'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.89')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -13793,7 +13805,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getPreGeneratedLightningManifest()
   {
     if (!preGeneratedLightningManifestPromise) {
-      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.88')
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.89')
         .then(response => {
           if (!response.ok)
             throw new Error(`Lightning artwork manifest returned ${response.status}`);
@@ -13813,7 +13825,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
     if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
       throw new Error(`Missing pre-rendered lightning tile ${index}`);
-    const image = await loadImage(entry.image + '?v=2026-12-26.88');
+    const image = await loadImage(entry.image + '?v=2026-12-26.89');
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     let width = entry.width, height = entry.height;
     if (mobileArtwork || width > maxTexture || height > maxTexture) {
@@ -13895,7 +13907,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lightningGeneratorWorker;
     try {
-      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.88');
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.89');
     } catch (error) {
       lightningTextureFailures++;
       lightningTextureLastStart = performance.now() + 6000;
@@ -18269,7 +18281,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.88');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.89');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
