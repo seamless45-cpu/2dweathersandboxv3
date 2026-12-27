@@ -193,9 +193,13 @@ check('the round-8 download gate is untouched', () => {
     'the strike readback must still defer on a busy GPU');
 });
 
-check('a strike still forces bloom and still sounds, shakes and damages', () => {
-  assert(/lightningActiveForFrame \|\|/.test(/const bloomForcedActive = [^;]+;/.exec(app)[0]),
-    'a strike must still force the full bloom pyramid');
+check('a strike keeps its glow and its sound, shake and damage feedback', () => {
+  assert(/const lightningStateNeeded = !SETUP_MODE && \(lightningActiveForFrame \|\| lightningCoverageHeldForFrame\);/.test(app),
+    'a live strike retains the scene and its bounded lightning bloom targets');
+  assert(!/lightningBloomParity/.test(app), 'the raw whole-scene bloom regression must stay removed');
+  assert(/if \(!SETUP_MODE && guiControls\.bloomEnabled\) \{/.test(app),
+    'the shared bloom setting still gates the pyramid');
+  assert(!/const bloomForcedActive/.test(app), 'no lightning-forced pyramid remains');
   assert(/soundSystem\.soundThunder\(/.test(app));
   assert(/triggerOrdinaryLightningCameraShake\(/.test(app));
   assert(/damagePowerLinesFromStrike\(/.test(app));

@@ -31,6 +31,8 @@ uniform bool windPushSetTemperature;
 uniform float windPushAirTemperatureC;
 uniform bool windPushSetHumidity;
 uniform float windPushRelativeHumidity;
+uniform float windPushVerticalVelocity;
+uniform float windPushVapor;
 uniform float windPushWidth;
 uniform float windPushDepth;
 uniform vec2 userInputMove;  // moveX  moveY
@@ -410,6 +412,21 @@ void main()
       }
     } else if (userInputType == 5) { // wind push
       base.x = windPushVelocity * windPushDirection;
+      // Optional vertical wind and vapor make the same brush useful for a
+      // sustained updraft/downdraft or a moist plume. Both default to zero,
+      // preserving the original horizontal-only Wind Push behavior.
+      if (wall[DISTANCE] != 0) {
+        // A non-zero vertical setting is a sustained target, just like the
+        // horizontal Wind Push velocity. Adding it every iteration would
+        // accumulate without bound. Zero keeps the original horizontal-only
+        // brush behavior and leaves the existing vertical flow untouched.
+        if (windPushVerticalVelocity != 0.0)
+          base.y = windPushVerticalVelocity;
+        if (windPushVapor > 0.0) {
+          water[TOTAL] = max(water[TOTAL] + windPushVapor * 0.0006, 0.0);
+          water[CLOUD] = min(water[CLOUD], water[TOTAL]);
+        }
+      }
       if (windPushSetTemperature)
         base[TEMPERATURE] = realToPotentialT(CtoK(windPushAirTemperatureC));
       if (windPushSetHumidity) {

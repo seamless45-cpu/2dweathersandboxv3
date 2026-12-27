@@ -21,10 +21,13 @@ assert(/const lightningCoverageHeldForFrame = lightningCoverageHold > 0;\s*\n\s*
   'the current frame must consume the hold before it drains');
 assert(/const lightningStateNeeded = !SETUP_MODE && \(lightningActiveForFrame \|\| lightningCoverageHeldForFrame\)/.test(app),
   'the scene must continue using the held state to avoid attachment flapping');
-assert(/const skipLightningBloomFrame = lightningActiveForFrame && \(frameNum % 2 === 1\) && lightningBloomCacheValid;/.test(app),
-  'this tail-only change must not alter the active strike bloom cadence');
-assert(/lightningActiveForFrame \|\|/.test((app.match(/const bloomForcedActive = [^;]+;/) || [''])[0]),
-  'lightning must still force its immediate bloom update');
+
+// The tail remains bounded, while the shared bloom pyramid is still governed
+// by the user's Bloom setting and the bright-pixel query, not forced by a strike.
+assert.match(app,/const pyramidAge = bloomPyramidFrameNum < 0 \? Infinity : frameNum - bloomPyramidFrameNum;/);
+assert.match(app,/if \(!SETUP_MODE && guiControls\.bloomEnabled\) \{/);
+assert.doesNotMatch(app,/const skipLightningBloomFrame|const bloomForcedActive/,
+  'the rejected alternate-frame cache and lightning-forced pyramid are not restored');
 
 // At the phone report's ~11 rendered frames/s, cutting the quiet tail from seven
 // to four frames removes up to ~0.27 s of MRT rendering after each last-active answer.
@@ -32,4 +35,4 @@ const oldTailSeconds = 7 / 11;
 const newTailSeconds = hold / 11;
 assert(newTailSeconds < oldTailSeconds * 0.6,
   'one cycle should nearly halve the inactive coverage tail');
-console.log('Lightning coverage tail is bounded to one probe cycle without changing live-strike bloom.');
+console.log('Lightning coverage tail is bounded to one probe cycle; shared bloom remains query- and setting-gated.');

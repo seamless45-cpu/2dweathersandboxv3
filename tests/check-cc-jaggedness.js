@@ -56,7 +56,9 @@ check('fractalLateralJagDeriv mirrors the helper (same frequencies, carries the 
 
 const ordinaryCg = shader.slice(shader.indexOf('vec3 displayLightning('), shader.indexOf('vec3 displayFlash('));
 check('ordinary CG samples the original artwork without the added warp',
-  !/fractalLateralJag/.test(ordinaryCg) && /textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\)/.test(ordinaryCg));
+  !/fractalLateralJag/.test(ordinaryCg) &&
+  /vec2 artwork = textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.rg;/.test(ordinaryCg) &&
+  /float trunk = boltTrunkCoverage\(artwork\.r, gradX, gradY\);/.test(ordinaryCg));
 
 /* ------------------------------------------- IC / +IC network warps */
 

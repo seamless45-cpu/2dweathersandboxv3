@@ -32,7 +32,9 @@ for (const [index, tile] of manifest.tiles.entries()) {
 }
 assert.strictEqual(hashes.size, 2, 'the two artwork tiles must be distinct');
 
-assert(app.includes("fetch('resources/lightning/artwork.json?v=2026-12-21.87')"));
+const buildVersion = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8')
+  .match(/const VERSION = '([^']+)'/)[1];
+assert(app.includes(`fetch('resources/lightning/artwork.json?v=${buildVersion}')`));
 assert(app.includes('loadPreGeneratedLightningArtwork(job.index)'));
 assert(app.includes('generateLightningTexture(job.index, artwork)'));
 assert(app.includes('startLegacyLightningTextureWorker(job, finish)'),

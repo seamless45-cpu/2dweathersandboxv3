@@ -23,7 +23,7 @@ check('intro background has a slow multistage live transition and honors reduced
   /prefers-reduced-motion: reduce/.test(html));
 check('loading bar is restored to the simple green strip with black task caption',
   /backgroundColor: 'green'/.test(loader) && /backgroundColor: 'black'/.test(loader) &&
-  /position: 'fixed', top: '40vh'/.test(loader) && /aria-valuenow/.test(loader));
+  /position: 'absolute'/.test(loader) && /marginTop: '400px'/.test(loader) && /aria-valuenow/.test(loader));
 check('HUD is flat and neutral, with no neon rainbow override',
   !/@keyframes rainbowHudGlow/.test(html) && !/@keyframes rainbowTextGlow/.test(html) &&
   !/box-shadow: 0 0 0 1px/.test(html) && /\.simulation-clock/.test(html) &&
@@ -32,9 +32,10 @@ check('HUD is flat and neutral, with no neon rainbow override',
 check('loading progress uses the neutral green strip and black caption',
   !/#loadingScreen > div:first-child/.test(html) && !/@keyframes loadingRainbow/.test(html) &&
   /backgroundColor: 'green'/.test(app) && /backgroundColor: 'black'/.test(app));
-check('loading strip stays viewport-visible over the canvas during startup',
-  /position: 'fixed', top: '40vh'/.test(app) && /zIndex: '20000'/.test(app) &&
-  /#mainCanvas/.test(html));
+check('loading strip uses the upstream absolute placement above the canvas',
+  /position: 'absolute'/.test(app) && /marginTop: '400px'/.test(app) &&
+  /zIndex: '2'/.test(app) && /#mainCanvas/.test(html) &&
+  !/position: 'fixed', top: '40vh'/.test(app));
 check('wind speed and direction are available as additional diagnostic display modes',
   /'DISP_WINDSPEED'/.test(app) && /'DISP_WINDDIRECTION'/.test(app) &&
   /quantityIndex == 4/.test(fs.readFileSync(path.join(root, 'shaders/fragment/universalDisplayShader.frag'), 'utf8')) &&

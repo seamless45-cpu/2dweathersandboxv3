@@ -7,7 +7,7 @@ const location = fs.readFileSync('shaders/fragment/lightningLocationShader.frag'
 const ground = display.slice(display.indexOf('vec3 displayLightning('),display.indexOf('vec3 displayFlash('));
 // Coverage comes from the red channel, which the worker cut at 0.95 before filtering, so
 // mips average the channel instead of erasing it. (Niels747 reads level 0 only, which aliases.)
-assert.match(ground,/float trunk = boltTrunkCoverage\(textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\);/);
+assert.match(ground,/float trunk = boltTrunkCoverage\(artwork\.r, gradX, gradY\);/);
 // Forks alone are read at level 0: they are thinner and dimmer than the cut.
 assert.equal((ground.match(/textureLod\(lightningTex/g)||[]).length,1);
 assert.match(ground,/float forks = clamp\(\(texel\.g - texel\.r - threshold\)/);

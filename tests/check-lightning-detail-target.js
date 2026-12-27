@@ -113,4 +113,5 @@ const bright = fs.readFileSync('shaders/fragment/isolateBrightPartsShader.frag',
 assert.match(bright, /uniform bool lightningDetailEnabled/);
 assert.match(bright, /lightning = detailChannel/);
 assert.doesNotMatch(app + display + vertex + post + bright, /lightningBloomParity/);
+assert.doesNotMatch(bright, /if \(lightningDetailEnabled\)\s*\n\s*lightningDetailEnabled = 0/);
 console.log('Lightning-only detail target lifecycle, bounds gate, composite and fallback checks passed');

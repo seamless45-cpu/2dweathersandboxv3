@@ -23,6 +23,12 @@ float realTemp;
 uniform sampler2D baseTex;
 uniform sampler2D waterTex;
 uniform sampler2D lightningDataTex;
+// The persistent microburst table is shared with boundaryShader.frag. It lets
+// a placed microburst release real droplets even when cloud precipitation is
+// disabled; it is not just a visual rain overlay.
+uniform sampler2D severeWeatherDataTex;
+uniform int severeWeatherCount;
+uniform bool severeWeatherWrapHorizontally;
 
 uniform vec2 resolution;
 uniform vec2 texelSize;
@@ -68,6 +74,32 @@ uniform float simHeightM;           // simulation column height in meters
 uniform float secondsPerIteration;  // 0.288 s per simulation iteration
 
 #include "common.glsl"
+
+// Return the strongest microburst rain mask at a normalized position. The
+// geometry matches the downdraft/outflow column in boundaryShader.frag so the
+// droplets and the cooling/velocity forcing occupy the same air.
+float microburstRainMask(vec2 p)
+{
+  float mask = 0.0;
+  for (int swIndex = 0; swIndex < severeWeatherCount; swIndex++) {
+    vec4 swInfo = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2, 0), 0);
+    vec4 swMeta = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2 + 1, 0), 0);
+    if (swMeta.x < 0.5 || abs(swMeta.w) < 0.00001)
+      continue;
+    float dx = p.x - swInfo.x;
+    if (severeWeatherWrapHorizontally)
+      dx = mod(dx + 0.5, 1.0) - 0.5;
+    float nx = dx * resolution.x / max(swInfo.z * resolution.x, 1.0);
+    if (abs(nx) >= 1.0 || p.y < swMeta.z - 0.5 / resolution.y || p.y > swMeta.y + 0.5 / resolution.y)
+      continue;
+    float vertical = clamp((p.y - swMeta.z) / max(swMeta.y - swMeta.z, 0.0001), 0.0, 1.0);
+    float radial = 1.0 - smoothstep(0.35, 1.0, abs(nx));
+    float verticalMask = smoothstep(0.0, 0.12, vertical) *
+                         (1.0 - smoothstep(0.82, 1.0, vertical));
+    mask = max(mask, radial * verticalMask);
+  }
+  return mask;
+}
 
 vec2 newPos;
 vec2 newMass;
@@ -116,7 +148,10 @@ void main()
     // spawn. Avoid the second random texture fetch and temperature work; the
     // brush can override cloud requirements, so it keeps the full path.
     water = texture(waterTex, texCoord);
-    if (precipBrushActive != 1 && water[CLOUD] <= min(aboveZeroThreshold, subZeroThreshold)) {
+    float severeRainMask = microburstRainMask(texCoord);
+    float severeRainRoll = random2d(vec2(mass[WATER] * 1.71 + 3.3, mass[ICE] * 2.13 + iterNum * 0.77));
+    bool severeRain = severeRainMask > 0.0 && severeRainRoll < severeRainMask * 0.08;
+    if (precipBrushActive != 1 && !severeRain && water[CLOUD] <= min(aboveZeroThreshold, subZeroThreshold)) {
       gl_PointSize = 1.0;
       feedback[MASS] = 1.0;
       gl_Position = compactFeedback ? vec4(2.0, 2.0, 0.0, 1.0) :
@@ -139,6 +174,7 @@ void main()
     // falls as snow, the rest as rain. Painted droplets never write the
     // lightning feedback, so the tool cannot stack strikes into dense clouds.
     bool painted = false;
+    bool severeBurst = severeRain && water[TOTAL] < 1000. && base[TEMPERATURE] < 500.;
     if (precipBrushActive == 1 && water[TOTAL] < 1000. && base[TEMPERATURE] < 500. && precipBrush.w > 0.0) {
       float brushDx = precipBrushWrap ? absHorizontalDist(precipBrush.x, texCoord.x) : abs(precipBrush.x - texCoord.x);
       vec2 brushVec = vec2(brushDx, precipBrush.y - texCoord.y);
@@ -154,7 +190,7 @@ void main()
 
 #define initalMass 0.15                             // 0.05 initial droplet mass
     float threshold;                                // minimal cloudwater before precipitation develops
-    if (painted) {
+    if (painted || severeBurst) {
       spawned = true;
       newPos = vec2((texCoord.x - 0.5) * 2., (texCoord.y - 0.5) * 2.); // convert texture coordinate (0 to 1) to position (-1 to 1)
       if (realTemp < CtoK(0.0)) {                  // below 0 C
