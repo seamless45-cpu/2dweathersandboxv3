@@ -4627,8 +4627,8 @@ class LoadingBar
     this.#screen.appendChild(this.#underBar);
     Object.assign(this.#screen.style, {
       width: '100%', height: '100px', color: 'white', textAlign: 'center',
-      lineHeight: '50px', backgroundColor: 'gray', marginTop: '400px',
-      position: 'absolute', left: '0', zIndex: '2',
+      lineHeight: '50px', backgroundColor: 'gray', marginTop: '0',
+      position: 'fixed', top: '40vh', left: '0', zIndex: '20000',
     });
     Object.assign(this.#bar.style, {height: '50px', backgroundColor: 'green', fontSize: '20px'});
     Object.assign(this.#underBar.style, {width: '100%', height: '50px', backgroundColor: 'black'});
