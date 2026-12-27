@@ -23,5 +23,12 @@ assert.match(illumination, /texelFetch\(lightningActiveTex, ivec2\(0, 0\), 0\)/,
 assert.match(worker, /'\.\/shaders\/fragment\/lightningIlluminationShader\.frag'/, 'the shader is available to offline installs');
 assert.match(app, /ensureLightningIlluminationTarget\(hdrFBO \|\| sceneHdrFBO\)/,
   'the illumination cache must follow the stable ordinary HDR target, not alternate sizes on every strike');
+assert.match(scene, /vec3 lightningIlluminationTint = look\.rgb/);
+assert.match(scene, /onLight \+= lightningIlluminationTint \* lightningOnLight/);
+assert.match(scene, /texture\(lightningIlluminationTex,[\s\S]*?\)\.rgb/);
+assert.match(illumination, /vec3 illumination = vec3\(0\.0\)/);
+assert.match(illumination, /vec3 strikeTint = planckBlackbody\(strikeKelvin\)/);
+assert.match(illumination, /illumination \+= strikeTint \* strikeLight/);
+assert.match(illumination, /illuminationOutput = vec4\(illumination, 1\.0\)/);
 
-console.log('Lightning illumination pass wiring and fallback checks passed.');
+console.log('Lightning RGB illumination pass, wiring and fallback checks passed.');

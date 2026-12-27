@@ -412,26 +412,28 @@ float fractalLateralJagDeriv(float t, float spanKm, float seed, float amp)
   return (0.58 * f1 * sgn1 + 0.28 * f2 * sgn2 + 0.13 * f3 * sgn3) * spanKm * amp * 4.0;
 }
 
-// Niels747's original linear-RGB lightning channel colour: the ordinary negative CG, and
-// what every geometry is built in before variantLook() gives its strike type its own.
+// Niels747's original linear-RGB artwork colour. Geometry functions still use
+// this as a radiance carrier; the completed strike is re-coloured below from
+// its cached Kelvin temperature, so this constant is not the final lightning hue.
 const vec3 upstreamLightningColor = vec3(0.70, 0.57, 1.0);
 
-// Channel colour (rgb, brightest component 1) and glow strength (a, next to an ordinary
-// negative CG) of each strike type. Negative discharges run cool and positive ones warm;
-// positive strokes carry more current, so they glow harder than their negative partners.
-// The short IC and CC arcs carry little light, so they need more of it in the glow to show
-// a halo at all; they still read far dimmer than any ground stroke.
-vec4 variantLook(bool isFlash, bool isPositiveIC, bool isCloudToCloud, bool isPositiveCC,
+// Channel colour (rgb, brightest linear component 1) and glow strength (a, next
+// to an ordinary negative CG). The caller supplies the strike's temperature;
+// the class only controls glow, preserving the established bloom behaviour.
+// Positive strokes carry more current and therefore glow harder, but their
+// colour still comes from the hot blackbody spectrum rather than a pink/gold tint.
+vec4 variantLook(float kelvin, bool isFlash, bool isPositiveIC, bool isCloudToCloud, bool isPositiveCC,
                  bool isGeneratorStrike, bool isExternalPositive, bool isSuperbolt, bool isHyperbolt)
 {
-  if (isHyperbolt) return vec4(1.00, 0.45, 0.30, 3.2);
-  if (isSuperbolt) return vec4(1.00, 0.74, 0.36, 1.9);
-  if (isExternalPositive) return vec4(1.00, 0.56, 0.62, 1.4);
-  if (isGeneratorStrike) return vec4(0.40, 0.88, 1.00, 0.85);
-  if (isCloudToCloud) return isPositiveCC ? vec4(1.00, 0.48, 0.84, 2.0) : vec4(0.40, 0.58, 1.00, 1.8);
-  if (isPositiveIC) return vec4(0.90, 0.48, 1.00, 1.6);
-  if (isFlash) return vec4(0.50, 0.76, 1.00, 1.5);
-  return vec4(upstreamLightningColor, 1.0);
+  vec3 channelColor = planckBlackbody(kelvin);
+  if (isHyperbolt) return vec4(channelColor, 3.2);
+  if (isSuperbolt) return vec4(channelColor, 1.9);
+  if (isExternalPositive) return vec4(channelColor, 1.4);
+  if (isGeneratorStrike) return vec4(channelColor, 0.85);
+  if (isCloudToCloud) return vec4(channelColor, isPositiveCC ? 2.0 : 1.8);
+  if (isPositiveIC) return vec4(channelColor, 1.6);
+  if (isFlash) return vec4(channelColor, 1.5);
+  return vec4(channelColor, 1.0);
 }
 
 // Keep the original channel radiance. The artwork's 100,000-unit return
@@ -1024,7 +1026,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
   // Every strike in the slot array is drawn until its own animation is over.
   // Slots are independent, so a new strike never truncates a running one.
   vec3 lightningBoltLight = vec3(0.0); // special discharge channels
-  vec3 upstreamGroundLight = vec3(0.0); // ordinary CG retains upstream radiance
+  vec3 upstreamGroundLight = vec3(0.0); // ordinary CG keeps its radiance with a new chromaticity
   float brightestStrike = 0.0;          // decides whose glow strength this pixel takes
 #ifndef DISABLE_LIGHTNING_DISPLAY
   // Quiet sky: six texelFetches across every scene pixel saved for free.
@@ -1084,7 +1086,15 @@ vec4 computeAirColor(vec2 bndFragCoord)
                         : isGeneratorStrike ? 0.6
                         : isCloudToCloud ? (isPositiveCC ? 0.4 : 0.85)
                         : isPositiveIC ? 0.45 : (isFlash ? 0.75 : 1.0);
-    vec3 lightningIlluminationTint = vec3(1.0);
+    // Row 3.w is computed once per strike by the state pass. The fallback is
+    // only for an older/incomplete state texture; it never becomes a per-frame
+    // random choice for a running strike.
+    vec4 strikeColorState = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
+    float strikeKelvin = strikeColorState.w > 0.0
+      ? strikeColorState.w : lightningStrikeTemperature(lightningData, lightningMeta);
+    vec4 look = variantLook(strikeKelvin, isFlash, isPositiveIC, isCloudToCloud, isPositiveCC,
+                            isGeneratorStrike, isExternalPositive, isSuperbolt, isHyperbolt);
+    vec3 lightningIlluminationTint = look.rgb;
     float strokeBrightnessMult = isHyperbolt ? 30.0 : 12.0;
     sampledStrikeCoverage = 0.0;
     sampledFork = false;
@@ -1134,11 +1144,10 @@ vec4 computeAirColor(vec2 bndFragCoord)
     float polarityGain = isExternalPositive ? 2.5 : ((isPositiveIC || isPositiveCC) ? (2.5 / 1.5) : 1.0);
     strikeChannel *= 2.0 * polarityGain;
 
-    // Ordinary CG already carries the upstream RGB. Other variants keep their
-    // geometry and take their type's colour at the same radiance.
+    // The artwork supplies HDR radiance with a unit-peak carrier colour. Replace
+    // only that carrier with the strike's blackbody chromaticity; its peak and
+    // all class/polarity gains remain unchanged.
     float strikePeak = max(strikeChannel.r, max(strikeChannel.g, strikeChannel.b));
-    vec4 look = variantLook(isFlash, isPositiveIC, isCloudToCloud, isPositiveCC,
-                            isGeneratorStrike, isExternalPositive, isSuperbolt, isHyperbolt);
     if (strikePeak > brightestStrike) {
       brightestStrike = strikePeak;
       lightningGlowGain = look.a;
@@ -1155,7 +1164,7 @@ vec4 computeAirColor(vec2 bndFragCoord)
                                     sampledFork ? boost : min(sampledTrunkGain, max(boost, 1.1)));
     }
     if (ordinaryCG)
-      upstreamGroundLight += strikeChannel;
+      upstreamGroundLight += look.rgb * max(strikePeak, 0.0);
     else
       lightningBoltLight += look.rgb * max(strikePeak, 0.0);
     }
@@ -1232,8 +1241,8 @@ vec4 computeAirColor(vec2 bndFragCoord)
 #else
     if (opacity != 0.0 || wall[VERT_DISTANCE] < 10 || rodCount > 0 || powerLineCount > 0)
 #endif
-      onLight += vec3(texture(lightningIlluminationTex,
-                               gl_FragCoord.xy * lightningIlluminationSceneTexelSize).r);
+      onLight += texture(lightningIlluminationTex,
+                         gl_FragCoord.xy * lightningIlluminationSceneTexelSize).rgb;
   }
 
   vec3 visibleLightning = displayLightningRadiance(lightningBoltLight / channelAttenuation);

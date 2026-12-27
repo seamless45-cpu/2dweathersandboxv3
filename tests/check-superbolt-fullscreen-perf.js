@@ -128,7 +128,7 @@ check('superbolts keep their brightness and lifetime',
   /const float superboltBrightnessMult = 12\.0;/.test(displayShader) &&
   /const float superboltDurationShorten = 0\.1;/.test(displayShader) &&
   /upstreamLightningColor,\s*lightningTime\)/.test(displayShader) &&
-  /vec3 lightningIlluminationTint = vec3\(1\.0\)/.test(displayShader) && /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(displayShader) &&
+  /vec3 lightningIlluminationTint = look\.rgb/.test(displayShader) && /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(displayShader) &&
   /lightningTime >= repeatPeriod \* flickers \+ \(2\.924 - strokeDurationShorten\)/.test(displayShader) &&
   /if \(isSuperbolt\)\s*\n\s*lightningOnLight \*= strokeBrightnessMult;/.test(displayShader));
 

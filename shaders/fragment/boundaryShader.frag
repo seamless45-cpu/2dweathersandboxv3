@@ -285,7 +285,7 @@ void main()
     base[VY] += gravityForce;
 
     // Persistent severe-weather injection. These are user-placed simulation
-    // events, not labels: relax the local flow toward a bounded target on each
+    // events, not labels: relax the local flow toward bounded targets on each
     // boundary iteration so a Derecho or microburst remains active without
     // accumulating unbounded velocity. Solid cells never enter this branch.
     if (severeWeatherCount > 0) {
@@ -301,52 +301,95 @@ void main()
         float swDxCells = swDx * resolution.x;
         float swRadiusX = max(swInfo.z * resolution.x, 1.0);
         float swNx = swDxCells / swRadiusX;
+        float swBottom = swMeta.z;
+        float swTop = swMeta.y;
+        if (texCoord.y < swBottom - 0.5 / resolution.y || texCoord.y > swTop + 0.5 / resolution.y)
+          continue;
+        float swDepth = max(swTop - swBottom, 0.0001);
+        float swVertical = clamp((texCoord.y - swBottom) / swDepth, 0.0, 1.0);
+        // A small coherent pulse keeps the persistent forcing alive without
+        // turning it into an unbounded source. It is shared by the rain mask.
+        float swPulse = 0.86 + 0.14 * sin(iterNum * 0.0017 + swInfo.x * 41.0);
+        float swCoolingMask = 0.0;
 
         if (swMeta.x < 0.5) {
-          // Derecho: a broad, sustained straight-line jet. The rear half has
-          // a gentle downdraft and the front half an updraft, providing the
-          // vertical wind shear that a horizontal Wind Push brush cannot make.
-          float swRadiusY = max(swInfo.w * resolution.y, 1.0);
-          float swNy = (texCoord.y - swInfo.y) * resolution.y / swRadiusY;
-          if (abs(swNx) >= 1.0 || abs(swNy) >= 1.0)
-            continue;
-          float swMask = (1.0 - smoothstep(0.55, 1.0, abs(swNx))) *
-                         (1.0 - smoothstep(0.55, 1.0, abs(swNy)));
-          float swDepth = max(swMeta.y - swMeta.z, 0.0001);
-          float swVertical = clamp((texCoord.y - swMeta.z) / swDepth, 0.0, 1.0);
-          float swJet = swMeta.w * (0.72 + 0.28 * sin(swVertical * PI));
-          base[VX] += (swJet - base[VX]) * swMask * 0.10;
-          float swPhase = clamp((swNx + 1.0) * 0.5, 0.0, 1.0);
-          float swVerticalTarget = (swPhase - 0.5) * 0.10 * swStrength;
-          base[VY] += (swVerticalTarget - base[VY]) * swMask * 0.08;
-        } else {
-          // Microburst: a rain-cooled descending column with divergent flow
-          // at the surface. The precipitation target is bounded, so repeated
-          // iterations do not create an infinite rain source.
-          float swBottom = swMeta.z;
-          float swTop = swMeta.y;
-          if (texCoord.y < swBottom - 0.5 / resolution.y || texCoord.y > swTop + 0.5 / resolution.y || abs(swNx) >= 1.0)
-            continue;
-          float swVertical = clamp((texCoord.y - swBottom) / max(swTop - swBottom, 0.0001), 0.0, 1.0);
-          float swRadial = 1.0 - smoothstep(0.35, 1.0, abs(swNx));
-          float swVerticalMask = smoothstep(0.0, 0.12, swVertical) *
-                                 (1.0 - smoothstep(0.82, 1.0, swVertical));
-          float swMask = swRadial * swVerticalMask;
-          base[VY] += (-swStrength - base[VY]) * swMask * 0.16;
+          // Derecho: a broad straight-line jet with a direction-aware leading
+          // gust front. The rear has a rain-cooled downdraft and the leading
+          // edge an updraft, giving vertical shear over the whole storm column.
+          float swDirection = swMeta.w < 0.0 ? -1.0 : 1.0;
+          float swAlong = swNx * swDirection;
+          float swHorizontal = 1.0 - smoothstep(0.55, 1.0, abs(swNx));
+          float swVerticalMask = smoothstep(0.0, 0.06, swVertical) *
+                                 (1.0 - smoothstep(0.88, 1.0, swVertical));
+          float swMask = swHorizontal * swVerticalMask * (abs(swNx) < 1.0 ? 1.0 : 0.0);
+          if (swMask > 0.0) {
+            float swFront = smoothstep(-0.35, 0.95, swAlong);
+            float swJet = swMeta.w * (0.72 + 0.28 * sin(swVertical * PI)) *
+                          (0.82 + 0.18 * swFront) * swPulse;
+            base[VX] += (swJet - base[VX]) * swMask * 0.12;
+            float swVerticalTarget = (swFront - 0.48) * 0.14 * swStrength * swPulse;
+            base[VY] += (swVerticalTarget - base[VY]) * swMask * 0.09;
+            float swRear = 1.0 - smoothstep(-0.10, 0.65, swAlong);
+            float swDowndraft = -swStrength * swRear *
+                                (1.0 - smoothstep(0.25, 0.95, swVertical)) * swPulse;
+            base[VY] += (swDowndraft - base[VY]) * swMask * 0.045;
+            float swRain = swMask * mix(0.55, 1.0, swFront) * swPulse;
+            water[PRECIPITATION] = max(water[PRECIPITATION], swRain * 0.24);
+            swCoolingMask = max(swCoolingMask, swRain * (0.35 + 0.65 * swRear));
+          }
 
+          // The damaging gust front reaches a little beyond the rain shaft.
+          // Its direction follows the signed Derecho jet, including left-moving
+          // events, instead of always treating the click's right side as front.
+          float swSurfaceDistance = (texCoord.y - swBottom) * resolution.y;
+          float swGustRadius = max(swRadiusX * 1.35, swRadiusX + 6.0);
+          float swGustNx = swDxCells / swGustRadius;
+          float swGustAlong = swGustNx * swDirection;
+          float swGustMask = (1.0 - smoothstep(0.55, 1.0, abs(swGustNx))) *
+                             smoothstep(0.05, 0.85, swGustAlong) *
+                             (1.0 - smoothstep(0.0, 7.0, swSurfaceDistance));
+          if (swGustMask > 0.0) {
+            float swGust = swDirection * swStrength *
+                           (0.72 + 0.28 * smoothstep(-0.35, 0.95, swGustAlong)) * swPulse;
+            base[VX] += (swGust - base[VX]) * swGustMask * 0.20;
+            swCoolingMask = max(swCoolingMask, swGustMask * 0.35);
+          }
+        } else {
+          // Microburst: a rain-cooled descending core with divergent flow at
+          // the surface. The outflow radius is deliberately larger than the
+          // downdraft radius, so the cold pool can spread beyond the rain shaft.
+          float swRadial = 1.0 - smoothstep(0.30, 1.0, abs(swNx));
+          float swVerticalMask = smoothstep(0.0, 0.06, swVertical) *
+                                 (1.0 - smoothstep(0.86, 1.0, swVertical));
+          float swMask = swRadial * swVerticalMask * (abs(swNx) < 1.0 ? 1.0 : 0.0);
+          if (swMask > 0.0) {
+            float swDowndraft = swStrength * (0.82 + 0.18 * (1.0 - swVertical)) * swPulse;
+            base[VY] += (-swDowndraft - base[VY]) * swMask * 0.18;
+            water[PRECIPITATION] = max(water[PRECIPITATION], swMask * 0.38 * swPulse);
+            swCoolingMask = max(swCoolingMask, swMask);
+          }
+
+          float swSurfaceDistance = (texCoord.y - swBottom) * resolution.y;
+          float swOutflowRadius = max(swRadiusX * 2.1, swRadiusX + 8.0);
+          float swOutflowNx = swDxCells / swOutflowRadius;
+          if (swSurfaceDistance < 8.0 && abs(swOutflowNx) < 1.0) {
+            float swOutflowMask = (1.0 - smoothstep(0.0, 8.0, swSurfaceDistance)) *
+                                  (1.0 - smoothstep(0.25, 1.0, abs(swOutflowNx)));
+            float swOutflow = sign(swDxCells) * swStrength *
+                              (0.48 + 0.22 * (1.0 - abs(swOutflowNx))) * swPulse;
+            base[VX] += (swOutflow - base[VX]) * swOutflowMask * 0.22;
+            swCoolingMask = max(swCoolingMask, swOutflowMask * 0.55);
+          }
+        }
+
+        // Evaporative cooling is bounded per iteration and only applies to
+        // subsaturated air. It is shared by the downdraft and its cold pool.
+        if (swCoolingMask > 0.0) {
           float swRealTemp = potentialToRealT(base[TEMPERATURE]);
           if (swRealTemp > 273.15) {
             float swSatCapacity = maxWater(swRealTemp);
             float swSubsat = clamp((swSatCapacity - water[TOTAL]) / max(swSatCapacity, 0.001), 0.0, 1.0);
-            base[TEMPERATURE] -= min(0.018 * swMask * swSubsat, 0.020);
-          }
-          water[PRECIPITATION] = max(water[PRECIPITATION], swMask * 0.32);
-
-          float swSurfaceDistance = (texCoord.y - swBottom) * resolution.y;
-          if (swSurfaceDistance < 5.0) {
-            float swOutflowMask = (1.0 - smoothstep(0.0, 5.0, swSurfaceDistance)) * swRadial;
-            float swOutflow = sign(swDxCells) * swStrength * 0.42;
-            base[VX] += (swOutflow - base[VX]) * swOutflowMask * 0.18;
+            base[TEMPERATURE] -= min(0.020 * swCoolingMask * swSubsat, 0.024);
           }
         }
       }
@@ -600,36 +643,23 @@ void main()
         float funnelSizeParam = i == 0 ? tornadoFunnelSizes.x
                               : (i == 1 ? tornadoFunnelSizes.y
                               : (i == 2 ? tornadoFunnelSizes.z : tornadoFunnelSizes.w));
-        float growth;
-        if (funnelSizeParam > 0.0) {
-          float activeShape = smoothstep(0.02, 0.14, clamp(strength, 0.0, 1.0));
-          growth = mix(0.18 * funnelSizeParam, clamp(funnelSizeParam, 0.08, 1.0), activeShape);
-        } else {
-          growth = smoothstep(0.15, 0.85, clamp(strength, 0.0, 1.0));
-        }
+        // One shared morphology calculation drives the boundary wind, the
+        // surface damage profile and the damage rating. The geometry already
+        // includes the vorticity size boost; local condensate can widen the
+        // visible funnel without changing the CPU's independent size slot.
+        vec4 funnelGeometry = tornadoFunnelGeometry(strength, funnelSizeParam, vorticity);
+        float vortStrengthMult = funnelGeometry.w;
         float heightT = clamp(dyCells / columnCells, 0.0, 1.0);
-        float vortFactor = clamp(vorticity / 0.005, 0.0, 4.0);
-        float vortSizeBoost = vortFactor <= 1.0
-          ? mix(0.82, 1.0, vortFactor)
-          : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
-        float vortStrengthMult = vortFactor <= 1.0
-          ? mix(0.85, 1.0, vortFactor)
-          : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
         float realTemp = potentialToRealT(base[TEMPERATURE]);
         float satCapacity = maxWater(realTemp);
         float dryness = clamp((water[TOTAL] - 0.90 * satCapacity) / max(0.60 * satCapacity, 1e-3), 0.0, 1.0);
         float condensationScale = 1.0 + 0.35 * max(dryness, smoothstep(0.45, 2.2, water[CLOUD]));
-        float funnelSizeScale = vortSizeBoost * condensationScale;
-        float baseCoreRadius = (funnelSizeParam > 0.0
-          ? mix(2.2, 7.2, growth)
-          : mix(1.4, 5.0, growth)) * funnelSizeScale;
+        float baseCoreRadius = funnelGeometry.y * condensationScale;
         float taper = funnelSizeParam > 0.0
           ? mix(0.78, 1.35, smoothstep(0.0, 0.85, heightT))
           : mix(0.86, 1.30, smoothstep(0.0, 0.85, heightT));
         float coreRadius = baseCoreRadius * taper;
-        float influenceCells = (funnelSizeParam > 0.0
-          ? mix(6.5, 15.0, growth)
-          : mix(5.2, 11.3, growth)) * funnelSizeScale;
+        float influenceCells = funnelGeometry.z * condensationScale;
         // The damaging wind footprint is wider than the condensation funnel.
         // Fade smoothly through an outer skirt instead of cutting off at a flat
         // radius; wind remains the only tornado-generated surface effect.

@@ -33,8 +33,10 @@ uniform float mphPerRaw;
 
 out vec4 damageOut;
 
-// Search reach in cells. Must cover the largest funnel influence (about 22 cells).
-#define DAMAGE_REACH 24
+// The shared morphology helper determines the actual reach for each slot.
+// The cap is only a malformed-uniform safeguard; normal funnels need at most
+// about 24 cells, including the surface-taper margin.
+#define MAX_DAMAGE_REACH 64
 
 void main()
 {
@@ -49,6 +51,8 @@ void main()
                : (slot == 1 ? tornadoFunnelSizes.y
                : (slot == 2 ? tornadoFunnelSizes.z : tornadoFunnelSizes.w));
   float windScale = mphPerRaw > 0.0 ? mphPerRaw : 311.0;
+  vec4 funnelGeometry = tornadoFunnelGeometry(t.z, fParam, vorticity);
+  int damageReach = min(MAX_DAMAGE_REACH, int(ceil(funnelGeometry.z + 2.0)));
   int W = int(resolution.x);
   int H = int(resolution.y);
   int baseCol = int(floor(t.x * resolution.x));
@@ -60,7 +64,7 @@ void main()
 
   // Trees and buildings: the surface band around the funnel's root. Rows from
   // one below the root (the ground row) up through the canopy.
-  for (int dx = -DAMAGE_REACH; dx <= DAMAGE_REACH; dx++) {
+  for (int dx = -damageReach; dx <= damageReach; dx++) {
     int col = baseCol + dx;
     if (tornadoWrapHorizontally) {
       col = ((col % W) + W) % W;

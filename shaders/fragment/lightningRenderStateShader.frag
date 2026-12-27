@@ -252,8 +252,6 @@ void main()
     bool isPositiveCC = isCloudToCloud && lightningMeta.y >= 2.5;
     bool isSuperbolt = isExternalPositive && lightningMeta.w >= 0.5;
     bool isHyperbolt = isExternalPositive && lightningMeta.w >= 1.5;
-    // Upstream lights its surroundings neutrally, not with a variant tint.
-    vec3 lightningIlluminationTint = vec3(1.0);
     const float superboltBrightnessMult = 12.0;
     const float superboltDurationShorten = 0.1;
     const float hyperboltBrightnessMult = 30.0; // 2.5x a superbolt
@@ -297,7 +295,10 @@ void main()
     }
     // Rows 0–1 retain the exact timeline. Rows 2–3 cache the seeded IC, CC and
     // generator shape parameters, which depend on the strike, not the pixel.
+    // Row 3.w also caches the strike's Kelvin temperature; rows 0–4 are float32,
+    // so the display and illumination passes can share it without per-pixel hashes.
     // Row 4 caches a conservative channel AABB for full-screen culling.
+    float lightningKelvin = lightningStrikeTemperature(lightningData, lightningMeta);
     int row = int(gl_FragCoord.y);
     if (row == 0) {
       stateOutput = vec4(lightningTime, currentLightningIntensity, effectiveLightningTime, 1.0);
@@ -332,7 +333,7 @@ void main()
       }
       float bow = (seed < 0.5 ? -1.0 : 1.0) * mix(0.65, 1.05, shape);
       float skew = mix(-0.65, 0.65, seed);
-      stateOutput = row == 2 ? vec4(seed, shape, axis) : vec4(bow, skew, 0.0, 0.0);
+      stateOutput = row == 2 ? vec4(seed, shape, axis) : vec4(bow, skew, 0.0, lightningKelvin);
     } else if (isGeneratorStrike) {
       // Lightning generator: cloud source (meta.x, data.y) arches down to the
       // rod tip (data.x, tipY in metaRawZ). Seed/shape from both endpoints.
@@ -343,6 +344,10 @@ void main()
       float shape = random2d(vec2(targetPos.y * 61.1 + 11.7, originPos.x * 47.9 + 8.3));
       float bow = (seed < 0.5 ? -1.0 : 1.0) * mix(0.30, 0.62, shape); // a shorter, stiffer arc
       float skew = mix(-0.35, 0.35, seed);
-      stateOutput = row == 2 ? vec4(seed, shape, vec2(0.0)) : vec4(bow, skew, 0.0, 0.0);
+      stateOutput = row == 2 ? vec4(seed, shape, vec2(0.0)) : vec4(bow, skew, 0.0, lightningKelvin);
+    } else if (row == 2 || row == 3) {
+      // Ordinary CG and external positive strikes have no cloud-shape row.
+      // Keep row 3.w as their temperature cache too.
+      stateOutput = vec4(0.0, 0.0, 0.0, lightningKelvin);
     }
 }

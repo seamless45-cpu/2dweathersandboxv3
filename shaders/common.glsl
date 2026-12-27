@@ -10,6 +10,37 @@ precision highp isampler2D;
 // violent funnels (about 185 mph at 40 m cells) well inside the stable range.
 #define TORNADO_MAX_WIND_RAW 0.60
 
+// Vorticity changes both the circulation and its spatial scale. Keep these
+// two factors together so the boundary forcing, surface wind and damage pass
+// cannot accidentally apply different size boosts.
+vec2 tornadoVorticityScaling(float vort)
+{
+  float vortFactor = clamp(vort / 0.005, 0.0, 4.0);
+  float sizeBoost = vortFactor <= 1.0
+    ? mix(0.82, 1.0, vortFactor)
+    : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
+  float strengthMult = vortFactor <= 1.0
+    ? mix(0.85, 1.0, vortFactor)
+    : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
+  return vec2(sizeBoost, strengthMult);
+}
+
+// Shared funnel morphology: x = growth, y = unscaled core radius, z =
+// unscaled wind influence radius, w = vorticity strength multiplier. A zero
+// funnelSizeParam is the legacy strength-driven standalone-shader fallback;
+// normal app slots always upload their independent morphology width.
+vec4 tornadoFunnelGeometry(float strength, float funnelSizeParam, float vort)
+{
+  float s = clamp(strength, 0.0, 1.0);
+  vec2 scaling = tornadoVorticityScaling(vort);
+  float growth = funnelSizeParam > 0.0
+    ? mix(0.18 * funnelSizeParam, clamp(funnelSizeParam, 0.08, 1.0), smoothstep(0.02, 0.14, s))
+    : smoothstep(0.15, 0.85, s);
+  float baseCore = (funnelSizeParam > 0.0 ? mix(2.2, 7.2, growth) : mix(1.4, 5.0, growth)) * scaling.x;
+  float influence = (funnelSizeParam > 0.0 ? mix(6.5, 15.0, growth) : mix(5.2, 11.3, growth)) * scaling.x;
+  return vec4(growth, baseCore, influence, scaling.y);
+}
+
 // Surface wind of one funnel at horizontal distance rCells from its axis, in raw
 // velocity units. This is the Rankine tangential profile the boundary forcing
 // uses, evaluated at the ground and with the same funnel-size and vorticity
@@ -17,23 +48,12 @@ precision highp isampler2D;
 // the damage rating reads are one and the same. Returns 0 outside the funnel.
 float tornadoSurfaceRaw(float strength, float rCells, float funnelSizeParam, float vort)
 {
-  float s = clamp(strength, 0.0, 1.0);
-  float vortFactor = clamp(vort / 0.005, 0.0, 4.0);
-  float vortSizeBoost = vortFactor <= 1.0
-    ? mix(0.82, 1.0, vortFactor)
-    : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
-  float vortStrengthMult = vortFactor <= 1.0
-    ? mix(0.85, 1.0, vortFactor)
-    : mix(1.0, 1.45, clamp((vortFactor - 1.0) / 3.0, 0.0, 1.0));
-  float growth = funnelSizeParam > 0.0
-    ? mix(0.18 * funnelSizeParam, clamp(funnelSizeParam, 0.08, 1.0), smoothstep(0.02, 0.14, s))
-    : smoothstep(0.15, 0.85, s);
-  float baseCore = (funnelSizeParam > 0.0 ? mix(2.2, 7.2, growth) : mix(1.4, 5.0, growth)) * vortSizeBoost;
-  float influence = (funnelSizeParam > 0.0 ? mix(6.5, 15.0, growth) : mix(5.2, 11.3, growth)) * vortSizeBoost;
+  vec4 geometry = tornadoFunnelGeometry(strength, funnelSizeParam, vort);
+  float influence = geometry.z;
   if (rCells > influence)
     return 0.0;
-  float coreRadius = baseCore * (funnelSizeParam > 0.0 ? 0.78 : 0.86); // surface taper
-  float vmax = strength * vortStrengthMult;
+  float coreRadius = geometry.y * (funnelSizeParam > 0.0 ? 0.78 : 0.86); // surface taper
+  float vmax = strength * geometry.w;
   float v = vmax * (rCells < coreRadius ? rCells / coreRadius : coreRadius / max(rCells, coreRadius));
   return min(v * 0.85, TORNADO_MAX_WIND_RAW); // 0.85: the radial inflow speed at the ground
 }
@@ -276,6 +296,80 @@ float random2d(vec2 s)
 
   float r2 = uintBitsToFloat(h);
   return mod(r2, 1.0);
+}
+
+// A stable, strike-specific channel temperature. The values are the hot-channel
+// temperatures used by the original discharge model, with a small seeded
+// corridor so two strikes do not have identical colour. Positive polarity and
+// larger discharges run hotter; they do not get an arbitrary red/pink tint.
+float lightningStrikeTemperature(vec4 strike, vec4 meta)
+{
+  bool isFlash = strike[INTENSITY] <= LIGHTNING_IC_MAX_INTENSITY;
+  bool isPositiveIC = isFlash && meta.y >= 3.5;
+  bool isGeneratorStrike = abs(meta.y - 7.0) < 0.25;
+  bool isExternalPositive = !isFlash && abs(meta.y - 1.0) < 0.25 && !isGeneratorStrike;
+  bool isCloudToCloud = !isFlash && meta.y >= 1.5 && !isGeneratorStrike;
+  bool isPositiveCC = isCloudToCloud && meta.y >= 2.5;
+  bool isSuperbolt = isExternalPositive && meta.w >= 0.5;
+  bool isHyperbolt = isExternalPositive && meta.w >= 1.5;
+
+  if (isHyperbolt)
+    return 720000.0; // nominal fictional hyperbolt temperature, kept explicit
+
+  float baseKelvin = 30000.0;
+  float spread = 5000.0;
+  if (isSuperbolt) {
+    baseKelvin = 52000.0;
+    spread = 4000.0;
+  } else if (isExternalPositive) {
+    baseKelvin = 34000.0;
+    spread = 4000.0;
+  } else if (isCloudToCloud) {
+    baseKelvin = isPositiveCC ? 38000.0 : 26000.0;
+    spread = 6000.0;
+  } else if (isGeneratorStrike) {
+    baseKelvin = 30000.0;
+    spread = 4000.0;
+  } else if (isPositiveIC) {
+    baseKelvin = 35000.0;
+    spread = 6000.0;
+  } else if (isFlash) {
+    baseKelvin = 25000.0;
+    spread = 6000.0;
+  }
+  float roll = random2d(vec2(strike.x * 37.7 + strike.y * 13.3,
+                             meta.x * 29.1 + strike.y * 17.7));
+  return baseKelvin + (roll - 0.5) * spread;
+}
+
+// Tanner Helland's blackbody fit, converted from sRGB to linear RGB and
+// normalized by the largest linear component. Normalizing blue alone (the old
+// implementation) lets red exceed one at warm temperatures and makes the HDR
+// core wash out. Normalizing the maximum preserves a unit radiance peak while
+// retaining the temperature's actual chromaticity, including deep blue at hot
+// lightning temperatures.
+vec3 planckBlackbody(float kelvin)
+{
+  if (isnan(kelvin) || isinf(kelvin))
+    kelvin = 30000.0;
+  float t = clamp(kelvin, 1000.0, 720000.0) / 100.0;
+  vec3 rgb;
+  if (t <= 66.0) {
+    rgb.r = 255.0;
+    rgb.g = 99.4708025861 * log(t) - 161.1195681661;
+    if (t <= 19.0)
+      rgb.b = 0.0;
+    else
+      rgb.b = 138.5177312231 * log(t - 10.0) - 305.0447927307;
+  } else {
+    rgb.r = 329.698727446 * pow(t - 60.0, -0.1332047592);
+    rgb.g = 288.1221695283 * pow(t - 60.0, -0.0755148492);
+    rgb.b = 255.0;
+  }
+  rgb = clamp(rgb / 255.0, 0.0, 1.0);
+  vec3 linearRgb = pow(rgb, vec3(2.2));
+  float peak = max(linearRgb.r, max(linearRgb.g, linearRgb.b));
+  return linearRgb / max(peak, 1e-4);
 }
 
 // How many times a strike re-fires, from the strike's own slot data.
