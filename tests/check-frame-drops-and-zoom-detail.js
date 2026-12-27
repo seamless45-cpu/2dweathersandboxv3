@@ -123,7 +123,7 @@ check('the 1 Hz performance readout runs in idle time, not in a frame budget', (
 check('the original artwork is sampled once, pre-thresholded, without zoom-only reconstruction work', () => {
   assert(!/boltCloseUpCoverage|boltDetailNoise|boltDetailHash|boltDetailNoiseTex/.test(shader),
     'the non-upstream close-up path and its per-pixel work must stay removed');
-  assert(/float trunk = boltTrunkCoverage\(textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\);/.test(shader),
+  assert(/float trunk = boltTrunkCoverage\(artwork\.r, gradX, gradY\);/.test(shader),
     'return coverage must come from the pre-cut red channel: mipmapping green first blanks the stroke');
   assert(!/leaderFootprint|leaderScale/.test(shader) && (shader.match(/textureLod\(lightningTex/g) || []).length === 1,
     'the trunk is never point sampled (dots when minified); only the leader forks are');

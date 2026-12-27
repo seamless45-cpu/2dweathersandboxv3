@@ -676,6 +676,10 @@ const guiControls_default = {
   windPushAirTemperatureC : 15,
   windPushSetHumidity : false,
   windPushRelativeHumidity : 60,
+  windPushVerticalStrengthMph : 0,
+  windPushVapor : 0,
+  derechoStrengthMph : 120,
+  microburstStrengthMph : 80,
   allowCaves : true,
   showGraph : false,
   realDewPoint : false, // show real dew point in graph, instead of dew point with cloud water included
@@ -2069,8 +2073,6 @@ class FBO // wraps texture, frambuffer and info in one
   {
     gl.deleteFramebuffer(this.frameBuffer);
     gl.deleteTexture(this.texture);
-    if (this.lightningBloomTexture)
-      gl.deleteTexture(this.lightningBloomTexture);
     if (this.lightningCoverageTexture)
       gl.deleteTexture(this.lightningCoverageTexture);
     if (this.lightningBackgroundTexture)
@@ -2088,16 +2090,21 @@ function createLightningReadback(gl, values, width, profiler, label)
   let pending = null;
   let synchronous = false;
 
-  function disableAsync() {
+  function resetAsync() {
     if (sync) gl.deleteSync(sync);
     if (buffer) gl.deleteBuffer(buffer);
     sync = null;
     buffer = null;
     pending = null;
+  }
+
+  function disableAsync() {
+    resetAsync();
     synchronous = true;
   }
 
   return {
+    reset: resetAsync,
     poll(deferDownload = false) {
       if (!sync) return null;
       if (profiler) profiler.cpuBegin(label + ' fence poll');
@@ -2243,6 +2250,7 @@ function createLightningEventGate(gl, program, framebuffer, vao)
       sample = {iteration};
     },
     accepted(iteration) { cutoff = iteration; ready = false; },
+    reset(nextGeneration) { reset(nextGeneration); },
     dispose() { reset(-1); }
   };
 }
@@ -2255,10 +2263,14 @@ function createPrecipitationCountReadback(gl, numDroplets, compact)
 {
   let values = null; // allocated once, on the first request
   let buffer = null, sync = null, pending = null, synchronous = false;
-  function disableAsync() {
+  function resetAsync() {
     if (sync) gl.deleteSync(sync);
     if (buffer) gl.deleteBuffer(buffer);
-    sync = null; buffer = null; pending = null; synchronous = true;
+    sync = null; buffer = null; pending = null;
+  }
+  function disableAsync() {
+    resetAsync();
+    synchronous = true;
   }
   function count() {
     if (!compact) return values[0];
@@ -2323,6 +2335,7 @@ function createPrecipitationCountReadback(gl, numDroplets, compact)
       // Preserve the original counter if staging or synchronization fails.
       return {count: synchronousRead(source), generation};
     },
+    reset: resetAsync,
     dispose() { disableAsync(); }
   };
 }
@@ -2786,58 +2799,15 @@ function ensureLightningIlluminationTarget(target)
   return null;
 }
 
-// Optional HDR attachment used only for lightning's coloured bloom source.
-// If allocation or attachment fails, keep the original bloom and scene intact.
-function ensureLightningBloomTarget(enabled)
-{
-  if (!enabled) {
-    if (hdrFBO.lightningBloomTexture) {
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
-      gl.deleteTexture(hdrFBO.lightningBloomTexture);
-      hdrFBO.lightningBloomTexture = null;
-    }
-    hdrFBO.lightningBloomAttempted = false;
-    return false;
-  }
-  if (hdrFBO.lightningBloomTexture) return true;
-  if (hdrFBO.lightningBloomAttempted) return false;
-  hdrFBO.lightningBloomAttempted = true;
-  // Avoid a second oversized full-resolution HDR allocation at extreme canvas
-  // sizes. Normal bloom remains available, without changing the user's scale.
-  if (hdrFBO.width * hdrFBO.height * 8 > 48 * 1024 * 1024) {
-    console.warn('Coloured lightning bloom target exceeds the memory budget; using normal bloom.');
-    return false;
-  }
-  const texture = gl.createTexture();
-  if (!texture) return false;
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, hdrFBO.width, hdrFBO.height, 0, gl.RGBA, gl.HALF_FLOAT, null);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, texture, 0);
-  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) != gl.FRAMEBUFFER_COMPLETE) {
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
-    gl.deleteTexture(texture);
-    console.warn('Coloured lightning bloom target unavailable; using normal bloom.');
-    return false;
-  }
-  hdrFBO.lightningBloomTexture = texture;
-  return true;
-}
-
 const clearLightningBloom = new Float32Array([0, 0, 0, 0]);
 const clearDisplayBackground = new Float32Array([0, 0, 0, 1]);
 let bloomDetectedBright = false;
 // Which bright-pass path each frame took, and whether the pyramid ran at all. The gate is
-// the one piece of bloom state that survives between frames, so a report has to be able to
-// say what it did: forced frames always rebuild, gated frames rebuild only when the
-// occlusion query says something is bright, and skipped frames draw no bloom.
+// the one piece of bloom state that survives between frames, so a report can say what it did.
+// There is deliberately no lightning/airplane/fire force-bloom path: bright HDR content is
+// the only reason to rebuild the pyramid.
 const bloomGateFrames = {forced : 0, gated : 0, skippedNoBloom : 0, reusedPyramid : 0, heldPyramid : 0};
-let lightningBloomCacheValid = false;
-const lightningBloomView = [0, 0, 1]; // render view (x, y, zoom) the bloom pyramid was built for
+const bloomPyramidView = [0, 0, 1]; // render view (x, y, zoom) the bloom pyramid was built for
 // The last frame whose bloom pyramid was completed, so a frame that decides "nothing is
 // bright" can reuse it instead of dropping the glow. See BLOOM_PYRAMID_HOLD_FRAMES.
 let bloomPyramidFrameNum = -1;
@@ -2845,16 +2815,14 @@ let bloomPyramidFrameNum = -1;
 // is bright any more" arrives on the four-frame probe rotation (see gpuProbeDue), so on the
 // first frame it is absent the scene may still be emitting light: dropping the glow there
 // snapped a still-bright core back to a hard-clipped shape for a frame or two. Two frames is
-// short enough to be indistinguishable from the real thing and is the same reuse the
-// lightning cache makes on alternate strike frames; past it the gate skips as before, which
-// is what keeps a quiet sky cheap.
+// short enough to be indistinguishable from the real thing; past it the gate skips as
+// before, which is what keeps a quiet sky cheap.
 const BLOOM_PYRAMID_HOLD_FRAMES = 2;
 // How often each of the two answers that decide an expensive pass was collected on a frame
 // whose GPU queue had already drained instead of waiting for its rotation slot.
 const earlyProbeAnswers = {lightningActive : 0, bloomBright : 0};
 
-// Share of the isolated lightning emission handed to the bright pass. The pass saturates it
-// (isolateBrightPartsShader.frag): unbounded, a return stroke flooded the view with bloom.
+// Bounded lightning emission remains part of the shared HDR bright pass.
 const LIGHTNING_BLOOM_SCALE = 1.0;
 
 // Realistic-display #define set for one frame. The render path and the startup
@@ -2880,7 +2848,6 @@ function createBloomFBOs()
 {
   bloomDetectedBright = false;
   bloomPyramidFrameNum = -1;
-  lightningBloomCacheValid = false;
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   // Bloom is the biggest full-screen effect in the frame - about 2.7x its base resolution
   // over twenty-two draws, at 16 bytes per pixel on every level - and lightning forces it on
@@ -3261,6 +3228,8 @@ function pollWeatherBalloonReadback()
 
 function resetWeatherBalloonReadback()
 {
+  if (weatherBalloonReadbackSync) gl.deleteSync(weatherBalloonReadbackSync);
+  if (weatherBalloonReadbackPbo) gl.deleteBuffer(weatherBalloonReadbackPbo);
   weatherBalloonReadbackPbo = null;
   weatherBalloonReadbackSync = null;
   weatherBalloonReadbackItems = null;
@@ -4047,6 +4016,28 @@ let lightningRodsVersion = 0;
 let lightningRodCaptures = 0;
 let tornadoes = [];               // active tornadoes; uploadTornadoUniforms ships them to the GPU each frame.
                                   // Each vortex's GPU locations are cached per-program inside the uploader (init scope).
+
+// Persistent, user-placed severe-weather cells. These are simulation forcings,
+// not merely labels: the boundary pass samples this small event table every
+// iteration. Derecho cells carry a sustained horizontal jet and vertical shear;
+// microburst cells carry a bounded downdraft and near-surface outflow.
+const MAX_SEVERE_WEATHER = 8;
+let severeWeatherEvents = [];
+let severeWeatherVersion = 0;
+let severeWeatherIdCounter = 0;
+const severeWeatherStatus = { placed : '0' };
+function hasActiveMicroburst()
+{
+  return typeof severeWeatherEvents !== 'undefined' && severeWeatherEvents.some(event =>
+    event.kind === 'microburst' && Number.isFinite(event.strengthRaw) && Math.abs(event.strengthRaw) > 0.00001);
+}
+function updateSevereWeatherStatus()
+{
+  const derechos = severeWeatherEvents.filter(event => event.kind === 'derecho').length;
+  const microbursts = severeWeatherEvents.length - derechos;
+  severeWeatherStatus.placed = severeWeatherEvents.length + ' (' + derechos + ' derecho' +
+    (derechos === 1 ? '' : 's') + ', ' + microbursts + ' microburst' + (microbursts === 1 ? '' : 's') + ')';
+}
 // Tornado bookkeeping — declared at file scope so setupDatGui (which runs
 // before the tool placement functions in loadData) can render the counter.
 const MAX_TORNADOES = 4;
@@ -4636,8 +4627,8 @@ class LoadingBar
     this.#screen.appendChild(this.#underBar);
     Object.assign(this.#screen.style, {
       width: '100%', height: '100px', color: 'white', textAlign: 'center',
-      lineHeight: '50px', backgroundColor: 'gray', marginTop: '0',
-      position: 'fixed', top: '40vh', left: '0', zIndex: '20000',
+      lineHeight: '50px', backgroundColor: 'gray', marginTop: '400px',
+      position: 'absolute', left: '0', zIndex: '2',
     });
     Object.assign(this.#bar.style, {height: '50px', backgroundColor: 'green', fontSize: '20px'});
     Object.assign(this.#underBar.style, {width: '100%', height: '50px', backgroundColor: 'black'});
@@ -4753,6 +4744,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   lastPowerLineTip = null;
   activeStormCells = [];
   activeMicrobursts = [];
+  severeWeatherEvents = [];
+  severeWeatherVersion++;
+  updateSevereWeatherStatus();
   lastTornadoScanIteration = -1e9;
   lastTornadoScanTime = -Infinity;
   lastStormScanIteration = -1e9;
@@ -4808,6 +4802,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const capeHoverReadback = { batch : null, syncCapable : true, column : -1, pbo : null };
   let measuredSimulationStepsPerSecond = 0;
   let lastPerformanceIterationNum = iterNum;
+  // A GUI request is consumed at the start of a rendered frame. This keeps the
+  // reset ordered after earlier GPU work and avoids feedback-loop hazards.
+  let atmosphereResetRequested = false;
 
   function showDisplayModeTransition(mode)
   {
@@ -4937,9 +4934,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     const showStorms = Boolean(guiControls && guiControls.showStormLabels);
     const showTornadoes = Boolean(guiControls && guiControls.showTornadoLabels);
+    // Keep this renderer usable by the standalone label harness as well as the
+    // full application, where the persistent event list is file-scope state.
+    const severeEvents = typeof severeWeatherEvents !== 'undefined' && Array.isArray(severeWeatherEvents)
+      ? severeWeatherEvents : [];
     const visible = !SETUP_MODE && guiControls &&
                     guiControls.displayMode === 'DISP_REAL' && !airplaneMode &&
-                    ((showStorms && (activeStormCells.length > 0 || activeMicrobursts.length > 0)) ||
+                    ((showStorms && (activeStormCells.length > 0 || activeMicrobursts.length > 0 || severeEvents.length > 0)) ||
                      (showTornadoes && tornadoes.length > 0));
     if (!visible) {
       if (stormLabelsShown && stormLabelsLayer) {
@@ -4980,6 +4981,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           });
         }
       }
+      for (const event of severeEvents) {
+        const speedMph = Math.abs(rawVelocityTo_ms(event.strengthRaw)) * 2.2369362920544;
+        const isDerecho = event.kind === 'derecho';
+        labels.push({
+          x : event.x,
+          row : Math.min(sim_res_y - 3, Math.round(event.topY * sim_res_y) + 2),
+          title : isDerecho ? 'DERECHO' : 'MICROBURST',
+          meta : (isDerecho ? (event.strengthRaw < 0 ? '← ' : '→ ') : '↓ ') + Math.round(speedMph) + ' mph',
+          badgeClass : isDerecho ? 'storm-label--severe' : 'storm-label--microburst',
+          isTornado : false,
+        });
+      }
     }
     if (showTornadoes) {
       for (const t of tornadoes) {
@@ -4987,7 +5000,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           x : t.x,
           row : Math.min(sim_res_y - 6, Math.round(t.topY * sim_res_y) + 4),
           title : (t.isWaterspout ? 'WATERSPOUT ' : 'TORNADO ') + tornadoEfLabel(t.damageMph ?? 0),
-          meta : '',
+          meta : Number.isFinite(t.wind)
+            ? ((t.wind < 0 ? '← ' : '→ ') + Math.round(Math.abs(rawVelocityTo_ms(t.wind)) * 2.2369362920544) + ' mph steering')
+            : '',
           badgeClass : 'storm-label--tornadic',
           isTornado : true,
         });
@@ -5877,6 +5892,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       this.#ambientReadbackSample = null;
       this.#applyAmbientSoundSample(sample);
+    }
+
+    resetAmbientReadback()
+    {
+      // A reset invalidates the atmosphere, not the decoded audio assets. Drop
+      // only the in-flight wall/weather samples and their staging buffers.
+      this.#ambientSoundRevision++;
+      this.#lastAmbientReadbackRequest = 0;
+      this.#cancelAmbientSoundReadback();
     }
 
     #cancelAmbientSoundReadback()
@@ -7753,6 +7777,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     clearGpuFrameFences();
     pendingLightningUpload = null; // a banded artwork upload cannot continue into a dead context
     resetWeatherBalloonReadback();
+    resetTerrainColumnReadbacks();
+    soundSystem?.resetAmbientReadback?.();
     if (dropletFollowReadback) dropletFollowReadback.reset();
     if (tornadoGate) tornadoGate.dispose();
     if (typeof resetTornadoScanPool === 'function') resetTornadoScanPool();
@@ -7969,6 +7995,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     guiControls.windPushAirTemperatureC = clamp(Number(guiControls.windPushAirTemperatureC) || 0, -40, 50);
     guiControls.windPushSetHumidity = guiControls.windPushSetHumidity === true;
     guiControls.windPushRelativeHumidity = clamp(Number(guiControls.windPushRelativeHumidity) || 0, 0, 100);
+    guiControls.windPushVerticalStrengthMph = clamp(Number(guiControls.windPushVerticalStrengthMph) || 0, -100, 100);
+    guiControls.windPushVapor = clamp(Number(guiControls.windPushVapor) || 0, 0, 100);
+    guiControls.derechoStrengthMph = clamp(Number(guiControls.derechoStrengthMph) || 120, 40, 240);
+    guiControls.microburstStrengthMph = clamp(Number(guiControls.microburstStrengthMph) || 80, 20, 160);
     if (!Object.prototype.hasOwnProperty.call(artificialVariantUniforms, guiControls.artificialLightningVariant))
       guiControls.artificialLightningVariant = 'ordinary_cg';
     if (!['SPEED_UNIT_KMH', 'SPEED_UNIT_MS', 'SPEED_UNIT_MPH', 'SPEED_UNIT_KT'].includes(guiControls.speedUnit))
@@ -8018,6 +8048,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
     // add functions to guicontrols object
     guiControls.download = function() { prepareDownload(); };
+    guiControls.resetAtmosphere = function() {
+      if (!confirm('Reset the air and clouds to their initial conditions while keeping the current terrain?'))
+        return;
+      atmosphereResetRequested = true;
+    };
 
     guiControls.resetSettings = function() {
       if (confirm('Are you sure you want to reset all settings to default?')) {
@@ -8133,6 +8168,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         'Snow' : 'TOOL_WALL_SNOW',
         'Wind' : 'TOOL_WIND',
         'Wind Push' : 'TOOL_WIND_PUSH',
+        'Derecho' : 'TOOL_DERECHO',
+        'Microburst' : 'TOOL_MICROBURST',
         'Precipitation' : 'TOOL_PRECIPITATION',
         'Weather Station' : 'TOOL_STATION',
         'Weather Balloon' : 'TOOL_BALLOON',
@@ -8146,6 +8183,22 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       })
       .name('Tool')
       .listen();
+
+    UI_folder.add(guiControls, 'derechoStrengthMph', 40, 240, 5).name('Derecho Jet (mph)');
+    UI_folder.add(guiControls, 'microburstStrengthMph', 20, 160, 5).name('Microburst Downdraft (mph)');
+    updateSevereWeatherStatus();
+    const severeWeatherController = UI_folder.add(severeWeatherStatus, 'placed')
+      .name('Severe Weather').listen();
+    const severeWeatherInput = severeWeatherController.domElement.querySelector('input');
+    if (severeWeatherInput) {
+      severeWeatherInput.readOnly = true;
+      severeWeatherInput.title = 'Pick Derecho or Microburst and click the sky or terrain. Shift-click or right-click an event to remove it. Events persist and inject velocity into the simulation.';
+    }
+    UI_folder.add({ clearSevereWeather : function() {
+      severeWeatherEvents = [];
+      severeWeatherVersion++;
+      updateSevereWeatherStatus();
+    } }, 'clearSevereWeather').name('Clear Severe Weather');
 
     // Lightning rods: pick the Lightning Rod tool and click the terrain to
     // plant one. The counter and the clear button make it obvious what the
@@ -8268,6 +8321,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       row.classList.add('wind-push-strength-row', 'wind-push-strength-collapsed');
       return row;
     });
+    for (const controller of [
+      UI_folder.add(guiControls, 'windPushVerticalStrengthMph', -100, 100, 1).name('Vertical Wind (mph; + up)'),
+      UI_folder.add(guiControls, 'windPushVapor', 0, 100, 1).name('Vapor Injection (%)')
+    ]) {
+      const row = controller.domElement.closest('li');
+      row.classList.add('wind-push-strength-row', 'wind-push-strength-collapsed');
+      windPushRows.push(row);
+    }
 
     const windPushExtrasFolder = UI_folder.addFolder('Wind Push Extras');
     windPushExtrasFolder.open();
@@ -8873,6 +8934,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       }
     });
 
+    advanced_folder.add(guiControls, 'resetAtmosphere').name('Reset atmosphere (keep terrain)');
     advanced_folder.add(guiControls, 'resetSettings').name('Reset all settings');
 
     pauseController = datGui.add(guiControls, 'paused').onChange(handlePause).name('Paused').listen();
@@ -9719,6 +9781,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   canvas.addEventListener('mouseenter', function() { pointerOverCanvas = true; });
   canvas.addEventListener('mouseleave', function() { pointerOverCanvas = false; });
   canvas.addEventListener('contextmenu', function(e) {
+    if (guiControls.tool == 'TOOL_DERECHO' || guiControls.tool == 'TOOL_MICROBURST')
+      e.preventDefault();
     if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR' || guiControls.tool == 'TOOL_TORNADO')
       e.preventDefault();
     else if (guiControls.tool == 'TOOL_POWER_LINE')
@@ -9823,6 +9887,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       terrainColumnPollScheduled = false;
       pollTerrainColumnReads();
     }, delayMs);
+  }
+  function resetTerrainColumnReadbacks()
+  {
+    for (const read of pendingTerrainColumnReads) {
+      if (read.sync) gl.deleteSync(read.sync);
+      if (read.pbo) gl.deleteBuffer(read.pbo);
+    }
+    pendingTerrainColumnReads.length = 0;
   }
   function pollTerrainColumnReads()
   {
@@ -11398,6 +11470,101 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   const isTornadoTool = () => guiControls.tool == 'TOOL_TORNADO';
 
+  // ---- Persistent Derecho and microburst forcings -------------------------
+  function severeWeatherDirection()
+  {
+    return guiControls.windPushDirection === 'left' ? -1.0 : 1.0;
+  }
+
+  function placeSevereWeatherAtClientPoint(clientX, clientY, kind)
+  {
+    const rect = canvas.getBoundingClientRect();
+    const simX = screenToSimX(clientX - rect.left);
+    const simY = screenToSimY(clientY - rect.top);
+    if (!Number.isFinite(simX) || !Number.isFinite(simY) || simY < 0 || simY > 1 ||
+        (!guiControls.wrapHorizontally && (simX < 0 || simX > 1)))
+      return false;
+    if (severeWeatherEvents.length >= MAX_SEVERE_WEATHER) {
+      severeWeatherStatus.placed = 'Limit ' + MAX_SEVERE_WEATHER + ' — remove one first';
+      return false;
+    }
+    const x = guiControls.wrapHorizontally ? mod(simX, 1.0) : clamp(simX, 0.0, 0.999999);
+    const cellX = clamp(Math.floor(x * sim_res_x), 0, sim_res_x - 1);
+    const requestedY = clamp(simY, 0.0, 0.999999);
+    // Read the ground asynchronously just as the other placement tools do.
+    // The event is committed only after the column is known, so a ground click
+    // cannot root a downdraft underground.
+    requestTerrainColumn(cellX, (surfaceCell) => {
+      if (surfaceCell < 0 || severeWeatherEvents.length >= MAX_SEVERE_WEATHER)
+        return;
+      const bottomY = (surfaceCell + 1) / sim_res_y;
+      let event;
+      if (kind === 'derecho') {
+        const minCenter = Math.min(bottomY + 0.14, 0.82);
+        const centerY = clamp(Math.max(requestedY, minCenter), minCenter, 0.82);
+        const radiusY = clamp(Math.min(centerY - bottomY, 0.96 - centerY), 0.06, 0.24);
+        const topY = clamp(centerY + radiusY, bottomY + 0.08, 0.96);
+        event = {
+          id : ++severeWeatherIdCounter, kind, x, y : centerY,
+          radiusX : clamp(guiControls.brushSize / sim_res_y * 2.0, 0.045, 0.16),
+          radiusY, topY, bottomY,
+          strengthRaw : msToRawVelocity(guiControls.derechoStrengthMph * 0.44704) * severeWeatherDirection(),
+        };
+      } else {
+        const minTop = Math.min(bottomY + 0.18, 0.92);
+        const topY = clamp(Math.max(requestedY, minTop), minTop, 0.96);
+        if (topY <= bottomY + 0.025)
+          return;
+        event = {
+          id : ++severeWeatherIdCounter, kind : 'microburst', x, y : topY,
+          radiusX : 0.035, radiusY : Math.max(topY - bottomY, 0.01),
+          topY, bottomY,
+          strengthRaw : msToRawVelocity(guiControls.microburstStrengthMph * 0.44704),
+        };
+      }
+      severeWeatherEvents.push(event);
+      severeWeatherVersion++;
+      updateSevereWeatherStatus();
+    });
+    return true;
+  }
+
+  function removeSevereWeatherAtClientPoint(clientX, clientY)
+  {
+    const rect = canvas.getBoundingClientRect();
+    const simX = screenToSimX(clientX - rect.left);
+    const simY = screenToSimY(clientY - rect.top);
+    if (!Number.isFinite(simX) || !Number.isFinite(simY) || severeWeatherEvents.length === 0)
+      return false;
+    const x = guiControls.wrapHorizontally ? mod(simX, 1.0) : clamp(simX, 0.0, 1.0);
+    let bestIndex = -1;
+    let bestDistance = Infinity;
+    for (let i = 0; i < severeWeatherEvents.length; i++) {
+      const event = severeWeatherEvents[i];
+      const dx = guiControls.wrapHorizontally
+        ? Math.abs(mod(x - event.x + 0.5, 1.0) - 0.5)
+        : Math.abs(x - event.x);
+      const inVerticalRange = simY >= event.bottomY - 0.03 && simY <= Math.max(event.topY, event.y + event.radiusY) + 0.03;
+      const horizontalRange = Math.max(event.radiusX, 12.0 / sim_res_x);
+      if (inVerticalRange && dx <= horizontalRange && dx < bestDistance) {
+        bestDistance = dx;
+        bestIndex = i;
+      }
+    }
+    if (bestIndex < 0)
+      return false;
+    severeWeatherEvents.splice(bestIndex, 1);
+    severeWeatherVersion++;
+    updateSevereWeatherStatus();
+    return true;
+  }
+
+  function placeSevereWeatherToolAtClientPoint(clientX, clientY)
+  {
+    return placeSevereWeatherAtClientPoint(clientX, clientY,
+      guiControls.tool === 'TOOL_DERECHO' ? 'derecho' : 'microburst');
+  }
+
   // ---- Power Lines: transmission pylons + catenary conductors --------------
   function computePowerLineSag(x1, y1, x2, y2)
   {
@@ -11584,6 +11751,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const playedManualFlashStrikes = new WeakSet();
   let manualLightningActiveUntil = -1;
   let precipToolForcedUntil = 0; // iteration until which the droplet pass stays on after a Precipitation-tool stroke
+  let microburstPrecipForcedUntil = 0; // let microburst droplets finish falling after the event is removed
   let precipFeedbackCleared = false;
   let lastPrecipBrushActive = -1;
   let lastLightningSlotIter = -1e9;
@@ -11741,6 +11909,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           removeTornadoAtClientPoint(e.clientX, e.clientY);
         else
           placeTornadoAtClientPoint(e.clientX, e.clientY);
+      } else if (guiControls.tool == 'TOOL_DERECHO' || guiControls.tool == 'TOOL_MICROBURST') {
+        if (e.shiftKey)
+          removeSevereWeatherAtClientPoint(e.clientX, e.clientY);
+        else
+          placeSevereWeatherToolAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR') {
         // Shift+click removes the nearest rod; normal left-click plants a mast on the terrain
         if (e.shiftKey)
@@ -11752,6 +11925,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       removePowerLineAtClientPoint(e.clientX, e.clientY);
     } else if (e.button == 2 && !SETUP_MODE && guiControls.tool == 'TOOL_TORNADO') {
       removeTornadoAtClientPoint(e.clientX, e.clientY);
+    } else if (e.button == 2 && !SETUP_MODE && (guiControls.tool == 'TOOL_DERECHO' || guiControls.tool == 'TOOL_MICROBURST')) {
+      removeSevereWeatherAtClientPoint(e.clientX, e.clientY);
     } else if (e.button == 2 && !SETUP_MODE && (guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR')) {
       removeLightningRodAtClientPoint(e.clientX, e.clientY);
     } else if (e.button == 1) {
@@ -11830,6 +12005,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         placePowerLineAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_TORNADO' && event.changedTouches.length) {
         placeTornadoAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
+      } else if ((guiControls.tool == 'TOOL_DERECHO' || guiControls.tool == 'TOOL_MICROBURST') && event.changedTouches.length) {
+        placeSevereWeatherToolAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if ((guiControls.tool == 'TOOL_LIGHTNING_ROD' || guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD' || guiControls.tool == 'TOOL_LIGHTNING_GENERATOR' || guiControls.tool == 'TOOL_VAPOR_GENERATOR') && event.changedTouches.length) {
         placeLightningRodAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING' && event.changedTouches.length) {
@@ -12183,8 +12360,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-21.87'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-21.87')
+    loadSourceFile('shaders/common.glsl?v=2026-12-26.88'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.88')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -12273,6 +12450,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     'precipitationShader.frag'
   ].map(name => loadShader(name)));
 
+  // Kept separate from the terrain setup program: resetting the atmosphere
+  // must never regenerate or overwrite the current wall/terrain attachment.
+  const resetAtmosphereShader = await loadShader('resetAtmosphereShader.frag');
+
   // create programs
   const pressureProgram = createProgram(simVertexShader, pressureShader);
   const velocityProgram = createProgram(simVertexShader, velocityShader);
@@ -12311,6 +12492,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   }
 
   const setupProgram = createProgram(simVertexShader, setupShader);
+  const resetAtmosphereProgram = createProgram(simVertexShader, resetAtmosphereShader);
 
   const temperatureDisplayProgram = createProgram(dispVertexShader, temperatureDisplayShader);
   const airQualityDisplayProgram = createProgram(dispVertexShader, airQualityDisplayShader);
@@ -12461,6 +12643,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const densityAttribLocation = 2;
 
   var lightEven = true;
+  // lightEven identifies the next lighting output. After an odd number of
+  // iterations the newest light is in texture 1; after an even number it is in
+  // texture 0. Boundary and display passes must both read that newest texture,
+  // rather than always reading texture 0 (which can remain at its initial zero
+  // state when a frame uses a single simulation iteration).
+  function currentLightTexture()
+  {
+    return lightEven ? lightTexture_0 : lightTexture_1;
+  }
   var precipitationEven = true;
   let precipitationBufferGeneration = 0;
 
@@ -12715,6 +12906,153 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   setupPrecipitationBuffers();
 
+  function applyRequestedAtmosphereReset()
+  {
+    if (!atmosphereResetRequested || SETUP_MODE || graphicsContextLost)
+      return;
+    atmosphereResetRequested = false;
+
+    // Invalidate every CPU snapshot that described the pre-reset atmosphere.
+    // The next simulation frame will request fresh samples from the new state.
+    lightningReadbackGeneration++;
+    clearGpuFrameFences();
+    // Cancel the actual fences as well as changing their generation. Otherwise
+    // a completed pre-reset PBO can be harvested after the new atmosphere has
+    // already been rendered, or a new request can be blocked by the old one.
+    lightningReadback.reset();
+    manualLightningReadback.reset();
+    manualLightningReadbackPending = false;
+    lightningEventGate.reset(lightningReadbackGeneration);
+    precipitationCountReadback.reset();
+    if (dropletFollowReadback) dropletFollowReadback.reset();
+    resetWeatherBalloonReadback();
+    resetTerrainColumnReadbacks();
+    soundSystem?.resetAmbientReadback?.();
+    const cancelBatch = (target) => {
+      const batch = target && target.batch;
+      if (!batch) return;
+      if (batch.sync) gl.deleteSync(batch.sync);
+      for (const pack of batch.packs || [])
+        if (!pack.reusable) gl.deleteBuffer(pack.pbo);
+      target.batch = null;
+    };
+    cancelBatch(tornadoScanReadback);
+    cancelBatch(stormLabelScanReadback);
+    cancelBatch(tornadoSteerReadback);
+    cancelBatch(weatherStationReadback);
+    if (tornadoDamageBatch) {
+      gl.deleteSync(tornadoDamageBatch.sync);
+      tornadoDamageBatch = null;
+    }
+    if (tornadoDamageTargets) {
+      gl.deleteBuffer(tornadoDamageTargets.pbo);
+      gl.deleteFramebuffer(tornadoDamageTargets.framebuffer);
+      gl.deleteTexture(tornadoDamageTargets.texture);
+      tornadoDamageTargets = null;
+    }
+    tornadoDamageLastIter = -Infinity;
+    if (capeHoverReadback.batch) {
+      gl.deleteSync(capeHoverReadback.batch.sync);
+      gl.deleteBuffer(capeHoverReadback.batch.pbo);
+      capeHoverReadback.batch = null;
+      capeHoverReadback.pbo = null;
+    }
+    if (tornadoGate) tornadoGate.reset();
+    if (typeof resetTornadoScanPool === 'function') resetTornadoScanPool();
+    if (typeof resetTornadoSteerPool === 'function') resetTornadoSteerPool();
+    if (typeof resetStationReadbackPool === 'function') resetStationReadbackPool();
+    if (typeof resetGeneratorRodReadback === 'function') resetGeneratorRodReadback();
+    resetDrawGateQueries();
+
+    // Terrain-bound equipment and stations stay; moving weather does not.
+    tornadoes = [];
+    activeStormCells = [];
+    activeMicrobursts = [];
+    severeWeatherEvents = [];
+    severeWeatherVersion++;
+    updateSevereWeatherStatus();
+    pendingArtificialLightning.length = 0;
+    manualLightningActiveUntil = -1;
+    artificialLightningStatus.status = 'Ready';
+    stopFixedLightningSchedule();
+    for (const balloon of weatherBalloons)
+      balloon.destroy();
+    weatherBalloons = [];
+    lastTornadoScanIteration = -1e9;
+    lastStormScanIteration = -1e9;
+    lastTornadoGenesisIteration = -1e9;
+    lastLightningSlotIter = -1e9;
+    lightningRenderStateCleared = true;
+    precipFeedbackCleared = true;
+    precipToolForcedUntil = 0;
+    microburstPrecipForcedUntil = 0;
+    lastPrecipBrushActive = -1;
+    lightningDataSrc = 0;
+
+    const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const previousProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+    const previousViewport = gl.getParameter(gl.VIEWPORT);
+    const previousActiveTexture = gl.getParameter(gl.ACTIVE_TEXTURE);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0, 0, sim_res_x, sim_res_y);
+    gl.useProgram(resetAtmosphereProgram);
+
+    // Ping-pong once in each direction. Both buffers then contain the same
+    // reset state, so the next advection/boundary iteration cannot resurrect
+    // an older atmosphere from the other texture.
+    for (let pass = 0; pass < 2; pass++) {
+      const source = pass === 0 ? 1 : 0;
+      const destination = 1 - source;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, source === 0 ? baseTexture_0 : baseTexture_1);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, source === 0 ? waterTexture_0 : waterTexture_1);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, source === 0 ? wallTexture_0 : wallTexture_1);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, destination === 0 ? frameBuff_0 : frameBuff_1);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    // Drop particles and their feedback/accumulation targets as well as the
+    // continuous fields. Reinitializing both droplet buffers avoids a stale
+    // rain streak surviving the atmospheric reset.
+    initRainDrops();
+    setupPrecipitationBuffers();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
+    const zero = new Float32Array(4);
+    gl.clearBufferfv(gl.COLOR, 0, zero);
+    gl.clearBufferfv(gl.COLOR, 1, zero);
+    gl.clearBufferfv(gl.COLOR, 2, zero);
+
+    // Slot and illumination textures are separate from the fluid ping-pong
+    // buffers. Clear them explicitly; changing only the CPU flags would let a
+    // stale slot render once more after the reset.
+    const clearFloatTarget = (framebuffer, attachmentCount = 1) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.drawBuffers(Array.from({length : attachmentCount}, (_, i) => gl.COLOR_ATTACHMENT0 + i));
+      for (let i = 0; i < attachmentCount; i++)
+        gl.clearBufferfv(gl.COLOR, i, zero);
+    };
+    for (const framebuffer of lightningDataFrameBuffs)
+      clearFloatTarget(framebuffer);
+    clearFloatTarget(lightningRenderStateFrameBuff);
+    clearFloatTarget(lightningActiveFrameBuff);
+    if (lightningDetailBoundsReady)
+      clearFloatTarget(lightningDetailBoundsFrameBuff);
+    clearFloatTarget(lightFrameBuff_0, 2);
+    clearFloatTarget(lightFrameBuff_1, 2);
+    clearFloatTarget(tornadoGateFrameBuff);
+
+    gl.activeTexture(previousActiveTexture);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+    gl.useProgram(previousProgram);
+    gl.viewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
+    gl.bindVertexArray(fluidVao);
+  }
+
 
   /*
 
@@ -12753,6 +13091,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const waterTexture_1 = gl.createTexture();
   const wallTexture_0 = gl.createTexture();
   const wallTexture_1 = gl.createTexture();
+
+  // Two RGBA texels per persistent severe-weather event. Keeping this tiny
+  // table on the GPU avoids a large uniform array and lets every boundary
+  // variant use exactly the same forcing path.
+  const severeWeatherDataTexture = gl.createTexture();
+  const severeWeatherDataBuffer = new Float32Array(MAX_SEVERE_WEATHER * 2 * 4);
+  let severeWeatherUploadedVersion = -1;
+  gl.activeTexture(gl.TEXTURE14);
+  gl.bindTexture(gl.TEXTURE_2D, severeWeatherDataTexture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, MAX_SEVERE_WEATHER * 2, 1, 0, gl.RGBA, gl.FLOAT, severeWeatherDataBuffer);
 
   const curlTexture = gl.createTexture();
   const vortForceTexture = gl.createTexture();
@@ -12897,7 +13249,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningCoverageHold = 0;
     bloomDetectedBright = false;
     bloomPyramidFrameNum = -1;
-    lightningBloomCacheValid = false;
     precipFeedbackActiveDetected = true;
   }
 
@@ -12906,6 +13257,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     lightningReadbackGeneration++;
     clearGpuFrameFences();
+    resetTerrainColumnReadbacks();
+    soundSystem?.resetAmbientReadback?.();
     tornadoMaxSurfaceRow = -1;
     if (tornadoGate) tornadoGate.reset();
     if (typeof resetTornadoScanPool === 'function') resetTornadoScanPool();
@@ -13440,7 +13793,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getPreGeneratedLightningManifest()
   {
     if (!preGeneratedLightningManifestPromise) {
-      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-21.87')
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.88')
         .then(response => {
           if (!response.ok)
             throw new Error(`Lightning artwork manifest returned ${response.status}`);
@@ -13460,7 +13813,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
     if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
       throw new Error(`Missing pre-rendered lightning tile ${index}`);
-    const image = await loadImage(entry.image + '?v=2026-12-21.87');
+    const image = await loadImage(entry.image + '?v=2026-12-26.88');
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     let width = entry.width, height = entry.height;
     if (mobileArtwork || width > maxTexture || height > maxTexture) {
@@ -13542,7 +13895,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lightningGeneratorWorker;
     try {
-      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-21.87');
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.88');
     } catch (error) {
       lightningTextureFailures++;
       lightningTextureLastStart = performance.now() + 6000;
@@ -13718,6 +14071,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1f(getUniformLoc(setupProgram, 'simHeight'), guiControls.simHeight);
 
   gl.uniform1i(getUniformLoc(setupProgram, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
+
+  gl.useProgram(resetAtmosphereProgram);
+  gl.uniform2f(getUniformLoc(resetAtmosphereProgram, 'resolution'), sim_res_x, sim_res_y);
+  gl.uniform2f(getUniformLoc(resetAtmosphereProgram, 'texelSize'), texelSizeX, texelSizeY);
+  gl.uniform1f(getUniformLoc(resetAtmosphereProgram, 'dryLapse'), dryLapse);
+  gl.uniform1i(getUniformLoc(resetAtmosphereProgram, 'baseTex'), 0);
+  gl.uniform1i(getUniformLoc(resetAtmosphereProgram, 'waterTex'), 1);
+  gl.uniform1i(getUniformLoc(resetAtmosphereProgram, 'wallTex'), 2);
+  gl.uniform1i(getUniformLoc(resetAtmosphereProgram, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
 
   // Fragment variants. A variant is started (shader and program created, link requested)
   // without waiting for the driver. It is finished once the driver reports completion,
@@ -13903,6 +14265,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1i(getUniformLoc(program, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
     gl.uniform1f(getUniformLoc(program, 'dryLapse'), dryLapse);
     gl.uniform1f(getUniformLoc(program, 'waterTemperature'), CtoK(guiControls.waterTemperature));
+    gl.uniform1f(getUniformLoc(program, 'windPushVerticalVelocity'), 0.0);
+    gl.uniform1f(getUniformLoc(program, 'windPushVapor'), 0.0);
     gl.uniform1i(getUniformLoc(program, 'userInputType'), -1);
     program.__lastInputType = -1;
     syncAdvectionDynamicUniforms(program);
@@ -13932,6 +14296,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1f(getUniformLoc(advectionProgram, 'dryLapse'), dryLapse);
   gl.uniform1f(getUniformLoc(advectionProgram, 'waterTemperature'),
                CtoK(guiControls.waterTemperature)); // can be changed by GUI input
+  gl.uniform1f(getUniformLoc(advectionProgram, 'windPushVerticalVelocity'), 0.0);
+  gl.uniform1f(getUniformLoc(advectionProgram, 'windPushVapor'), 0.0);
   advectionVariants[0] = baseAdvectionProgram;
   baseAdvectionProgram.__lastInputType = -1;
   // Precompile the steady-state clear/no-input advection variant.
@@ -13972,6 +14338,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(getUniformLoc(boundaryProgram, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
   gl.uniform1i(getUniformLoc(boundaryProgram, 'powerLineDataTex'), 13);
   gl.uniform1i(getUniformLoc(boundaryProgram, 'powerLineCount'), 0);
+  gl.uniform1i(getUniformLoc(boundaryProgram, 'severeWeatherDataTex'), 14);
+  gl.uniform1i(getUniformLoc(boundaryProgram, 'severeWeatherCount'), 0);
+  gl.uniform1i(getUniformLoc(boundaryProgram, 'severeWeatherWrapHorizontally'), guiControls.wrapHorizontally ? 1 : 0);
   gl.uniform1i(getUniformLoc(boundaryProgram, 'allowCaves'), guiControls.allowCaves ? 1 : 0);
 
   gl.useProgram(curlProgram);
@@ -14425,6 +14794,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.uniform1i(getUniformLoc(program, 'tornadoWrapHorizontally'), wrapTornado);
       s.wrapTornado = wrapTornado;
     }
+    uploadSevereWeatherUniforms(program);
   }
   function initBoundaryProgram(program)
   {
@@ -14443,6 +14813,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform1i(getUniformLoc(program, 'soundingTex'), SOUNDING_TEXTURE_UNIT);
     gl.uniform1i(getUniformLoc(program, 'powerLineDataTex'), 13);
     gl.uniform1i(getUniformLoc(program, 'powerLineCount'), 0);
+    gl.uniform1i(getUniformLoc(program, 'severeWeatherDataTex'), 14);
+    gl.uniform1i(getUniformLoc(program, 'severeWeatherCount'), 0);
+    gl.uniform1i(getUniformLoc(program, 'severeWeatherWrapHorizontally'), guiControls.wrapHorizontally ? 1 : 0);
     gl.uniform1i(getUniformLoc(program, 'fixedPointFeedback'), fixedPointPrecipitationFeedback ? 1 : 0);
     gl.uniform1i(getUniformLoc(program, 'precipUnormSigned'), precipitationFixed && precipitationFixed.unormSigned ? 1 : 0);
     gl.uniform1f(getUniformLoc(program, 'precipUnormMassScale'), 8.0);
@@ -14487,6 +14860,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(getUniformLoc(precipitationProgram, 'baseTex'), 0);
   gl.uniform1i(getUniformLoc(precipitationProgram, 'waterTex'), 1);
   gl.uniform1i(getUniformLoc(precipitationProgram, 'lightningDataTex'), 2);
+  gl.uniform1i(getUniformLoc(precipitationProgram, 'severeWeatherDataTex'), 14);
+  gl.uniform1i(getUniformLoc(precipitationProgram, 'severeWeatherCount'), 0);
+  gl.uniform1i(getUniformLoc(precipitationProgram, 'severeWeatherWrapHorizontally'), guiControls.wrapHorizontally ? 1 : 0);
   gl.uniform2f(getUniformLoc(precipitationProgram, 'resolution'), sim_res_x, sim_res_y);
   gl.uniform2f(getUniformLoc(precipitationProgram, 'texelSize'), texelSizeX, texelSizeY);
   gl.uniform1f(getUniformLoc(precipitationProgram, 'dryLapse'), dryLapse);
@@ -14600,6 +14976,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   initPostProcessingProgram(postProcessingFastProgram);
 
 
+  const isolateBrightPartsGateProgram = compileFragmentVariant(
+    postProcessingVertexShader, isolateBrightPartsShaderSource, ['BLOOM_DISCARD_DARK'],
+    'shaders/fragment/isolateBrightPartsShader.frag'
+  );
   gl.useProgram(isolateBrightPartsProgram);
   gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'hdrTex'), 0);
   gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningBackgroundTex'), 1);
@@ -14608,10 +14988,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningDetailTex'), 4);
   gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningDetailCoverageTex'), 5);
   gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningDetailEnabled'), 0);
-  const isolateBrightPartsGateProgram = compileFragmentVariant(
-    postProcessingVertexShader, isolateBrightPartsShaderSource, ['BLOOM_DISCARD_DARK'],
-    'shaders/fragment/isolateBrightPartsShader.frag'
-  );
   gl.useProgram(isolateBrightPartsGateProgram);
   gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'hdrTex'), 0);
   gl.uniform1i(getUniformLoc(isolateBrightPartsGateProgram, 'lightningBackgroundTex'), 1);
@@ -14756,6 +15132,48 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       tornadoZeroApplied.add(program);
     else
       tornadoZeroApplied.delete(program);
+  }
+
+  // Persistent Derecho/microburst forcing table. Two texels per event:
+  //   0: (x, y, radiusX, radiusY)
+  //   1: (kind, topY, bottomY, signed raw strength)
+  // kind 0 is a Derecho jet; kind 1 is a microburst downdraft.
+  const severeWeatherUniformLocations = new WeakMap();
+  function uploadSevereWeatherUniforms(program, unit = 14)
+  {
+    const n = Math.min(severeWeatherEvents.length, MAX_SEVERE_WEATHER);
+    if (severeWeatherUploadedVersion !== severeWeatherVersion) {
+      severeWeatherDataBuffer.fill(0);
+      for (let i = 0; i < n; i++) {
+        const event = severeWeatherEvents[i];
+        const offset = i * 8;
+        severeWeatherDataBuffer[offset] = event.x;
+        severeWeatherDataBuffer[offset + 1] = event.y;
+        severeWeatherDataBuffer[offset + 2] = event.radiusX;
+        severeWeatherDataBuffer[offset + 3] = event.radiusY;
+        severeWeatherDataBuffer[offset + 4] = event.kind === 'derecho' ? 0.0 : 1.0;
+        severeWeatherDataBuffer[offset + 5] = event.topY;
+        severeWeatherDataBuffer[offset + 6] = event.bottomY;
+        severeWeatherDataBuffer[offset + 7] = event.strengthRaw;
+      }
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, severeWeatherDataTexture);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAX_SEVERE_WEATHER * 2, 1, gl.RGBA, gl.FLOAT, severeWeatherDataBuffer);
+      severeWeatherUploadedVersion = severeWeatherVersion;
+    }
+    let locations = severeWeatherUniformLocations.get(program);
+    if (!locations) {
+      locations = {
+        data : getUniformLoc(program, 'severeWeatherDataTex'),
+        count : getUniformLoc(program, 'severeWeatherCount'),
+        wrap : getUniformLoc(program, 'severeWeatherWrapHorizontally')
+      };
+      severeWeatherUniformLocations.set(program, locations);
+    }
+    gl.useProgram(program);
+    if (locations.data != null) gl.uniform1i(locations.data, unit);
+    if (locations.count != null) gl.uniform1i(locations.count, n);
+    if (locations.wrap != null) gl.uniform1i(locations.wrap, guiControls.wrapHorizontally ? 1 : 0);
   }
 
   // Power lines: RGBA32F table (MAX_POWER_LINES x 2) on unit 13.
@@ -15060,6 +15478,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   function getLightningShakeOffset(nowMs)
   {
+    // Nothing to evaluate on a quiet frame. Besides avoiding three function
+    // calls, this keeps the common frame free of shake bookkeeping entirely.
+    if (ordinaryShakeStartTimeMs < 0 && superboltShakeStartTimeMs < 0 && hyperboltShakeStartTimeMs < 0)
+      return shakeOffsetZero;
     // Master Camera Shake toggle (Camera folder): when off, no shake is ever
     // applied and any pending shake is forgotten, so it cannot flare back up
     // the moment the toggle is flipped back on.
@@ -15225,6 +15647,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // begin() is a no-op unless the frame timer was the one selected this frame.
     gpuProfiler.begin('frame');
     try {
+
+    applyRequestedAtmosphereReset();
 
     let motionBlurSimulationSteps = 0;
     let artificialAttemptedThisFrame = false;
@@ -15447,6 +15871,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform1f(getUniformLoc(advectionProgram, 'windPushAirTemperatureC'), guiControls.windPushAirTemperatureC);
         gl.uniform1i(getUniformLoc(advectionProgram, 'windPushSetHumidity'), guiControls.windPushSetHumidity);
         gl.uniform1f(getUniformLoc(advectionProgram, 'windPushRelativeHumidity'), guiControls.windPushRelativeHumidity * 0.01);
+        gl.uniform1f(getUniformLoc(advectionProgram, 'windPushVerticalVelocity'), msToRawVelocity(guiControls.windPushVerticalStrengthMph * 0.44704));
+        gl.uniform1f(getUniformLoc(advectionProgram, 'windPushVapor'), clamp(guiControls.windPushVapor, 0.0, 100.0));
         gl.uniform1f(getUniformLoc(advectionProgram, 'windPushWidth'), guiControls.wholeWidthBrushWidth * 0.01);
         gl.uniform1f(getUniformLoc(advectionProgram, 'windPushDepth'), guiControls.brushSize / sim_res_y);
         gl.uniform2f(getUniformLoc(advectionProgram, 'userInputMove'), moveX, moveY);
@@ -15512,11 +15938,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             numIterations = 1;
           const hasVaporGeneratorsBnd = lightningRods.some(rod => rod.isVapor);
           const hasTornadoBnd = tornadoes.length > 0;
+          const hasMicroburstBnd = hasActiveMicroburst();
+          if (hasMicroburstBnd)
+            microburstPrecipForcedUntil = iterNum + 3600;
+          const precipitationNeedsBoundary = guiControls.enablePrecipitation || iterNum <= precipToolForcedUntil ||
+                                             iterNum <= microburstPrecipForcedUntil || hasMicroburstBnd;
           const hasLightningSlotsBnd = guiControls.enablePrecipitation || pendingArtificialLightning.length > 0 ||
                                        fixedLightningDemo.enabled || iterNum <= manualLightningActiveUntil || iterNum <= lastLightningSlotIter + 4;
-          const canSkipPrecipBnd = (precipFeedbackCleared && !guiControls.enablePrecipitation && iterNum > precipToolForcedUntil) ||
-                                   (numIterations === 1 && !precipQueryPending && !precipFeedbackActiveDetected &&
-                                    !(leftMousePressed && guiControls.tool === 'TOOL_PRECIPITATION'));
+          const canSkipPrecipBnd = !hasMicroburstBnd && iterNum > microburstPrecipForcedUntil &&
+                                   ((precipFeedbackCleared && !guiControls.enablePrecipitation && iterNum > precipToolForcedUntil) ||
+                                    (numIterations === 1 && !precipQueryPending && !precipFeedbackActiveDetected &&
+                                     !(leftMousePressed && guiControls.tool === 'TOOL_PRECIPITATION')));
           const hasFaultedPowerLines = powerLines.some(p => p.state >= 1 || p.arcGlow > 0.01);
           if (hasFaultedPowerLines)
             fireOrBuiltTransient = true;
@@ -15581,7 +16013,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             gl.activeTexture(gl.TEXTURE3);
             gl.bindTexture(gl.TEXTURE_2D, wallTexture_1);
             gl.activeTexture(gl.TEXTURE4);
-            gl.bindTexture(gl.TEXTURE_2D, lightTexture_0);
+            gl.bindTexture(gl.TEXTURE_2D, currentLightTexture());
             gl.activeTexture(gl.TEXTURE5);
             gl.bindTexture(gl.TEXTURE_2D, precipitationFeedbackTexture);
             gl.activeTexture(gl.TEXTURE6);
@@ -15592,6 +16024,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             gl.bindTexture(gl.TEXTURE_2D, rodDataTexture);
             gl.activeTexture(gl.TEXTURE11);
             gl.bindTexture(gl.TEXTURE_2D, tornadoDataTexture);
+            gl.activeTexture(gl.TEXTURE14);
+            gl.bindTexture(gl.TEXTURE_2D, severeWeatherDataTexture);
             if (powerLines.length > 0) {
               gl.activeTexture(gl.TEXTURE13);
               gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
@@ -15663,14 +16097,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             const paintingPrecipNow = leftMousePressed && guiControls.tool == 'TOOL_PRECIPITATION' && iterNum > 0;
             if (paintingPrecipNow)
               precipToolForcedUntil = iterNum + 3600;
-            if (guiControls.enablePrecipitation || iterNum <= precipToolForcedUntil || !precipFeedbackCleared) {
+            if (precipitationNeedsBoundary || !precipFeedbackCleared) {
               gl.bindFramebuffer(gl.FRAMEBUFFER, precipitationFeedbackFrameBuff);
               gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
               gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
               gl.clearBufferfv(gl.COLOR, 1, zeroColorClearValue);
-              precipFeedbackCleared = !(guiControls.enablePrecipitation || iterNum <= precipToolForcedUntil);
+              precipFeedbackCleared = !precipitationNeedsBoundary;
             }
-            if (guiControls.enablePrecipitation || iterNum <= precipToolForcedUntil) {
+            if (precipitationNeedsBoundary) {
               precipFeedbackCleared = false;
               if (precipitationEven) {
                 srcVAO = precipitationVao_0;
@@ -15681,6 +16115,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               }
 
               gl.useProgram(precipitationProgram);
+              uploadSevereWeatherUniforms(precipitationProgram, 14);
               gl.uniform1f(getUniformLoc(precipitationProgram, 'iterNum'), iterNum);
               gl.uniform1i(uPrecipSkipInactiveCount, (iterNum % 600 === 0) ? 0 : 1);
               // Precipitation tool: release droplets inside the brush even without
@@ -15705,6 +16140,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
               gl.bindTexture(gl.TEXTURE_2D, waterTexture_1);
               gl.activeTexture(gl.TEXTURE2);
               gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
+              gl.activeTexture(gl.TEXTURE14);
+              gl.bindTexture(gl.TEXTURE_2D, severeWeatherDataTexture);
 
               gl.bindVertexArray(srcVAO);
               gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, destTF);
@@ -16062,6 +16499,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     windPushControlsVisibilityUpdater();
     if (guiControls.tool == 'TOOL_WIND_PUSH') {
       cursorType = 3.0; // configurable wind push area
+    } else if (!SETUP_MODE && (guiControls.tool == 'TOOL_DERECHO' || guiControls.tool == 'TOOL_MICROBURST')) {
+      cursorType = 0; // placement is a click, not a continuous brush stroke
     } else if (!SETUP_MODE && guiControls.tool == 'TOOL_POWER_LINE') {
       cursorType = 8.0; // power line pylon placement preview
     } else if (!SETUP_MODE && guiControls.tool == 'TOOL_SUPER_LIGHTNING_ROD') {
@@ -16342,18 +16781,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.bindFramebuffer(gl.FRAMEBUFFER, sceneHdrFBO.frameBuffer); // render to hdr framebuffer
       // gl.viewport(0, 0, sim_res_x, sim_res_y);
       gl.viewport(0, 0, sceneHdrFBO.width, sceneHdrFBO.height);
-      // Niels747 bloom reads the shared HDR scene directly, without a separate
-      // lightning attachment or contact halo. Saved bloom settings are untouched.
-      const hasLightningBloom = ensureLightningBloomTarget(false);
-      const coverageStartMs = performance.now();
-      const hasLightningCoverage = lightningStateNeeded && ensureLightningCoverageTarget(sceneHdrFBO);
+      // Bloom reads the shared HDR scene directly; there is no separate
+      // full-resolution lightning-bloom attachment.
+      let hasLightningCoverage = false;
+      if (lightningStateNeeded) {
+        const coverageStartMs = performance.now();
+        hasLightningCoverage = ensureLightningCoverageTarget(sceneHdrFBO);
+        strikeFrameStats.coverageAllocMs += performance.now() - coverageStartMs;
+      }
       if (hasLightningCoverage !== lightningCoverageOn) {
         // One of these per strike is unavoidable (the scene pass needs three attachments
         // while a bolt is on screen). More than that is the flapping this round removed.
         lightningCoverageOn = hasLightningCoverage;
         strikeFrameStats.coverageTransitions++;
       }
-      strikeFrameStats.coverageAllocMs += performance.now() - coverageStartMs;
       // Allocate/reallocate on a quiet frame when possible. A strike then reuses
       // the cached target instead of paying a first-flash allocation hitch.
       if (!SETUP_MODE && !lightningStateNeeded && lightningDetailBoundsReady)
@@ -16389,10 +16830,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE, gl.COLOR_ATTACHMENT2, gl.COLOR_ATTACHMENT3]);
         gl.clearBufferfv(gl.COLOR, 3, clearLightningBloom);
       }
-      if (hasLightningBloom) {
-        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
-        gl.clearBufferfv(gl.COLOR, 1, clearLightningBloom);
-      }
       gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
       // Covered views need no extra clear; uncovered views were cleared above.
 
@@ -16403,7 +16840,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, wallTexture_1);
       gl.activeTexture(gl.TEXTURE3);
-      gl.bindTexture(gl.TEXTURE_2D, lightTexture_0);
+      gl.bindTexture(gl.TEXTURE_2D, currentLightTexture());
       gl.activeTexture(gl.TEXTURE4);
       gl.bindTexture(gl.TEXTURE_2D, noiseTexture);
       gl.activeTexture(gl.TEXTURE5);
@@ -16473,7 +16910,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       // draw clouds and terrain
       const vectorsActiveNow = cam.curZoom / sim_res_x > 0.003 && displayVectorField !== 0.0;
-      const singleMrtNow = !hasLightningCoverage && !hasLightningBloom;
+      const singleMrtNow = !hasLightningCoverage;
       const canSplitSubsurface = !SETUP_MODE && hasValidBand && simBottomPx > 0 && simBottomPx < bandTopPx && cursorType === 0;
       // Artwork still arriving: one band per frame (see pumpLightningTextureUpload).
       pumpLightningTextureUpload();
@@ -16508,8 +16945,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         ? lightningIlluminationTarget.texture : baseTexture_1);
       if (hasLightningCoverage)
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE, gl.COLOR_ATTACHMENT2, gl.COLOR_ATTACHMENT3]);
-      else if (hasLightningBloom)
-        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
 
       const bindRealisticCommonUniforms = (prog, detailOnly = false) => {
         gl.useProgram(prog);
@@ -16639,7 +17074,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.bindFramebuffer(gl.FRAMEBUFFER, sceneHdrFBO.frameBuffer);
         gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
       }
-      if (hasLightningBloom || hasLightningCoverage)
+      if (hasLightningCoverage)
         gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
 
       gl.disable(gl.BLEND);
@@ -16648,37 +17083,20 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       gl.bindVertexArray(postProcessingVao);
 
-      // Capture this frame's transient fire/wall demand, then clear it for the next frame.
-      const fireOrBuiltThisFrame = fireOrBuiltTransient;
+      // Clear transient fire/wall demand for the next frame. It no longer
+      // forces bloom; the HDR bright-pass query alone decides that.
       fireOrBuiltTransient = false;
       let bloomActiveThisFrame = false;
       // Terrain setup is a construction preview, not a live HDR scene: skip
-      // bloom completely there so stored lightning/light-buffer data cannot
-      // leave colored halos on the terrain or force a full blur pyramid.
-      const skipLightningBloomFrame = lightningActiveForFrame && (frameNum % 2 === 1) && lightningBloomCacheValid;
-      if (skipLightningBloomFrame) bloomGateFrames.reusedPyramid++;
-      // Keep lightning bloom visible even when the general bloom toggle was
-      // saved off; alternate cached frames halve the expensive blur pyramid cost.
-      if (!SETUP_MODE && (guiControls.bloomEnabled || lightningActiveForFrame) && !skipLightningBloomFrame) {
+      // bloom completely there. Lightning, aircraft, fire and tool selection
+      // never force the pyramid; the HDR query decides from actual scene content.
+      if (!SETUP_MODE && guiControls.bloomEnabled) {
         if (bloomFBOs.length) {
-        lightningBloomView[0] = renderViewX;
-        lightningBloomView[1] = renderViewY;
-        lightningBloomView[2] = cam.curZoom;
-        // bloomDetectedBright was collected at the top of the frame (see the probe block in
-        // draw()), so it is as fresh as this frame's first instruction can make it.
-        // Force bloom from the first visible strike frame. The draw-query gate
-        // is asynchronous and can lag flash onset by a frame; lightning's bright
-        // core must not depend on that delayed result.
-        // Cursor outlines top out at linear intensity 1.0, below the bright-pass
-        // threshold (1.05). They do not justify forcing the full blur pyramid on
-        // every painted frame; genuine bright pixels are still caught by the
-        // asynchronous bright-pass gate below. Keep forced bloom for effects that
-        // are known to emit light regardless of the gate's one-frame latency.
-        const bloomForcedActive = !drawGateQuerySupported || lightningActiveForFrame ||
-                                  airplaneMode || hasFireOrBuiltWalls || fireOrBuiltThisFrame;
-        // Rods and power lines do not force the full pyramid either: the same gate
-        // catches their strikes and arcs, and an idle rod or line leaves it skipped.
-        const bloomFullNeeded = bloomForcedActive || bloomDetectedBright;
+        // The asynchronous bright-pass answer is the only reason to rebuild
+        // the pyramid on devices with queries. Without query support, retain
+        // the ordinary always-on fallback.
+        const bloomFullNeeded = bloomDetectedBright || !drawGateQuerySupported;
+        const useUngatedBrightPass = !drawGateQuerySupported;
         gpuProfiler.begin('bloom');
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, sceneHdrFBO.texture);
@@ -16717,9 +17135,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // The saving that matters is skipping the pyramid below, not shaving this pass:
         // the band scissor and the "already zeroed?" bookkeeping bought a quarter-screen
         // of half-resolution fill and cost correctness in exchange.
-        if (bloomForcedActive) {
+        if (useUngatedBrightPass) {
           bloomGateFrames.forced++;
-          // The forced path writes every pixel, so it needs no clear.
+          // Without queries there is no asynchronous gate; write every pixel.
           gl.useProgram(isolateBrightPartsProgram);
           gl.uniform1f(getUniformLoc(isolateBrightPartsProgram, 'lightningBloomScale'), bloomLightningScale);
           gl.uniform1i(getUniformLoc(isolateBrightPartsProgram, 'lightningInScene'), bloomLightningInScene);
@@ -16759,6 +17177,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         if (!bloomFullNeeded && pyramidAge <= BLOOM_PYRAMID_HOLD_FRAMES) {
           bloomActiveThisFrame = true;
           bloomGateFrames.heldPyramid++;
+          bloomGateFrames.reusedPyramid++;
           gpuProfiler.end('bloom');
         } else if (!bloomFullNeeded) {
           bloomActiveThisFrame = false;
@@ -16766,6 +17185,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gpuProfiler.end('bloom');
         } else {
           bloomActiveThisFrame = true;
+          bloomPyramidView[0] = renderViewX;
+          bloomPyramidView[1] = renderViewY;
+          bloomPyramidView[2] = cam.curZoom;
           // BLOOM
           let prevFBO = bloomFBOs[0]; // the previous FBO
 
@@ -16817,13 +17239,6 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         }
         }
       }
-      if (skipLightningBloomFrame)
-        bloomActiveThisFrame = true; // reuse the last complete bloom pyramid
-      if (SETUP_MODE || !lightningActiveForFrame)
-        lightningBloomCacheValid = false;
-      else if (bloomActiveThisFrame)
-        lightningBloomCacheValid = true;
-
       if (guiControls.temporalAAEnabled && !temporalHistoryTexture)
         createTemporalHistoryTexture();
       // Both post programs are precompiled. Selecting between them never compiles a
@@ -16883,13 +17298,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       // A pyramid reused from the previous view is in that view's screen space: without
       // this remap a zoom, pan or shake leaves its glow beside the bolt as a ghost.
       let bloomScale = 0, bloomOffsetX = 0, bloomOffsetY = 0;
-      if (skipLightningBloomFrame) {
-        bloomScale = lightningBloomView[2] / cam.curZoom - 1;
-        let dx = lightningBloomView[0] - renderViewX;
+      if (bloomActiveThisFrame && bloomPyramidFrameNum >= 0 && bloomPyramidFrameNum !== frameNum) {
+        // A held pyramid belongs to the view in which it was built. Reproject
+        // it for any camera move, not just an alternate lightning frame.
+        bloomScale = bloomPyramidView[2] / cam.curZoom - 1;
+        let dx = bloomPyramidView[0] - renderViewX;
         dx -= 2 * Math.round(dx / 2); // the horizontal view position wraps
-        const dy = lightningBloomView[1] - renderViewY;
-        bloomOffsetX = 0.5 * (dx * lightningBloomView[2] - bloomScale);
-        bloomOffsetY = 0.5 * (dy * canvas_aspect * lightningBloomView[2] - bloomScale);
+        const dy = bloomPyramidView[1] - renderViewY;
+        bloomOffsetX = 0.5 * (dx * bloomPyramidView[2] - bloomScale);
+        bloomOffsetY = 0.5 * (dy * canvas_aspect * bloomPyramidView[2] - bloomScale);
       }
       gl.uniform4f(getUniformLoc(postProcessingProgram, 'bloomReprojection'), bloomScale, bloomScale, bloomOffsetX, bloomOffsetY);
       gl.uniform1i(getUniformLoc(postProcessingProgram, 'toneMappingEnabled'), guiControls.filmicToneMapping);
@@ -17039,7 +17456,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform1f(getUniformLoc(IRtempDisplayProgram, 'Xmult'), horizontalDisplayMult);
 
         gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, lightTexture_0);
+        gl.bindTexture(gl.TEXTURE_2D, currentLightTexture());
       } else if (guiControls.displayMode == 'DISP_IRUPTEMP') {
         gl.useProgram(IRtempDisplayProgram);
         gl.uniform2f(getUniformLoc(IRtempDisplayProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
@@ -17049,7 +17466,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.uniform1f(getUniformLoc(IRtempDisplayProgram, 'Xmult'), horizontalDisplayMult);
 
         gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, lightTexture_0);
+        gl.bindTexture(gl.TEXTURE_2D, currentLightTexture());
       } else {
         gl.useProgram(universalDisplayProgram);
         gl.uniform2f(getUniformLoc(universalDisplayProgram, 'aspectRatios'), sim_aspect, canvas_aspect);
@@ -17084,7 +17501,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           break;
         case 'DISP_IRHEATING':
           gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, lightTexture_0);
+          gl.bindTexture(gl.TEXTURE_2D, currentLightTexture());
           gl.uniform1i(getUniformLoc(universalDisplayProgram, 'quantityIndex'), 1);
           gl.uniform1f(getUniformLoc(universalDisplayProgram, 'dispMultiplier'), 50000.0);
           break;
@@ -17852,7 +18269,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-21.87');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.88');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

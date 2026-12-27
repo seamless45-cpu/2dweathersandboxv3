@@ -31,7 +31,7 @@ function assert(condition, message) {
 }
 
 const probeStart = app.indexOf('const gpuQueueDrained = !gpuQueueBusy;');
-const bloomDecision = app.indexOf('const bloomFullNeeded = bloomForcedActive || bloomDetectedBright;');
+const bloomDecision = app.indexOf('const bloomFullNeeded = bloomDetectedBright || !drawGateQuerySupported;');
 assert(probeStart >= 0 && bloomDecision > probeStart, 'the probe block and the bloom decision must be findable');
 const probeBlock = app.slice(probeStart, bloomDecision);
 
@@ -151,11 +151,12 @@ check('a finished pyramid is reused for a bounded number of frames, then skipped
 check('the freshness marker is only advanced by a pyramid that actually ran', () => {
   const runs = app.match(/bloomPyramidFrameNum = frameNum;/g) || [];
   assert(runs.length === 1, 'exactly one place completes a pyramid: ' + runs.length);
-  // The lightning reuse path composes an older pyramid; it must not make it look fresh, or
-  // the hold would never expire while a strike animates.
-  const reuse = app.slice(app.indexOf('if (skipLightningBloomFrame)\n        bloomActiveThisFrame = true;'),
-                          app.indexOf('if (skipLightningBloomFrame)\n        bloomActiveThisFrame = true;') + 200);
-  assert(!/bloomPyramidFrameNum/.test(reuse), 'the reuse path must not refresh the marker');
+  // The held-pyramid path composes an older pyramid; it must not make it look
+  // fresh, or the hold would never expire while the gate says no bright pixels.
+  const reuseStart = app.indexOf('if (!bloomFullNeeded && pyramidAge <= BLOOM_PYRAMID_HOLD_FRAMES)');
+  assert(reuseStart >= 0, 'the held-pyramid path is missing');
+  const reuse = app.slice(reuseStart, reuseStart + 300);
+  assert(!/bloomPyramidFrameNum = frameNum/.test(reuse), 'the reuse path must not refresh the marker');
 });
 
 check('recreating the bloom targets or the scene forgets the old pyramid', () => {

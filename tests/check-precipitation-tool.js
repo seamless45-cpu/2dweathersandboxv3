@@ -30,7 +30,7 @@ check('precipitation vertex shader declares the brush uniforms',
 check('inactive droplets inside the brush spawn directly without cloud cover',
   /bool painted = false;/.test(precipVert) &&
   /if \(precipBrushActive == 1 && water\[TOTAL\] < 1000\. && base\[TEMPERATURE\] < 500\. && precipBrush\.w > 0\.0\)/.test(precipVert) &&
-  /if \(painted\) \{/.test(precipVert) &&
+  /if \(painted \|\| severeBurst\) \{/.test(precipVert) &&
   /newMass\[WATER\] = initalMass;\s*\/\/ rain/.test(precipVert) &&
   /newMass\[ICE\] = initalMass;\s*\/\/ snow/.test(precipVert));
 check('painted freezing droplets fall as snow, the rest as rain',
@@ -43,7 +43,7 @@ check('painted freezing droplets fall as snow, the rest as rain',
   })());
 check('painted droplets skip the cloud-density lightning feedback',
   (() => {
-    const painted = precipVert.indexOf('if (painted) {');
+    const painted = precipVert.indexOf('if (painted || severeBurst) {');
     const natural = precipVert.indexOf('sound/feedback[START_ITERNUM]', painted); // sanity marker, absent
     const nextElse = precipVert.indexOf('} else {', painted);
     const paintedBlock = precipVert.slice(painted, nextElse);
@@ -54,7 +54,7 @@ check('painted droplets keep falling after the stroke: pass stays on for a full-
   /let precipToolForcedUntil = 0;/.test(app) &&
   /const paintingPrecipNow = leftMousePressed && guiControls\.tool == 'TOOL_PRECIPITATION' && iterNum > 0;/.test(app) &&
   /if \(paintingPrecipNow\)\s*\n\s*precipToolForcedUntil = iterNum \+ 3600;/.test(app) &&
-  /if \(guiControls\.enablePrecipitation \|\| iterNum <= precipToolForcedUntil\) \{/.test(app));
+  /const precipitationNeedsBoundary = guiControls\.enablePrecipitation \|\| iterNum <= precipToolForcedUntil/.test(app));
 check('frame loop uploads brush position, radius, intensity and wrap to the precipitation program',
   /const precipToolPainting = leftMousePressed && guiControls\.tool == 'TOOL_PRECIPITATION' && iterNum > 0;/.test(app) &&
   /gl\.uniform4f\(getUniformLoc\(precipitationProgram, 'precipBrush'\)/.test(app) &&

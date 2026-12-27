@@ -48,6 +48,12 @@ uniform int tornadoCount;
 uniform bool tornadoWrapHorizontally;
 uniform vec4 tornadoFunnelSizes;
 
+// Persistent severe-weather forcings (Derecho and microburst tools). Two
+// RGBA texels per event; see uploadSevereWeatherUniforms in app.js.
+uniform sampler2D severeWeatherDataTex;
+uniform int severeWeatherCount;
+uniform bool severeWeatherWrapHorizontally;
+
 // Power lines (User Interaction tool): downed/faulted live conductors emit heat,
 // arcing smoke, and can spark brush fires on dry vegetated ground.
 uniform sampler2D powerLineDataTex;
@@ -277,6 +283,74 @@ void main()
     gravityForce -= precipFeedback[MASS] * gravMult * waterWeight; // precipitation weigth added to gravity force
 
     base[VY] += gravityForce;
+
+    // Persistent severe-weather injection. These are user-placed simulation
+    // events, not labels: relax the local flow toward a bounded target on each
+    // boundary iteration so a Derecho or microburst remains active without
+    // accumulating unbounded velocity. Solid cells never enter this branch.
+    if (severeWeatherCount > 0) {
+      for (int swIndex = 0; swIndex < severeWeatherCount; swIndex++) {
+        vec4 swInfo = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2, 0), 0);
+        vec4 swMeta = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2 + 1, 0), 0);
+        float swStrength = abs(swMeta.w);
+        if (swStrength < 0.00001)
+          continue;
+        float swDx = texCoord.x - swInfo.x;
+        if (severeWeatherWrapHorizontally)
+          swDx = mod(swDx + 0.5, 1.0) - 0.5;
+        float swDxCells = swDx * resolution.x;
+        float swRadiusX = max(swInfo.z * resolution.x, 1.0);
+        float swNx = swDxCells / swRadiusX;
+
+        if (swMeta.x < 0.5) {
+          // Derecho: a broad, sustained straight-line jet. The rear half has
+          // a gentle downdraft and the front half an updraft, providing the
+          // vertical wind shear that a horizontal Wind Push brush cannot make.
+          float swRadiusY = max(swInfo.w * resolution.y, 1.0);
+          float swNy = (texCoord.y - swInfo.y) * resolution.y / swRadiusY;
+          if (abs(swNx) >= 1.0 || abs(swNy) >= 1.0)
+            continue;
+          float swMask = (1.0 - smoothstep(0.55, 1.0, abs(swNx))) *
+                         (1.0 - smoothstep(0.55, 1.0, abs(swNy)));
+          float swDepth = max(swMeta.y - swMeta.z, 0.0001);
+          float swVertical = clamp((texCoord.y - swMeta.z) / swDepth, 0.0, 1.0);
+          float swJet = swMeta.w * (0.72 + 0.28 * sin(swVertical * PI));
+          base[VX] += (swJet - base[VX]) * swMask * 0.10;
+          float swPhase = clamp((swNx + 1.0) * 0.5, 0.0, 1.0);
+          float swVerticalTarget = (swPhase - 0.5) * 0.10 * swStrength;
+          base[VY] += (swVerticalTarget - base[VY]) * swMask * 0.08;
+        } else {
+          // Microburst: a rain-cooled descending column with divergent flow
+          // at the surface. The precipitation target is bounded, so repeated
+          // iterations do not create an infinite rain source.
+          float swBottom = swMeta.z;
+          float swTop = swMeta.y;
+          if (texCoord.y < swBottom - 0.5 / resolution.y || texCoord.y > swTop + 0.5 / resolution.y || abs(swNx) >= 1.0)
+            continue;
+          float swVertical = clamp((texCoord.y - swBottom) / max(swTop - swBottom, 0.0001), 0.0, 1.0);
+          float swRadial = 1.0 - smoothstep(0.35, 1.0, abs(swNx));
+          float swVerticalMask = smoothstep(0.0, 0.12, swVertical) *
+                                 (1.0 - smoothstep(0.82, 1.0, swVertical));
+          float swMask = swRadial * swVerticalMask;
+          base[VY] += (-swStrength - base[VY]) * swMask * 0.16;
+
+          float swRealTemp = potentialToRealT(base[TEMPERATURE]);
+          if (swRealTemp > 273.15) {
+            float swSatCapacity = maxWater(swRealTemp);
+            float swSubsat = clamp((swSatCapacity - water[TOTAL]) / max(swSatCapacity, 0.001), 0.0, 1.0);
+            base[TEMPERATURE] -= min(0.018 * swMask * swSubsat, 0.020);
+          }
+          water[PRECIPITATION] = max(water[PRECIPITATION], swMask * 0.32);
+
+          float swSurfaceDistance = (texCoord.y - swBottom) * resolution.y;
+          if (swSurfaceDistance < 5.0) {
+            float swOutflowMask = (1.0 - smoothstep(0.0, 5.0, swSurfaceDistance)) * swRadial;
+            float swOutflow = sign(swDxCells) * swStrength * 0.42;
+            base[VX] += (swOutflow - base[VX]) * swOutflowMask * 0.18;
+          }
+        }
+      }
+    }
 
     // base.x += sin(texCoord.x * PI * 2.0 + iterNum * 0.000005) * (1. - texCoord.y) * 0.00015; // phantom force to simulate high and low pressure areas
 

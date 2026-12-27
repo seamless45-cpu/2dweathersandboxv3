@@ -270,7 +270,7 @@ check('the slot count agrees between app.js, common.glsl and this test',
   // The clamped moving threshold drives the leader. The return stroke's 0.95 cutoff is
   // already baked into the red channel, so it is filtered after the cut.
   check('CG uses the upstream leader threshold and return-stroke cutoff',
-    /float trunk = boltTrunkCoverage\(textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\);/.test(cgSection) &&
+    /float trunk = boltTrunkCoverage\(artwork\.r, gradX, gradY\);/.test(cgSection) &&
     /pixVal = trunk \* \(1\.0 - returnThreshold\);/.test(cgSection) &&
     /const float returnThreshold = 0\.95;/.test(cgSection) &&
     /float threshold = clamp\(1\.0 - lightningTime \* branchShowFactor \+ lightningTexCoord\.y \* branchShowFactor, 0\.0, 1\.0\);/.test(cgSection) &&

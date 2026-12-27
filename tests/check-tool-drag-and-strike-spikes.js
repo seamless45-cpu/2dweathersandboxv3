@@ -266,17 +266,17 @@ check('the brush still paints from the same coordinates', () => {
 
 /* --------------------------------- 5. brush input does not force full bloom */
 
-check('painting does not force a full-screen bloom pyramid for a sub-threshold cursor', () => {
-  const line = /const bloomForcedActive = [^;]+;/.exec(app);
-  assert(line, 'bloomForcedActive is gone');
-  assert(!/brushApplyingNow|leftMousePressed/.test(line[0]),
-    'painting must not force the full bloom pyramid');
-  assert(/below the bright-pass/.test(app),
-    'the code must document why the cursor itself does not require forced bloom');
-  assert(/const bloomFullNeeded = bloomForcedActive \|\| bloomDetectedBright;/.test(app),
+check('brush and strike inputs leave bloom to its setting and bright-pixel gate', () => {
+  assert(!/const bloomForcedActive/.test(app), 'no tool or strike forces the full-screen bloom pyramid');
+  assert(/bright pixels|bright-pass/.test(app),
+    'the bright-pixel gate remains explicit in the bloom implementation');
+  assert(/const bloomFullNeeded = bloomDetectedBright \|\| !drawGateQuerySupported;/.test(app),
     'real scene highlights must still trigger bloom through the normal bright-pass gate');
-  assert(/lightningActiveForFrame/.test(line[0]), 'a strike must still force the full pyramid');
-  assert(/hasFireOrBuiltWalls/.test(line[0]), 'fire and built walls still emit light');
+  assert(!/lightningBloomParity/.test(app), 'a strike must not select the raw whole-scene bloom branch');
+  assert(/vec3 lightning = sceneCol - background;/.test(fs.readFileSync('shaders/fragment/isolateBrightPartsShader.frag', 'utf8')),
+    'the bounded bolt/background isolation remains in the bright pass');
+  assert(!/hasFireOrBuiltWalls.*bloomForcedActive|bloomForcedActive.*hasFireOrBuiltWalls/.test(app),
+    'fire and built walls still use their actual scene brightness');
 });
 
 /* --------------------------------------- 6. the report can prove it next round */

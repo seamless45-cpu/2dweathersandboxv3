@@ -84,7 +84,7 @@ check('a flash lights the slab it lives in and a stroke lights the cloud under i
   /float cgDx = lightningPos\.x - texCoord\.x;\s*\n\s*vec2 dist = vec2\(cgDx, max\(\(abs\(lightningPos\.y \/ 2\. - texCoord\.y\) - 0\.1 \* lightningHeightScale\(\)\), 0\.\)\);/.test(displayShader),
   'the shipped lobe is a point below the strike (clipped at the tile edge); a network is a slab');
 check('stroke uses explicit screen-space gradients and preserves its own bolt artwork',
-  /textureGrad\(lightningTex, lightningTexCoord, gradX, gradY\)\.r, gradX, gradY\)/.test(displayShader) &&
+  /float trunk = boltTrunkCoverage\(artwork\.r, gradX, gradY\);/.test(displayShader) &&
   /screenTexDx = dFdx\(texCoord\)/.test(displayShader) &&
   !/flash \? texture/.test(displayShader));
 check('bolt artwork has mipmaps and bounded anisotropic filtering when supported',

@@ -47,7 +47,7 @@
 
 'use strict';
 
-const VERSION = '2026-12-21.87';
+const VERSION = '2026-12-26.88';
 
 const APP_CACHE_PREFIX = 'weather-sandbox-';
 const SHELL_CACHE_PREFIX = APP_CACHE_PREFIX + 'shell-';
@@ -101,6 +101,7 @@ const PRECACHE = [
   './shaders/fragment/pressureShader.frag',
   './shaders/fragment/realisticDisplayShader.frag',
   './shaders/fragment/reflectivityDisplayShader.frag',
+  './shaders/fragment/resetAtmosphereShader.frag',
   './shaders/fragment/setupShader.frag',
   './shaders/fragment/skyBackgroundDisplayShader.frag',
   './shaders/fragment/temperatureDisplayShader.frag',

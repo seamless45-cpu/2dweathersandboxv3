@@ -51,7 +51,7 @@ const pyramidStart = app.indexOf('// BLOOM', bloomStart);
 assert(bloomStart >= 0 && pyramidStart > bloomStart, 'the bloom block must be findable');
 const brightPass = app.slice(bloomStart, pyramidStart);
 const gated = brightPass.slice(brightPass.indexOf('} else {'));
-const forced = brightPass.slice(brightPass.indexOf('if (bloomForcedActive) {'), brightPass.indexOf('} else {'));
+const forced = brightPass.slice(brightPass.indexOf('if (useUngatedBrightPass) {'), brightPass.indexOf('} else {'));
 
 /* ------------------------------------------- 1. every frame defines the whole target */
 
@@ -96,20 +96,20 @@ check('the occlusion query still only counts bright pixels', () => {
 
 /* -------------------------------- 3. bloom is composited only from a pyramid of this frame */
 
-check('bloom is never composited from a bright pass that was not blurred', () => {
-  // bloomFBOs[0] holds the bright pass on entry and the finished pyramid on exit, so the
-  // composite may only run after the pyramid has, or (for the lightning frames that reuse
-  // it) after a complete pyramid was built on an earlier frame.
+check('bloom is composited only from a complete or deliberately held pyramid', () => {
+  // bloomFBOs[0] holds the bright pass on entry and the finished pyramid on exit,
+  // so the composite may only run after the pyramid has, or after a complete
+  // pyramid was built on an earlier frame and is being held/reprojected.
   assert(/else if \(!bloomFullNeeded\) \{\s*\n\s*bloomActiveThisFrame = false;/.test(app),
     'no pyramid, no bloom');
-  assert(/bloomActiveThisFrame = true;\s*\n\s*\/\/ BLOOM/.test(app),
+  assert(/if \(!bloomFullNeeded && pyramidAge <= BLOOM_PYRAMID_HOLD_FRAMES\) \{[\s\S]{0,180}bloomActiveThisFrame = true;/.test(app),
+    'a recent complete pyramid may be held');
+  assert(/else \{\s*\n\s*bloomActiveThisFrame = true;[\s\S]{0,300}\/\/ BLOOM/.test(app),
     'the flag is set by the pyramid itself');
-  assert(/if \(skipLightningBloomFrame\)\s*\n\s*bloomActiveThisFrame = true; \/\/ reuse the last complete bloom pyramid/.test(app),
-    'the only reuse is the lightning cache, and it requires lightningBloomCacheValid');
-  assert(/if \(skipLightningBloomFrame\) bloomGateFrames\.reusedPyramid\+\+;/.test(app),
-    'and the report counts each reuse where the decision is made');
-  assert(/lightningActiveForFrame && \(frameNum % 2 === 1\) && lightningBloomCacheValid/.test(app),
-    'the cache is only reused when a complete pyramid exists');
+  assert(/bloomPyramidFrameNum = frameNum;/.test(app), 'only a completed pyramid refreshes the freshness marker');
+  assert(/bloomPyramidView\[2\] = cam\.curZoom;/.test(app), 'the held view must be recorded');
+  assert(/bloomScale = bloomPyramidView\[2\] \/ cam\.curZoom - 1;/.test(app),
+    'a held pyramid must be reprojected for the current camera');
 });
 
 /* ------------------------------------------------- 4. the report can say which path ran */

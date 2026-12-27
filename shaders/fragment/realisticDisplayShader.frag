@@ -636,7 +636,10 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
   const float forkRadiance = 0.8; // HDR, before the strike loop's 2x channel gain
   vec2 uvScale = vec2(scaleMult * aspectRatios[0] / lightningTexAspect, -scaleMult);
   vec2 gradX = screenTexDx * uvScale, gradY = screenTexDy * uvScale;
-  float trunk = boltTrunkCoverage(textureGrad(lightningTex, lightningTexCoord, gradX, gradY).r, gradX, gradY);
+  // Fetch the RG artwork once. The main-return path uses both channels; the
+  // old second textureGrad for forks was a full extra texture fetch per pixel.
+  vec2 artwork = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).rg;
+  float trunk = boltTrunkCoverage(artwork.r, gradX, gradY);
   float pixVal;
   if (lightningTime > 1.0) { // main bolt
     sampledStrikeCoverage = trunk;
@@ -650,7 +653,7 @@ vec3 displayLightning(vec2 pos, float originX, float lightningTime, float curren
     currentLightningIntensity *= mainBoltBrightness;
     pixVal *= currentLightningIntensity;
     if (forkFade > 0.0) {
-      vec2 art = textureGrad(lightningTex, lightningTexCoord, gradX, gradY).rg;
+      vec2 art = artwork;
       // Square root: thin forks and mip-averaged ones stay visible.
       float fork = clamp(1.15 * sqrt(max(art.g - art.r, 0.0)) - 0.08, 0.0, 1.0);
       sampledStrikeCoverage = max(trunk, fork);
