@@ -116,14 +116,19 @@ check('existing funnels are re-pinned to the real cloud base and fed by the stor
 
 check('stretching: spin-up outpaces spin-down (angular-momentum intensification)',
   /const rate = target > t\.strength \? 0\.016 : \(ropeOut > 0 \? 0\.014 : 0\.009\);/.test(appSource));
-check('starved funnels rope out and are dropped',
-  /tornadoes = tornadoes\.filter\(t => t\.strength >= 0\.02 \|\| t\.age < 60\);/.test(appSource));
+check('starved funnels rope out and are dropped within a bounded dissipation window',
+  /const dissipated = t\.age >= maxAge \+ TORNADO_DISSIPATION_TAIL;/.test(appSource) &&
+  /return !dissipated && \(t\.strength >= 0\.02 \|\| t\.age < 60\);/.test(appSource) &&
+  /const TORNADO_DISSIPATION_TAIL = 240;/.test(appSource));
 check('every funnel rolls a lifespan at spawn, scales with vorticity, and ropes out over the last stretch of it',
   /const TORNADO_BASE_LIFESPAN = 2000;/.test(appSource) &&
   /const TORNADO_LIFESPAN_SPREAD = 0\.35;/.test(appSource) &&
   /maxAge: Math\.round\(TORNADO_BASE_LIFESPAN \* lifespanRoll \* lifespanVortScale\),/.test(appSource) &&
   /const ropeOut = clamp\(\(lifeFrac - 0\.72\) \/ 0\.28, 0, 1\);/.test(appSource) &&
   /target \*= 1\.0 - ropeOut;/.test(appSource));
+check('the visible funnel narrows with the same rope-out as its wind',
+  /const targetFunnelSize = clamp\(\(t\.baseFunnelSize \+ condensationBoost\) \* \(1\.0 - 0\.65 \* ropeOut\), 0\.10, 1\.0\);/.test(appSource) &&
+  /const sizeRate = ropeOut > 0\.0 \? 0\.020 : 0\.008;/.test(appSource));
 check('spawn strength is low; the storm does the intensifying',
   /spawnTornado\(xTexCoord, 0\.18, best\.surface, best\.surfaceType\);/.test(appSource));
 
@@ -162,7 +167,9 @@ check('the funnel actually swirls and expands from condensation + vorticity',
   /base\[VX\] \+= tangent\.x \* vTan \* swirlGain \* effectiveStrength \* swirlWeight;/.test(boundaryShader) &&
   /base\[VY\] \+= tangent\.y \* vTan \* swirlGain \* effectiveStrength \* swirlWeight;/.test(boundaryShader) &&
   /float condensationScale = 1\.0 \+ 0\.35 \* max\(dryness, smoothstep\(0\.45, 2\.2, water\[CLOUD\]\)\);/.test(boundaryShader) &&
-  /float funnelSizeScale = vortSizeBoost \* condensationScale;/.test(boundaryShader));
+  /vec4 funnelGeometry = tornadoFunnelGeometry\(strength, funnelSizeParam, vorticity\);/.test(boundaryShader) &&
+  /float baseCoreRadius = funnelGeometry\.y \* condensationScale;/.test(boundaryShader) &&
+  /float influenceCells = funnelGeometry\.z \* condensationScale;/.test(boundaryShader));
 const tornadoForcing = boundaryShader.slice(boundaryShader.indexOf('if (tornadoCount > 0)'), boundaryShader.indexOf('if (nextToWall)', boundaryShader.indexOf('if (tornadoCount > 0)')));
 check('tornado gusts fade smoothly across a broad wind-only footprint without emitting smoke or spray',
   /float gustRadius = influenceCells \* 3\.75;/.test(tornadoForcing) &&
@@ -260,6 +267,11 @@ check('the damage pass rates trees, buildings, and rods and is limited to the fu
   /WALLTYPE_URBAN \|\| w\[TYPE\] == WALLTYPE_INDUSTRIAL/.test(damageShader) &&
   /float mph = tornadoSurfaceRaw\(t\.z, abs\(dxr\), fParam, vorticity\) \* windScale;/.test(damageShader) &&
   /damageOut = vec4\(maxTree, maxBuilding, maxRod, 0\.0\);/.test(damageShader));
+check('damage search reach comes from the shared funnel geometry',
+  /vec4 funnelGeometry = tornadoFunnelGeometry\(t\.z, fParam, vorticity\);/.test(damageShader) &&
+  /int damageReach = min\(MAX_DAMAGE_REACH, int\(ceil\(funnelGeometry\.z \+ 2\.0\)\)\);/.test(damageShader) &&
+  /for \(int dx = -damageReach; dx <= damageReach; dx\+\+\)/.test(damageShader) &&
+  /vec4 tornadoFunnelGeometry\(float strength, float funnelSizeParam, float vort\)/.test(commonGlsl));
 check('the funnel wind is one shared function; forcing and damage use the same surface speed',
   /float tornadoSurfaceRaw\(float strength, float rCells, float funnelSizeParam, float vort\)/.test(commonGlsl) &&
   /return min\(v \* 0\.85, TORNADO_MAX_WIND_RAW\);/.test(commonGlsl) &&

@@ -5,7 +5,7 @@
 // Coverage:
 //  - planckBlackbody() exists and is the Tanner Helland fit, unit-blue gain
 //  - every natural variant's colour is derived from its Kelvin temperature;
-//    superbolt/hyperbolt keep their pinned fictional hues untouched
+//    superbolt/hyperbolt retain their explicit nominal temperatures and gains
 //  - lifetimes: lightningRepeatPeriod + lightningLifetimeScale shared between
 //    the slot manager and the display pass (time-warped, not merely gated)
 //  - per-variant branch budgets: CG 1-3, external+CG 1-2 / 2-3 / 3-4 by class,
@@ -44,8 +44,11 @@ function check(name, condition, detail) {
 
 /* ----------------------------------------------------- blackbody helper */
 
-check('unused temperature conversion is removed from the hot display path',
-  !/planckBlackbody\(/.test(display) && /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(display));
+check('the hot display path uses the shared Planck conversion and cached strike temperature',
+  /vec3 planckBlackbody\(float kelvin\)/.test(common) &&
+  /vec3 channelColor = planckBlackbody\(kelvin\)/.test(display) &&
+  /strikeColorState\.w > 0\.0/.test(display) &&
+  /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(display));
 
 check('special classes retain their intensity gains and take their type colour',
   /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(display) && /positive \? 3600\.0 : 2400\.0/.test(display) &&

@@ -4027,10 +4027,10 @@ let severeWeatherEvents = [];
 let severeWeatherVersion = 0;
 let severeWeatherIdCounter = 0;
 const severeWeatherStatus = { placed : '0' };
-function hasActiveMicroburst()
+function hasActiveSevereWeather()
 {
   return typeof severeWeatherEvents !== 'undefined' && severeWeatherEvents.some(event =>
-    event.kind === 'microburst' && Number.isFinite(event.strengthRaw) && Math.abs(event.strengthRaw) > 0.00001);
+    Number.isFinite(event.strengthRaw) && Math.abs(event.strengthRaw) > 0.00001);
 }
 function updateSevereWeatherStatus()
 {
@@ -4062,6 +4062,9 @@ const TORNADO_VORTICITY_REFERENCE = 0.005;
 // and ropes out over the last quarter of its life. Manual placements age too.
 const TORNADO_BASE_LIFESPAN = 2000;   // iterations (0.288 in-game seconds each) ~ 9.6 in-game minutes
 const TORNADO_LIFESPAN_SPREAD = 0.35; // ±35% per funnel, rolled at spawn
+// A short residual window lets the last of the rope-out decay naturally, but
+// gives every funnel a hard upper bound even if a storm keeps feeding it.
+const TORNADO_DISSIPATION_TAIL = 240;
 const tornadoStatus = { placed : '0' };
 let tornadoIdCounter = 0;
 let lastTornadoScanIteration = -1e9;
@@ -11330,11 +11333,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         : 1.0 + 0.45 * ((vortScale - 1.0) / 3.0);
       if (t.baseFunnelSize === undefined)
         t.baseFunnelSize = t.funnelSize ?? 0.5;
-      if (t.fed > 0.35 && ropeOut < 0.5) {
-        const condensationBoost = clamp((t.fed - 0.35) / 0.65, 0.0, 1.0) * (0.14 + 0.22 * Math.max(vortScale - 1.0, 0.0) / 3.0);
-        const targetFunnelSize = clamp(t.baseFunnelSize + condensationBoost, 0.10, 1.0);
-        t.funnelSize += (targetFunnelSize - (t.funnelSize ?? t.baseFunnelSize)) * (1.0 - Math.pow(0.992, steps));
-      }
+      // Condensation can widen a fed funnel, but the same rope-out that removes
+      // its wind also narrows the visible funnel. Width, surface wind and the
+      // damage pass therefore all see the same shrinking morphology slot.
+      const condensationBoost = t.fed > 0.35
+        ? clamp((t.fed - 0.35) / 0.65, 0.0, 1.0) * (0.14 + 0.22 * Math.max(vortScale - 1.0, 0.0) / 3.0)
+        : 0.0;
+      const targetFunnelSize = clamp((t.baseFunnelSize + condensationBoost) * (1.0 - 0.65 * ropeOut), 0.10, 1.0);
+      const sizeRate = ropeOut > 0.0 ? 0.020 : 0.008;
+      t.funnelSize += (targetFunnelSize - (t.funnelSize ?? t.baseFunnelSize)) * (1.0 - Math.pow(1.0 - sizeRate, steps));
       let target = t.fed > 0.30 ? clamp((0.25 + 0.75 * t.fed) * (t.windScale ?? 1.0) * vortStrengthBoost, 0.10, 1.0) : 0.0;
       target *= 1.0 - ropeOut;
       // angular-momentum stretching: spin-up is faster than spin-down, like the
@@ -11347,7 +11354,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const step = (Number.isFinite(t.wind) ? t.wind : 0.0) * steps / sim_res_x;
       t.x = guiControls.wrapHorizontally ? mod(t.x + step, 1.0) : clamp(t.x + step, 0.0, 0.999999);
     }
-    tornadoes = tornadoes.filter(t => t.strength >= 0.02 || t.age < 60);
+    tornadoes = tornadoes.filter(t => {
+      const maxAge = t.maxAge || TORNADO_BASE_LIFESPAN;
+      const dissipated = t.age >= maxAge + TORNADO_DISSIPATION_TAIL;
+      // Keep the existing grace period for a newly spawned weak funnel, but
+      // never let a fed or otherwise persistent vortex outlive its rope-out.
+      return !dissipated && (t.strength >= 0.02 || t.age < 60);
+    });
     if (tornadoes.length > 0 && powerLines.length > 0) {
       let plChanged = false;
       for (const t of tornadoes) {
@@ -11764,7 +11777,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const playedManualFlashStrikes = new WeakSet();
   let manualLightningActiveUntil = -1;
   let precipToolForcedUntil = 0; // iteration until which the droplet pass stays on after a Precipitation-tool stroke
-  let microburstPrecipForcedUntil = 0; // let microburst droplets finish falling after the event is removed
+  let severePrecipForcedUntil = 0; // let severe-weather droplets finish falling after the event is removed
   let precipFeedbackCleared = false;
   let lastPrecipBrushActive = -1;
   let lastLightningSlotIter = -1e9;
@@ -12998,7 +13011,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lightningRenderStateCleared = true;
     precipFeedbackCleared = true;
     precipToolForcedUntil = 0;
-    microburstPrecipForcedUntil = 0;
+    severePrecipForcedUntil = 0;
     lastPrecipBrushActive = -1;
     lightningDataSrc = 0;
 
@@ -15986,14 +15999,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
             numIterations = 1;
           const hasVaporGeneratorsBnd = lightningRods.some(rod => rod.isVapor);
           const hasTornadoBnd = tornadoes.length > 0;
-          const hasMicroburstBnd = hasActiveMicroburst();
-          if (hasMicroburstBnd)
-            microburstPrecipForcedUntil = iterNum + 3600;
+          const hasSevereWeatherBnd = hasActiveSevereWeather();
+          if (hasSevereWeatherBnd)
+            severePrecipForcedUntil = iterNum + 3600;
           const precipitationNeedsBoundary = guiControls.enablePrecipitation || iterNum <= precipToolForcedUntil ||
-                                             iterNum <= microburstPrecipForcedUntil || hasMicroburstBnd;
+                                             iterNum <= severePrecipForcedUntil || hasSevereWeatherBnd;
           const hasLightningSlotsBnd = guiControls.enablePrecipitation || pendingArtificialLightning.length > 0 ||
                                        fixedLightningDemo.enabled || iterNum <= manualLightningActiveUntil || iterNum <= lastLightningSlotIter + 4;
-          const canSkipPrecipBnd = !hasMicroburstBnd && iterNum > microburstPrecipForcedUntil &&
+          const canSkipPrecipBnd = !hasSevereWeatherBnd && iterNum > severePrecipForcedUntil &&
                                    ((precipFeedbackCleared && !guiControls.enablePrecipitation && iterNum > precipToolForcedUntil) ||
                                     (numIterations === 1 && !precipQueryPending && !precipFeedbackActiveDetected &&
                                      !(leftMousePressed && guiControls.tool === 'TOOL_PRECIPITATION')));

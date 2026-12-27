@@ -33,7 +33,7 @@ bool inLightningWorldTile()
 
 void main()
 {
-  float illumination = 0.0;
+  vec3 illumination = vec3(0.0);
   vec2 gate = texelFetch(lightningActiveTex, ivec2(0, 0), 0).rg;
   if (gate.r > 0.5 && inLightningWorldTile()) {
     int slotLimit = int(round(gate.g * 255.0));
@@ -47,6 +47,10 @@ void main()
       vec4 data = texelFetch(lightningDataTex, ivec2(slot, 0), 0);
       vec4 meta = texelFetch(lightningDataTex, ivec2(slot, 1), 0);
       vec4 stateExtra = texelFetch(lightningRenderStateTex, ivec2(slot, 1), 0);
+      vec4 colorState = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
+      float strikeKelvin = colorState.w > 0.0
+        ? colorState.w : lightningStrikeTemperature(data, meta);
+      vec3 strikeTint = planckBlackbody(strikeKelvin);
 
       vec2 strikePos = data.xy;
       float currentIntensity = state.y;
@@ -78,12 +82,12 @@ void main()
         vec2 originDist = vec2(originDx * aspectRatios[0], texCoord.y - strikePos.y);
         float midDx = 0.5 * (strikePos.x + meta.x) - texCoord.x;
         vec2 midDist = vec2(midDx * aspectRatios[0], texCoord.y - 0.5 * (strikePos.y + metaRawZ));
-        illumination += lightningOnLightBrightness * 0.55 /
+        illumination += strikeTint * (lightningOnLightBrightness * 0.55 /
           ((dot(originDist, originDist) * 0.25) + 0.03 * hScale) *
-          ccIntensityGain * ccTailFade * currentIntensity;
-        illumination += lightningOnLightBrightness * 0.45 /
+          ccIntensityGain * ccTailFade * currentIntensity);
+        illumination += strikeTint * (lightningOnLightBrightness * 0.45 /
           ((dot(midDist, midDist) * 0.3025) + 0.035 * hScale) *
-          ccIntensityGain * ccTailFade * currentIntensity;
+          ccIntensityGain * ccTailFade * currentIntensity);
       } else {
         float cgDx = strikePos.x - texCoord.x;
         vec2 dist = vec2(cgDx, max((abs(strikePos.y / 2.0 - texCoord.y) - 0.1 * hScale), 0.0));
@@ -94,18 +98,18 @@ void main()
       strikeLight *= isExternalPositive ? extCurve : currentIntensity;
       if (isSuperbolt)
         strikeLight *= strokeBrightnessMult;
-      illumination += strikeLight;
+      illumination += strikeTint * strikeLight;
 
       if (isExternalPositive) {
         // Preserve the original external-CG double shoulder contribution.
-        illumination += strikeLight;
+        illumination += strikeTint * strikeLight;
         float originDx = meta.x - texCoord.x;
         vec2 originDist = vec2(originDx * aspectRatios[0], texCoord.y - strikePos.y);
-        illumination += lightningOnLightBrightness * 2.0 /
+        illumination += strikeTint * (lightningOnLightBrightness * 2.0 /
           ((dot(originDist, originDist) * 0.49) + 0.03 * hScale) * extCurve *
-          (isSuperbolt ? strokeBrightnessMult : 1.0);
+          (isSuperbolt ? strokeBrightnessMult : 1.0));
       }
     }
   }
-  illuminationOutput = vec4(illumination, 0.0, 0.0, 1.0);
+  illuminationOutput = vec4(illumination, 1.0);
 }

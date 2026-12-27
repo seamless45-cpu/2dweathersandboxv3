@@ -75,28 +75,41 @@ uniform float secondsPerIteration;  // 0.288 s per simulation iteration
 
 #include "common.glsl"
 
-// Return the strongest microburst rain mask at a normalized position. The
-// geometry matches the downdraft/outflow column in boundaryShader.frag so the
-// droplets and the cooling/velocity forcing occupy the same air.
-float microburstRainMask(vec2 p)
+// Return the strongest severe-weather rain mask at a normalized position. The
+// shaft geometry matches boundaryShader.frag so droplets and the cooling and
+// velocity forcing occupy the same air. Microbursts use their descending core;
+// Derechos use their rain shaft, with a direction-aware leading precipitation
+// edge. The separate surface gust/outflow is intentionally not a rain source.
+float severeWeatherRainMask(vec2 p)
 {
   float mask = 0.0;
   for (int swIndex = 0; swIndex < severeWeatherCount; swIndex++) {
     vec4 swInfo = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2, 0), 0);
     vec4 swMeta = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2 + 1, 0), 0);
-    if (swMeta.x < 0.5 || abs(swMeta.w) < 0.00001)
+    float swStrength = abs(swMeta.w);
+    if (swStrength < 0.00001 || p.y < swMeta.z - 0.5 / resolution.y || p.y > swMeta.y + 0.5 / resolution.y)
       continue;
     float dx = p.x - swInfo.x;
     if (severeWeatherWrapHorizontally)
       dx = mod(dx + 0.5, 1.0) - 0.5;
     float nx = dx * resolution.x / max(swInfo.z * resolution.x, 1.0);
-    if (abs(nx) >= 1.0 || p.y < swMeta.z - 0.5 / resolution.y || p.y > swMeta.y + 0.5 / resolution.y)
+    if (abs(nx) >= 1.0)
       continue;
     float vertical = clamp((p.y - swMeta.z) / max(swMeta.y - swMeta.z, 0.0001), 0.0, 1.0);
-    float radial = 1.0 - smoothstep(0.35, 1.0, abs(nx));
-    float verticalMask = smoothstep(0.0, 0.12, vertical) *
-                         (1.0 - smoothstep(0.82, 1.0, vertical));
-    mask = max(mask, radial * verticalMask);
+    float pulse = 0.86 + 0.14 * sin(iterNum * 0.0017 + swInfo.x * 41.0);
+    if (swMeta.x < 0.5) {
+      float direction = swMeta.w < 0.0 ? -1.0 : 1.0;
+      float front = smoothstep(-0.35, 0.95, nx * direction);
+      float horizontal = 1.0 - smoothstep(0.55, 1.0, abs(nx));
+      float verticalMask = smoothstep(0.0, 0.06, vertical) *
+                           (1.0 - smoothstep(0.88, 1.0, vertical));
+      mask = max(mask, horizontal * verticalMask * mix(0.55, 1.0, front) * pulse);
+    } else {
+      float radial = 1.0 - smoothstep(0.30, 1.0, abs(nx));
+      float verticalMask = smoothstep(0.0, 0.06, vertical) *
+                           (1.0 - smoothstep(0.86, 1.0, vertical));
+      mask = max(mask, radial * verticalMask * pulse);
+    }
   }
   return mask;
 }
@@ -148,7 +161,7 @@ void main()
     // spawn. Avoid the second random texture fetch and temperature work; the
     // brush can override cloud requirements, so it keeps the full path.
     water = texture(waterTex, texCoord);
-    float severeRainMask = microburstRainMask(texCoord);
+    float severeRainMask = severeWeatherRainMask(texCoord);
     float severeRainRoll = random2d(vec2(mass[WATER] * 1.71 + 3.3, mass[ICE] * 2.13 + iterNum * 0.77));
     bool severeRain = severeRainMask > 0.0 && severeRainRoll < severeRainMask * 0.08;
     if (precipBrushActive != 1 && !severeRain && water[CLOUD] <= min(aboveZeroThreshold, subZeroThreshold)) {
