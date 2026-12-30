@@ -2836,6 +2836,9 @@ function realisticBandDefs(f)
 {
   const defs = [];
   if (f.singleMrt) defs.push('SINGLE_MRT_DISPLAY');
+  // This define is performance-only. The frame sets it only after the six-row
+  // state prepass has completed; startup callers opt in for lightning keys.
+  if (f.lightning && f.colorCache) defs.push('LIGHTNING_COLOR_CACHE');
   if (!f.lightning) defs.push('DISABLE_LIGHTNING_DISPLAY');
   if (!f.rods) defs.push('DISABLE_RODS_DISPLAY');
   if (!f.cursor) defs.push('DISABLE_CURSOR_DISPLAY');
@@ -13510,12 +13513,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
   }
 
-  // Render-only strike state: five rows of float32 values per slot. Rows 0–3
+  // Render-only strike state: six rows of float32 values per slot. Rows 0–3
   // retain the timeline and shape data; row 4 is a conservative channel AABB
   // used to cull full-screen channel work without changing broad illumination.
+  // Row 5 caches the Planck RGB colour and variant glow once per strike. Keeping
+  // this tiny row separate from the shape rows preserves the existing state
+  // layout and lets full-screen scene/illumination shaders avoid repeating the
+  // temperature-to-colour conversion and glow selection for every pixel.
   // The pass reads the current slot texture and never changes the simulation or slots.
   gl.bindTexture(gl.TEXTURE_2D, lightningRenderStateTexture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, numLightningSlots, 5, 0, gl.RGBA, gl.FLOAT, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, numLightningSlots, 6, 0, gl.RGBA, gl.FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -13523,8 +13530,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   gl.bindFramebuffer(gl.FRAMEBUFFER, lightningRenderStateFrameBuff);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, lightningRenderStateTexture, 0);
   gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-  // Null float storage is undefined until written. Start with an unavailable
-  // (all-zero) bounds row so even the first display fallback is deterministic.
+  // Null float storage is undefined until written. Start with an all-zero state
+  // so bounds, colour and every compatibility fallback are deterministic.
   gl.clearBufferfv(gl.COLOR, 0, zeroColorClearValue);
 
   gl.bindTexture(gl.TEXTURE_2D, lightningActiveTexture);
@@ -14618,6 +14625,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const d = p.__variantDefs || [];
       if (STRUCTURAL_REALISTIC_DEFS.some(x => d.includes(x) !== defs.includes(x)))
         continue;
+      // A cached variant is not a safe stand-in for a frame whose state
+      // prepass did not run. The base program always remains a valid fallback
+      // because its shader contains the row-3 compatibility path.
+      if (p !== realisticDisplayProgram && d.includes('LIGHTNING_COLOR_CACHE') &&
+          !defs.includes('LIGHTNING_COLOR_CACHE'))
+        continue;
       const lost = d.filter(x => visual(x) && !defs.includes(x)).length;   // hides something the frame shows
       const extra = defs.filter(x => visual(x) && !d.includes(x)).length;  // draws something the frame hides
       const score = lost * 100 + extra;
@@ -14649,7 +14662,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   initRealisticDisplayProgram(realisticDisplayProgram);
   // The detail pass uses the full-MRT program so all lightning and coverage
   // outputs retain their original locations, including subsurface/above-sky paths.
-  const lightningDetailDisplayProgram = realisticDisplayProgram;
+  const lightningDetailFallbackDisplayProgram = realisticDisplayProgram;
   realisticDisplayVariants[0] = realisticDisplayProgram;
   const subsurfaceDisplayProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY', 'SINGLE_MRT_DISPLAY'], true);
   const subsurfaceDisplayCoverageProgram = getRealisticDisplayVariant(['SUBSURFACE_ONLY_DISPLAY'], true);
@@ -14677,7 +14690,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     for (const canSplit of [false, true])
       for (const disableAboveSky of [false, true])
         loadPrecompileQueue.push(() => getRealisticDisplayVariant(realisticBandDefs({
-          singleMrt, lightning: !singleMrt, rods: true, cursor: true, power: true, canSplit, disableAboveSky
+          singleMrt, lightning: !singleMrt, colorCache: !singleMrt, rods: true, cursor: true, power: true, canSplit, disableAboveSky
         }), true));
   // The eight blocking layouts above assume rods and power lines are present. A fresh scene
   // has neither, so the key a frame actually requests there is a different one - and on a
@@ -14690,7 +14703,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       for (const canSplit of (cursor ? [false] : [true, false]))
         for (const disableAboveSky of [true, false])
           loadPrecompileQueue.push(() => queueRealisticBuild(realisticBandDefs({
-            singleMrt : !lightning, lightning, rods : false, cursor, power : false, canSplit, disableAboveSky
+            singleMrt : !lightning, lightning, colorCache: lightning, rods : false, cursor, power : false, canSplit, disableAboveSky
           }), false));
   // One load-time precompile per frame (see the boundary note above).
   function pumpLoadPrecompile()
@@ -16684,6 +16697,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const lightningIlluminationTarget = guiControls.displayMode == 'DISP_REAL' && !SETUP_MODE
       ? ensureLightningIlluminationTarget(hdrFBO || sceneHdrFBO) : null;
     let lightningIlluminationUpdatedThisFrame = false;
+    // A cached display variant is safe only after this frame's state draw has
+    // written all six rows. Otherwise the default shader keeps its fallback.
+    let lightningColorCacheReady = false;
     // Resolve every actual 2x HDR target in display space, including the user-selected
     // HDR scale. Averaging bright HDR samples before clipping makes thin channels
     // fill a whole output pixel, regardless of the extra source resolution.
@@ -16696,8 +16712,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (guiControls.displayMode == 'DISP_REAL') {
       // Held, not literal: see LIGHTNING_COVERAGE_HOLD_FRAMES.
       if (!SETUP_MODE && (lightningStateNeeded || guiControls.enablePrecipitation || iterNum <= lastLightningSlotIter + 2048 || !lightningRenderStateCleared || lightningRenderStateRodVersion !== lightningRodsVersion)) {
-        // Only 30 fragments compute strike age, lifetime, flicker, intensity,
-        // variant curves and channel bounds; scene pixels consume that state directly.
+        // Only 36 fragments compute strike age, lifetime, flicker, intensity,
+        // variant curves, colour and channel bounds; scene pixels consume that state directly.
         gl.bindVertexArray(fluidVao);
         gl.disable(gl.BLEND);
         gl.useProgram(lightningRenderStateProgram);
@@ -16712,10 +16728,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         gl.bindTexture(gl.TEXTURE_2D, lightningDataTextures[lightningDataSrc]);
         gl.bindFramebuffer(gl.FRAMEBUFFER, lightningRenderStateFrameBuff);
         gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-        gl.viewport(0, 0, numLightningSlots, 5);
+        gl.viewport(0, 0, numLightningSlots, 6);
         gpuProfiler.begin('lightning render state');
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gpuProfiler.end('lightning render state');
+        lightningColorCacheReady = true;
 
         // Fold the six slot states into a 1 x 1 flag the full-screen scene pass
         // can test with a single texelFetch instead of scanning every slot per
@@ -17033,8 +17050,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       pumpLoadPrecompile();
 
       const bandDefs = realisticBandDefs({
-        singleMrt: singleMrtNow, lightning: lightningStateNeeded, rods: rodsActiveNow,
-        cursor: cursorType !== 0, power: powerLines.length > 0,
+        singleMrt: singleMrtNow, lightning: lightningStateNeeded, colorCache: lightningColorCacheReady,
+        rods: rodsActiveNow, cursor: cursorType !== 0, power: powerLines.length > 0,
         canSplit: canSplitSubsurface, disableAboveSky: !aboveSkyVisible && !SETUP_MODE && hasValidBand
       });
 
@@ -17104,6 +17121,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gpuProfiler.end('scene');
 
       if (lightningDetailActive) {
+        // The detail pass needs the full-MRT layout. Use its precompiled cached
+        // variant only when this frame's state prepass made row 5 available;
+        // otherwise retain the compatible full-MRT fallback program.
+        const lightningDetailDisplayProgram = lightningColorCacheReady
+          ? (realisticDisplayVariantsByKey.get('LIGHTNING_COLOR_CACHE') || lightningDetailFallbackDisplayProgram)
+          : lightningDetailFallbackDisplayProgram;
         // Channel/coverage only: no sky or terrain color is written to this target.
         // The active bounds gate makes fragments outside the strike cheap and the
         // final composite samples this target only where coverage is nonzero.

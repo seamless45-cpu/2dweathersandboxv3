@@ -295,9 +295,11 @@ void main()
     }
     // Rows 0–1 retain the exact timeline. Rows 2–3 cache the seeded IC, CC and
     // generator shape parameters, which depend on the strike, not the pixel.
-    // Row 3.w also caches the strike's Kelvin temperature; rows 0–4 are float32,
-    // so the display and illumination passes can share it without per-pixel hashes.
-    // Row 4 caches a conservative channel AABB for full-screen culling.
+    // Row 3.w also caches the strike's Kelvin temperature; all rows are float32,
+    // so the display and illumination passes can share them without per-pixel hashes.
+    // Row 4 caches a conservative channel AABB for full-screen culling. Row 5
+    // caches the final Planck RGB colour and variant glow (positive alpha also
+    // marks a valid strike); unlike the shape rows, this is independent of geometry.
     float lightningKelvin = lightningStrikeTemperature(lightningData, lightningMeta);
     int row = int(gl_FragCoord.y);
     if (row == 0) {
@@ -309,6 +311,14 @@ void main()
       float capturedRodTipY = (ordinaryCG || isExternalPositive)
         ? findCapturedRodTipY(lightningPos.x) : -1.0;
       stateOutput = vec4(ccIntensityGain, ccTailFade, extCurve, capturedRodTipY);
+    } else if (row == 5) {
+      // planckBlackbody contains logarithms, powers and normalization. Evaluate
+      // it and the variant glow for six slots here, not once for every scene or
+      // illumination pixel. Alpha is the glow, which is always positive for a
+      // valid strike and zero for an inactive/incomplete slot.
+      stateOutput = variantLookWithColor(planckBlackbody(lightningKelvin),
+        isFlash, isPositiveIC, isCloudToCloud, isPositiveCC,
+        isGeneratorStrike, isExternalPositive, isSuperbolt, isHyperbolt);
     } else if (row == 4) {
       float boundsRodTipY = (ordinaryCG || isExternalPositive)
         ? findCapturedRodTipY(lightningPos.x) : -1.0;

@@ -9,7 +9,7 @@ const fs=require('fs'), assert=require('assert'), {chromium}=require('playwright
  const planck=common.slice(common.indexOf('vec3 planckBlackbody('),common.indexOf('\n}',common.indexOf('vec3 planckBlackbody('))+2);
  const cg=source.slice(source.indexOf('float boltTrunkCoverage('),source.indexOf('\n// Project the original bolt tile',source.indexOf('vec3 displayLightning(')));
  const gain=source.slice(source.indexOf('    float polarityGain ='),source.indexOf('\n\n    // The artwork supplies')) ;
- const variantLook=source.slice(source.indexOf('vec4 variantLook('),source.indexOf('\n}',source.indexOf('vec4 variantLook('))+2);
+ const variantLook=common.slice(common.indexOf('vec4 variantLookWithColor('),common.indexOf('\n}',common.indexOf('vec4 variantLookWithColor('))+2)+'\n'+source.slice(source.indexOf('vec4 variantLook('),source.indexOf('\n}',source.indexOf('vec4 variantLook('))+2);
  const colorize=source.slice(source.indexOf('      lightningBoltLight += look.rgb'),source.indexOf('\n',source.indexOf('      lightningBoltLight += look.rgb')));
  const loc=fs.readFileSync('shaders/fragment/lightningLocationShader.frag','utf8');
  const guard=loc.slice(loc.indexOf('bool sameNaturalStrike('),loc.indexOf('\n}',loc.indexOf('bool sameNaturalStrike('))+2);

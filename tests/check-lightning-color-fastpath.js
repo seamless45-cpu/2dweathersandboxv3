@@ -8,7 +8,7 @@ const common = fs.readFileSync('shaders/common.glsl', 'utf8');
 assert.match(common, /vec3 planckBlackbody\(float kelvin\)/);
 assert.match(common, /float peak = max\(linearRgb\.r, max\(linearRgb\.g, linearRgb\.b\)\)/);
 assert.match(shader, /vec3 channelColor = planckBlackbody\(kelvin\)/);
-assert.match(shader, /strikeColorState\.w > 0\.0/);
+assert.match(shader, /strikeColorState\.a > 0\.0/);
 assert.match(shader, /lightningStrikeTemperature\(lightningData, lightningMeta\)/);
 assert.match(shader, /displayExternalLightning\(lightningPos, lightningMeta\.x, effectiveLightningTime, extCurve,\s*upstreamLightningColor,/);
 assert.match(shader, /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/);

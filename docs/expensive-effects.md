@@ -26,7 +26,7 @@ draw calls is separately bounded (see "CPU-side" below).
 | # | Pass (program) | Where | Rate | Cost driver |
 |---|----------------|-------|------|-------------|
 | 1 | Simulation batch ×`IterPerFrame` (default 10) | `velocity → curl → vorticity → boundary → advection → pressure → lighting → precipitation → charge particles → charge separation → lightning location` (`draw()`, `for (var i = 0; i < numIterations; i++)`) | per sim iteration | grid cells × iterations; see below |
-| 2 | Lightning render state (`lightningRenderStateProgram`) | `lightningRenderStateFrameBuff`, viewport `numLightningSlots × 5` | per frame (DISP_REAL) | 30 fragments — trivial |
+| 2 | Lightning render state (`lightningRenderStateProgram`) | `lightningRenderStateFrameBuff`, viewport `numLightningSlots × 6` (timeline, shape, bounds and cached colour) | per frame (DISP_REAL) | 36 fragments — trivial |
 | 3 | Lightning active flag (`lightningActiveProgram`) | 1×1 target | per frame (DISP_REAL) | 6 taps — trivial |
 | 4 | Ambient light pyramid (`bloomBlurProgram` reused) | `ambientLightFBOs`, sim-res RGBA16F, 2×(9 down + 8 up) draws | every **second** frame (halved 2026-12-06); gated on `ambientLightDirty` (set every sim iteration) but only refreshed on even `frameNum`s | sim-res FP16; ~34 increasingly smaller draws |
 | 5 | Sky background (`skyBackgroundDisplayProgram`) | scene HDR FBO | per frame (DISP_REAL) | screen pixels × a few taps |

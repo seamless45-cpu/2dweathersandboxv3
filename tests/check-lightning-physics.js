@@ -47,7 +47,7 @@ function check(name, condition, detail) {
 check('the hot display path uses the shared Planck conversion and cached strike temperature',
   /vec3 planckBlackbody\(float kelvin\)/.test(common) &&
   /vec3 channelColor = planckBlackbody\(kelvin\)/.test(display) &&
-  /strikeColorState\.w > 0\.0/.test(display) &&
+  /strikeColorState\.a > 0\.0/.test(display) &&
   /lightningBoltLight \+= look\.rgb \* max\(strikePeak, 0\.0\)/.test(display));
 
 check('special classes retain their intensity gains and take their type colour',

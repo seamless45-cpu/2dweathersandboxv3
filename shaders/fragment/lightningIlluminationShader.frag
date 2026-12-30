@@ -47,10 +47,18 @@ void main()
       vec4 data = texelFetch(lightningDataTex, ivec2(slot, 0), 0);
       vec4 meta = texelFetch(lightningDataTex, ivec2(slot, 1), 0);
       vec4 stateExtra = texelFetch(lightningRenderStateTex, ivec2(slot, 1), 0);
-      vec4 colorState = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
-      float strikeKelvin = colorState.w > 0.0
-        ? colorState.w : lightningStrikeTemperature(data, meta);
-      vec3 strikeTint = planckBlackbody(strikeKelvin);
+      // The state pass has already done the expensive Planck conversion for
+      // this strike. Keep the old temperature path only for incomplete targets.
+      vec4 colorState = texelFetch(lightningRenderStateTex, ivec2(slot, 5), 0);
+      vec3 strikeTint;
+      if (colorState.a > 0.0) {
+        strikeTint = colorState.rgb;
+      } else {
+        vec4 temperatureState = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
+        float strikeKelvin = temperatureState.w > 0.0
+          ? temperatureState.w : lightningStrikeTemperature(data, meta);
+        strikeTint = planckBlackbody(strikeKelvin);
+      }
 
       vec2 strikePos = data.xy;
       float currentIntensity = state.y;

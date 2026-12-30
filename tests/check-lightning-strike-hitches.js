@@ -151,8 +151,8 @@ check('the keys a strike asks for with a fresh scene are queued at load', () => 
   // blocking structural layouts, which all assume rods and power lines are present.
   const queued = /for \(const lightning of \[false, true\]\)[\s\S]{0,700}?queueRealisticBuild\(realisticBandDefs\(\{[\s\S]{0,200}?rods : false, cursor, power : false, canSplit, disableAboveSky/.exec(app);
   assert(queued, 'the strike keys for a scene without rods or power lines must be queued at load');
-  assert(/singleMrt : !lightning, lightning, rods : false/.test(queued[0]),
-    'the queued keys must follow the frame\'s own rule for SINGLE_MRT');
+  assert(/singleMrt : !lightning, lightning, colorCache: lightning, rods : false/.test(queued[0]),
+    'the queued keys must follow the frame\'s own rule for SINGLE_MRT and cache readiness');
 });
 
 check('a strike does not select an unbuilt display variant', () => {

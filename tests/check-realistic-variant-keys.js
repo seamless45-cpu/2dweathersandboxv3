@@ -20,12 +20,16 @@ assert.deepStrictEqual(idleKey, [
 ], 'idle key');
 
 const freshSceneStrikeKey = defs({
-  singleMrt: false, lightning: true, rods: false, cursor: false, power: false,
+  singleMrt: false, lightning: true, colorCache: true, rods: false, cursor: false, power: false,
   canSplit: true, disableAboveSky: false
 });
 assert.deepStrictEqual(freshSceneStrikeKey, [
-  'DISABLE_RODS_DISPLAY', 'DISABLE_CURSOR_DISPLAY', 'DISABLE_POWER_LINES_DISPLAY', 'DISABLE_SUBSURFACE_DISPLAY'
+  'LIGHTNING_COLOR_CACHE', 'DISABLE_RODS_DISPLAY', 'DISABLE_CURSOR_DISPLAY', 'DISABLE_POWER_LINES_DISPLAY', 'DISABLE_SUBSURFACE_DISPLAY'
 ], 'fresh-scene strike key');
+assert(!defs({
+  singleMrt: false, lightning: true, colorCache: false, rods: false, cursor: false, power: false,
+  canSplit: true, disableAboveSky: false
+}).includes('LIGHTNING_COLOR_CACHE'), 'incomplete state must retain the compatibility variant');
 
 // The startup family includes both strike states across the key dimensions,
 // but no eager 16-mask matrix of rod/power combinations.
