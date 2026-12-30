@@ -3,6 +3,7 @@
 // comes from the Kelvin value supplied by the per-strike temperature cache.
 const assert = require('assert'), fs = require('fs'), vm = require('vm');
 const shader = fs.readFileSync('shaders/fragment/realisticDisplayShader.frag', 'utf8');
+const common = fs.readFileSync('shaders/common.glsl', 'utf8');
 const bright = fs.readFileSync('shaders/fragment/isolateBrightPartsShader.frag', 'utf8');
 const post = fs.readFileSync('shaders/fragment/postProcessingShader.frag', 'utf8');
 const app = fs.readFileSync('app.js', 'utf8');
@@ -10,8 +11,11 @@ const app = fs.readFileSync('app.js', 'utf8');
 // Execute the shader's own variantLook chain with a deterministic stand-in for
 // the GLSL blackbody function. This tests argument routing without duplicating
 // the numerical Planck implementation in the harness.
-const start = shader.indexOf('vec4 variantLook(');
-const source = shader.slice(start, shader.indexOf('\n}', start) + 2)
+const helperStart = common.indexOf('vec4 variantLookWithColor(');
+const wrapperStart = shader.indexOf('vec4 variantLook(');
+const source = (common.slice(helperStart, common.indexOf('\n}', helperStart) + 2) + '\n' +
+  shader.slice(wrapperStart, shader.indexOf('\n}', wrapperStart) + 2))
+  .replace(/vec4 variantLookWithColor\(([\s\S]*?)\)\n/, (_, args) => `function variantLookWithColor(${args.replace(/\b(?:vec3|float|bool)\s+/g, '')})\n`)
   .replace(/vec4 variantLook\(([\s\S]*?)\)\n/, (_, args) => `function variantLook(${args.replace(/\b(?:float|bool)\s+/g, '')})\n`)
   .replace(/vec3 channelColor =/, 'let channelColor =');
 const planck = kelvin => [Math.max(0.05, 1 - kelvin / 720000), 0.5, 1];

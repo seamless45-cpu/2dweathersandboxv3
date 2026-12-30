@@ -127,11 +127,11 @@ void main() { gl_Position = vec4(vertPosition, 0.0, 1.0); }`;
       texture(8, gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 2, slots);
       texture(9, gl.RGBA32F, gl.RGBA, gl.FLOAT, W, H, light);
       texture(10, gl.RGBA32F, gl.RGBA, gl.FLOAT, W, 1, new Float32Array(W * 4));
-      const state = new Float32Array(6 * 5 * 4);
+      const state = new Float32Array(6 * 6 * 4);
       state.set([2, 1, 2, 1], 0);       // main return, active
       state.set([1, 1, 0, -1], 24);     // extra state / no captured rod
       state.set([0, 1, 0, 1], 96);      // conservative bounds
-      texture(11, gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 5, state);
+      texture(11, gl.RGBA32F, gl.RGBA, gl.FLOAT, 6, 6, state);
       texture(12, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 1, 1, new Uint8Array([255, 1, 0, 255]));
       texture(13, gl.RGBA32F, gl.RGBA, gl.FLOAT, 1, 2, new Float32Array(8));
       texture(14, gl.RGBA32F, gl.RGBA, gl.FLOAT, 1, 1, new Float32Array([0, 1, 0, 1]));

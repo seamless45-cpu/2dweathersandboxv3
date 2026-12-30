@@ -426,14 +426,8 @@ vec4 variantLook(float kelvin, bool isFlash, bool isPositiveIC, bool isCloudToCl
                  bool isGeneratorStrike, bool isExternalPositive, bool isSuperbolt, bool isHyperbolt)
 {
   vec3 channelColor = planckBlackbody(kelvin);
-  if (isHyperbolt) return vec4(channelColor, 3.2);
-  if (isSuperbolt) return vec4(channelColor, 1.9);
-  if (isExternalPositive) return vec4(channelColor, 1.4);
-  if (isGeneratorStrike) return vec4(channelColor, 0.85);
-  if (isCloudToCloud) return vec4(channelColor, isPositiveCC ? 2.0 : 1.8);
-  if (isPositiveIC) return vec4(channelColor, 1.6);
-  if (isFlash) return vec4(channelColor, 1.5);
-  return vec4(channelColor, 1.0);
+  return variantLookWithColor(channelColor, isFlash, isPositiveIC, isCloudToCloud, isPositiveCC,
+                              isGeneratorStrike, isExternalPositive, isSuperbolt, isHyperbolt);
 }
 
 // Keep the original channel radiance. The artwork's 100,000-unit return
@@ -1086,14 +1080,26 @@ vec4 computeAirColor(vec2 bndFragCoord)
                         : isGeneratorStrike ? 0.6
                         : isCloudToCloud ? (isPositiveCC ? 0.4 : 0.85)
                         : isPositiveIC ? 0.45 : (isFlash ? 0.75 : 1.0);
-    // Row 3.w is computed once per strike by the state pass. The fallback is
-    // only for an older/incomplete state texture; it never becomes a per-frame
-    // random choice for a running strike.
-    vec4 strikeColorState = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
-    float strikeKelvin = strikeColorState.w > 0.0
-      ? strikeColorState.w : lightningStrikeTemperature(lightningData, lightningMeta);
-    vec4 look = variantLook(strikeKelvin, isFlash, isPositiveIC, isCloudToCloud, isPositiveCC,
-                            isGeneratorStrike, isExternalPositive, isSuperbolt, isHyperbolt);
+    // Row 5 is computed once per strike by the state pass. The app selects the
+    // branch-free variant only after that pass has completed for this frame.
+#ifdef LIGHTNING_COLOR_CACHE
+    vec4 look = texelFetch(lightningRenderStateTex, ivec2(slot, 5), 0);
+#else
+    // The default remains compatible with older/incomplete state textures. An
+    // inactive slot has row 0 clear and is skipped above; a valid row 5 carries
+    // both Planck RGB and the exact variant glow for the bloom path.
+    vec4 strikeColorState = texelFetch(lightningRenderStateTex, ivec2(slot, 5), 0);
+    vec4 look;
+    if (strikeColorState.a > 0.0) {
+      look = strikeColorState;
+    } else {
+      vec4 temperatureState = texelFetch(lightningRenderStateTex, ivec2(slot, 3), 0);
+      float strikeKelvin = temperatureState.w > 0.0
+        ? temperatureState.w : lightningStrikeTemperature(lightningData, lightningMeta);
+      look = variantLook(strikeKelvin, isFlash, isPositiveIC, isCloudToCloud, isPositiveCC,
+                         isGeneratorStrike, isExternalPositive, isSuperbolt, isHyperbolt);
+    }
+#endif
     vec3 lightningIlluminationTint = look.rgb;
     float strokeBrightnessMult = isHyperbolt ? 30.0 : 12.0;
     sampledStrikeCoverage = 0.0;

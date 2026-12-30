@@ -372,6 +372,22 @@ vec3 planckBlackbody(float kelvin)
   return linearRgb / max(peak, 1e-4);
 }
 
+// Variant glow is shared by the per-strike state pass and the display fallback.
+// Keeping the colour and glow in one vec4 lets the cached path preserve the
+// exact bloom gain without re-evaluating the class chain for every pixel.
+vec4 variantLookWithColor(vec3 channelColor, bool isFlash, bool isPositiveIC, bool isCloudToCloud, bool isPositiveCC,
+                          bool isGeneratorStrike, bool isExternalPositive, bool isSuperbolt, bool isHyperbolt)
+{
+  if (isHyperbolt) return vec4(channelColor, 3.2);
+  if (isSuperbolt) return vec4(channelColor, 1.9);
+  if (isExternalPositive) return vec4(channelColor, 1.4);
+  if (isGeneratorStrike) return vec4(channelColor, 0.85);
+  if (isCloudToCloud) return vec4(channelColor, isPositiveCC ? 2.0 : 1.8);
+  if (isPositiveIC) return vec4(channelColor, 1.6);
+  if (isFlash) return vec4(channelColor, 1.5);
+  return vec4(channelColor, 1.0);
+}
+
 // How many times a strike re-fires, from the strike's own slot data.
 //
 // A cloud-to-ground stroke is one return stroke plus whatever flicker its
