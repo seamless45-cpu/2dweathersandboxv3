@@ -25,7 +25,7 @@ assert.deepStrictEqual(display([70,57,100]), [1,1,1]);
 const dim = display([.07,.057,.1]);
 assert(dim[2] > dim[0] && dim[0] > dim[1]);
 assert(Math.max(...emit([250,500,1000])) * .02 > 1);
-assert.match(post, /const int TAPS = 4;/);
+assert.match(post, /const int TAPS = 8;/);
 assert.match(post, /float tapWeight = 1\.0 - abs\(2\.0 \* t - 1\.0\)/);
 assert.match(post, /acc \+= mappedColor\(sampleUV\) \* tapWeight/);
 assert.match(post, /vec2 sampleUV = texCoord - trail \* t/);

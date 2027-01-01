@@ -2,8 +2,8 @@
 //
 // Spec (2026-11-18): 720,000 K; a nominal 80 terrawatts and 120 gigaamps
 // (both figures fictional - the current and amps are not modelled); 0.3 s
-// lifetime; camera shake intensity 450 / duration 12.5 s (5x the original
-// 90 / 2.5 s, decay scaled to match); half as rare as an
+// lifetime; camera shake intensity 450 / duration 31.25 s (2.5x the previous
+// 12.5 s, with inverse-scaled decay); half as rare as an
 // ordinary superbolt (0.072 * 0.5 = 0.036). A hyperbolt is superbolt-class:
 // every consumer that only checks integer meta.w >= 0.5 treats it as a
 // superbolt; the 1.5 threshold separates the two classes.
@@ -123,11 +123,22 @@ check('artificial Hyperbolt variant (index 12, 720,000 K positive CG) dispatches
 
 /* ------------------------------------------------------------- camera shake */
 
-check('hyperbolt camera shake: intensity 450 (0.450 view height at 11 Hz), 12.5 s duration, decay scaled 1/5',
+check('hyperbolt camera shake: intensity 450 at 11 Hz, shared 2.5x lifetime (31.25 s), inverse-scaled decay',
+  /const SHAKE_DURATION_SCALE = 2\.5;/.test(appSource) &&
   /const HYPERBOLT_SHAKE_HZ = 11\.0;/.test(appSource) &&
-  /const HYPERBOLT_SHAKE_DURATION_MS = 12500\.0;/.test(appSource) &&
+  /const HYPERBOLT_SHAKE_DURATION_MS = 12500\.0 \* SHAKE_DURATION_SCALE;/.test(appSource) &&
   /const HYPERBOLT_SHAKE_PEAK_AMP = 0\.450;/.test(appSource) &&
-  /const HYPERBOLT_SHAKE_DECAY_PER_SEC = 0\.44;/.test(appSource));
+  /const HYPERBOLT_SHAKE_DECAY_PER_SEC = 0\.44 \/ SHAKE_DURATION_SCALE;/.test(appSource));
+
+check('ordinary, superbolt, hyperbolt and Fireworks shakes all use the shared 2.5x duration scale',
+  /const ORDINARY_SHAKE_DURATION_SEC = 0\.45 \* SHAKE_DURATION_SCALE;/.test(appSource) &&
+  /const SUPERBOLT_SHAKE_DURATION_MS = 650\.0 \* SHAKE_DURATION_SCALE;/.test(appSource) &&
+  /const HYPERBOLT_SHAKE_DURATION_MS = 12500\.0 \* SHAKE_DURATION_SCALE;/.test(appSource) &&
+  /const FIREWORK_SHAKE_DURATION_SEC = 0\.32 \* SHAKE_DURATION_SCALE;/.test(appSource) &&
+  /elapsedSec >= ORDINARY_SHAKE_DURATION_SEC/.test(appSource) &&
+  /elapsedSec \* 1000\.0 >= SUPERBOLT_SHAKE_DURATION_MS/.test(appSource) &&
+  /elapsedSec \* 1000\.0 >= HYPERBOLT_SHAKE_DURATION_MS/.test(appSource) &&
+  /elapsedSec >= FIREWORK_SHAKE_DURATION_SEC/.test(appSource));
 
 check('camera shake has a master toggle in the Camera folder (default on, checked before any shake math)',
   /cameraShakeEnabled : true,/.test(appSource) &&

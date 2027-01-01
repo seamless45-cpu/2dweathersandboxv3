@@ -22,6 +22,14 @@ provenance.
 the install precache (it is ~0.9 MB); the service worker caches it in the
 version-independent media cache on first play, exactly like the ambience.
 
+## Runtime-synthesized Fireworks cues
+
+The Fireworks launch and burst cues are generated deterministically by
+`SoundSystem.#createFireworkBuffers()` in `app.js`. They are original synthesis
+code, not third-party recordings, and no audio files for these cues are bundled
+or fetched. They therefore do not add a separate asset license or attribution
+requirement; the Sound toggle and browser audio-gesture rules still apply.
+
 ## Pre-existing assets (upstream project)
 
 `beach.mp3`, `forest.mp3`, `urban.mp3`, `wind.mp3`, `rain.mp3`, `cc1.mp3` … `cc13.mp3`,

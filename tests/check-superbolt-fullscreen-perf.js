@@ -253,11 +253,13 @@ check('app.js implements visible low-frequency camera shake triggered by all lig
     'ratio=' + (superPeak / normalPeak) + ', normalAt283=' + normalAt283 + ', superAt283=' + superAt283);
 }
 
-// Camera shake waveform & decay check: 40 Hz, random axes, decaying to 0, non-superbolts untouched
+// Camera shake waveform & decay check: 9 Hz, random axes, the shared 2.5x
+// duration and inverse-scaled decay, returning to 0 at the new cutoff.
 {
-  const SUPERBOLT_SHAKE_HZ = 40.0;
-  const SUPERBOLT_SHAKE_DECAY_PER_SEC = 7.5;
-  const SUPERBOLT_SHAKE_DURATION_MS = 650.0;
+  const SHAKE_DURATION_SCALE = 2.5;
+  const SUPERBOLT_SHAKE_HZ = 9.0;
+  const SUPERBOLT_SHAKE_DECAY_PER_SEC = 7.5 / SHAKE_DURATION_SCALE;
+  const SUPERBOLT_SHAKE_DURATION_MS = 650.0 * SHAKE_DURATION_SCALE;
   const SUPERBOLT_SHAKE_PEAK_AMP = 0.024;
   const hashShakeStep = (seed, step) => {
     const s = Math.sin(seed * 12.9898 + step * 78.233) * 43758.5453123;
@@ -275,28 +277,33 @@ check('app.js implements visible low-frequency camera shake triggered by all lig
     return { x: (amp * Math.cos(angle)) / denom, y: (amp * Math.sin(angle)) / denom };
   }
 
-  // Quarter cycle of 40 Hz is 6.25 ms -> peak positive; three-quarter cycle 18.75 ms -> peak negative
-  const pQuarter = evalShake(6.25, 123.456);
-  const pThreeQuarter = evalShake(18.75, 123.456);
-  const pLater = evalShake(306.25, 123.456);
-  const pDone = evalShake(650.0, 123.456);
+  // Quarter cycle of 9 Hz is 27.78 ms -> peak positive; three-quarter cycle
+  // 83.33 ms -> peak negative. The former 650 ms cutoff is still active.
+  const quarterMs = 1000 / (4 * SUPERBOLT_SHAKE_HZ);
+  const pQuarter = evalShake(quarterMs, 123.456);
+  const pThreeQuarter = evalShake(quarterMs * 3, 123.456);
+  const pLater = evalShake(600.0, 123.456);
+  const pFormerCutoff = evalShake(650.0, 123.456);
+  const pDone = evalShake(SUPERBOLT_SHAKE_DURATION_MS, 123.456);
   const magQuarter = Math.hypot(pQuarter.x, pQuarter.y);
   const magLater = Math.hypot(pLater.x, pLater.y);
+  const magFormerCutoff = Math.hypot(pFormerCutoff.x, pFormerCutoff.y);
 
   // Verify multiple cycles hit diverse random axes
   const angles = new Set();
   for (let c = 0; c < 12; c++) {
-    const s = evalShake(c * 25.0 + 6.25, 777.0);
+    const s = evalShake(c * 100.0 + quarterMs, 777.0);
     angles.add(Math.atan2(s.y, s.x).toFixed(3));
   }
 
-  check('40 Hz superbolt camera shake oscillates at 40 Hz across random axes, decays, and returns to 0',
+  check('9 Hz superbolt camera shake uses the scaled lifetime and inverse decay',
     magQuarter > 0.01 &&
     (pQuarter.x * pThreeQuarter.x + pQuarter.y * pThreeQuarter.y) < 0 &&
     magLater > 0 && magLater < magQuarter * 0.15 &&
+    magFormerCutoff > 0 &&
     pDone.x === 0 && pDone.y === 0 &&
     angles.size >= 10,
-    'mag6.25ms=' + magQuarter.toFixed(5) + ', mag306.25ms=' + magLater.toFixed(5) + ', distinctAxes=' + angles.size);
+    'magQuarter=' + magQuarter.toFixed(5) + ', mag600ms=' + magLater.toFixed(5) + ', distinctAxes=' + angles.size);
 }
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

@@ -36,6 +36,7 @@ uniform bool temporalHistoryValid;
 uniform bool motionBlurEnabled;
 uniform bool motionBlurHistoryValid;
 uniform float motionBlurStrength; // 0..12 multiplier; 1 = legacy 100%, 3.5 = legacy 350%
+// The shutter applies a 2x visual boost while preserving those control values.
 uniform vec3 motionBlurView;        // current render view (x, y, zoom) including shake
 uniform vec3 motionBlurPrevView;    // view the history texture was rendered with
 uniform vec2 motionBlurAspects;     // (sim aspect, canvas aspect)
@@ -322,35 +323,36 @@ void main()
     // The old percentage uniform was divided by 350. A 1× multiplier is the
     // old 100% setting, so divide by 3.5 instead; the upper bound is 12×.
     float strength = clamp(motionBlurStrength / 3.5, 0.0, 12.0 / 3.5);
-    if (strength > 0.0 && flowLength > 0.1 && flowLength < 256.0) {
-      // 3.5 * strength is exactly the selected multiplier (1× at the old default).
-      float shutter = 3.5 * strength;
+    if (strength > 0.0 && flowLength > 0.1 && flowLength < 384.0) {
+      // Preserve the selected multiplier while giving the default a visibly
+      // longer exposure. The 96-pixel cap still bounds teleports and fast pans.
+      float shutter = 7.0 * strength;
       vec2 trailPixels = flowPixels * shutter;
       float trailLength = length(trailPixels);
       // Bound the cost and footprint on teleports and very fast pans.
-      trailPixels *= min(1.0, 48.0 / max(trailLength, 1e-6));
+      trailPixels *= min(1.0, 96.0 / max(trailLength, 1e-6));
       vec2 trail = trailPixels * canvasTexelSize;
       // Smoothly fade the effect below one display pixel of motion, and ease
       // out at the discontinuity cutoff instead of making a hard visibility
       // jump when a camera teleports past it.
       float blend = smoothstep(0.1, 1.0, length(trailPixels));
-      blend *= 1.0 - smoothstep(192.0, 256.0, flowLength);
+      blend *= 1.0 - smoothstep(288.0, 384.0, flowLength);
       if (blend > 0.0) {
         if (trailLength < 2.0) {
           // A subpixel shutter is visually indistinguishable from one midpoint
-          // sample. Avoid four full post-pipeline evaluations for this common
-          // case; longer trails retain the smoother triangular kernel below.
+          // sample. Avoid the full tap loop for this common case; longer trails
+          // retain the smoother triangular kernel below.
           vec2 sampleUV = texCoord - trail * 0.5;
           if (all(greaterThanEqual(sampleUV, vec2(0.0))) && all(lessThanEqual(sampleUV, vec2(1.0)))) {
             vec3 blurred = mappedColor(sampleUV);
             outputCol = mix(outputCol, blurred, blend);
           }
         } else {
-          // Four taps are enough for a bounded shutter without evaluating the
-          // full post pipeline twelve times. There is deliberately no
-          // previous-frame exposure here: that required an extra capture pass
-          // and could recursively smear lightning after the camera stopped.
-          const int TAPS = 4;
+          // Eight triangular taps make the longer exposure smooth rather than
+          // a hard streak. There is deliberately no previous-frame exposure:
+          // that required an extra capture pass and could recursively smear
+          // lightning after the camera stopped.
+          const int TAPS = 8;
           vec3 acc = vec3(0.0);
           float coveredWeight = 0.0;
           for (int i = 0; i < TAPS; i++) {

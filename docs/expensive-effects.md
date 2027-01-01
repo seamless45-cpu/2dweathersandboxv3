@@ -2,7 +2,9 @@
 
 > Historical audit: as of 2026-12-14 charge systems are removed, defaults are 75% HDR / 50% bloom, and lightning feedback is sampled every six frames. Earlier measurements and settings below describe the builds tested at the time.
 >
-> 2026-12-21 follow-up: the lightning-only detail target now follows the active HDR target (capped at canvas resolution), and motion blur uses four current-frame taps with no extra capture pass or previous-frame exposure. The older measurements below remain historical, not a claim about this follow-up's FPS on a particular device.
+> 2026-12-21 follow-up: the lightning-only detail target now follows the active HDR target (capped at canvas resolution), and motion blur uses four current-frame taps with no extra capture pass or previous-frame exposure.
+>
+> 2026-12-26 follow-up: the opt-in motion shutter now uses eight current-frame taps with a 96 px footprint cap and a 2× visual boost. It still has no extra capture pass or previous-frame color exposure. The older measurements below remain historical, not a claim about either follow-up's FPS on a particular device.
 
 Inventory of every render pass and heavy calculation in 2D Weather Sandbox, what it
 costs, when it runs, and which knob turns it down. Measured against a canvas of
@@ -95,8 +97,8 @@ polynomial. Extra features multiply that:
   extra `mappedColor()` evaluations per pixel in the worst case; each is a full
   HDR+bloom+gamma evaluation, **not** a cheap tap. The most expensive anti-aliasing
   option this app ships.
-- **Motion blur** (opt-in): four current-frame `mappedColor()` taps along the
-  shutter (bounded to 48 px), with triangular weights and no recursive history.
+- **Motion blur** (opt-in): eight current-frame `mappedColor()` taps along the
+  shutter (bounded to 96 px), with triangular weights and no recursive history.
   It does **not** allocate an extra unblurred capture texture or draw an extra
   fullscreen capture pass; TAA alone owns the canvas history copy.
 - **Zoom supersample HDR 2×**: renders scene at 4× pixels + 2× lightning coverage
@@ -325,7 +327,7 @@ user decision (100% HDR / 100% bloom, Bloom Effects on).
    ~10-level downsample + ~9 additive upsample draws at FP16, canvas-area
    scaled; ≈2× the bloom-resolution pixels of traffic per frame.
 3. Post pass to canvas (1 mappedColor; FXAA opt-in ≈6–10 mappedColors; ACES
-   off by default; motion blur opt-in adds four current-frame shutter taps,
+   off by default; motion blur opt-in adds eight current-frame shutter taps,
    without an extra capture pass).
 4. Ambient-light pyramid — sim-res FP16, two down/up rounds (~34 draws),
    every second frame, on `ambientLightDirty`; already halved 2026-12-06.
