@@ -172,19 +172,45 @@ vec3 fireworkRadiance()
     float intensity = clamp(style.z, 1.0, 12.0);
     float seed = fract(event.x * 17.17 + event.y * 31.31 +
                        style.x * 13.7 + style.y * 7.1);
-    vec3 tint = hsv2rgb(vec3(fract(seed + 0.08), 0.72, 1.0));
     vec2 launch = event.xy;
     vec2 burst = style.xy;
+    float flight = max(age - burstAge, 0.001);
+
+    // Most sky pixels are far from an event. Reject them before evaluating
+    // trigonometry, HSV conversion, or the burst kernels; the margin covers the
+    // rocket trail and the expanding/drooping spark field.
+    vec2 pixelCoord = texCoord * resolution;
+    vec2 launchPixel = launch * resolution;
+    vec2 burstPixel = burst * resolution;
+    float maxRadius = max(min(resolution.x, resolution.y) * 0.22, 1.0);
+    float gravityDrop = burstAge > 0.0 ?
+      min(0.012 * burstAge * burstAge, 0.20) * resolution.y : 0.0;
+    vec2 burstDelta = pixelCoord - (burstPixel - vec2(0.0, gravityDrop));
+    float eventMargin = max(min(resolution.x, resolution.y) * 0.25, 16.0);
+    if (burstAge < 0.0) {
+      if (pixelCoord.x < min(launchPixel.x, burstPixel.x) - eventMargin ||
+          pixelCoord.x > max(launchPixel.x, burstPixel.x) + eventMargin ||
+          pixelCoord.y < min(launchPixel.y, burstPixel.y) - eventMargin ||
+          pixelCoord.y > max(launchPixel.y, burstPixel.y) + eventMargin)
+        continue;
+    } else if (abs(burstDelta.x) > maxRadius * 1.5 + eventMargin ||
+               abs(burstDelta.y) > maxRadius * 1.5 + eventMargin) {
+      continue;
+    }
+
+    float hue = fract(seed + 0.08);
+    vec3 tint = hsv2rgb(vec3(hue, 0.78, 1.0));
+    vec3 secondaryTint = hsv2rgb(vec3(fract(hue + 0.37), 0.62, 1.0));
 
     if (burstAge < 0.0) {
-      // A short rising rocket and a bounded trail. The flight time is recovered
-      // from the two uploaded ages, so duration changes need no extra uniform.
-      float flight = max(age - burstAge, 0.001);
+      // A curved comet ascent with a tapered, flickering ember trail and a
+      // brief launch flash. The flight time is recovered from the two ages.
       float t = clamp(age / flight, 0.0, 1.0);
       vec2 rocket = mix(launch, burst, t);
-      rocket.x += sin(t * 3.14159265) * 0.008 * (seed - 0.5);
+      rocket.x += sin(t * 3.14159265) * 0.012 * (seed - 0.5);
+      rocket.y += sin(t * 3.14159265) * 0.006 * (seed - 0.5);
       vec2 rocketDelta = (texCoord - rocket) * resolution;
-      float head = exp(-dot(rocketDelta, rocketDelta) * 1.8);
+      float head = exp(-dot(rocketDelta, rocketDelta) * 2.2);
 
       vec2 trailDelta = (texCoord - launch) * resolution;
       vec2 trailVector = (rocket - launch) * resolution;
@@ -192,34 +218,45 @@ vec3 fireworkRadiance()
                            max(dot(trailVector, trailVector), 1e-4), 0.0, 1.0);
       vec2 closest = trailVector * trailT;
       float trailDistance = length(trailDelta - closest);
-      float trail = exp(-trailDistance * trailDistance * 2.5) * (1.0 - t * 0.65);
-      float launchFade = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.82, 1.0, t));
-      radiance += mix(vec3(1.0, 0.42, 0.10), tint, 0.35) *
-                  (head * 35.0 + trail * 8.0) * (intensity / 12.0) * launchFade;
+      float trailWidth = mix(2.8, 0.8, t);
+      float trail = exp(-(trailDistance * trailDistance) /
+                        max(trailWidth * trailWidth, 0.05));
+      float ember = pow(max(sin(trailT * 95.0 + seed * 31.0 + age * 38.0), 0.0), 8.0);
+      float launchFlash = exp(-age * 20.0) * exp(-dot(trailDelta, trailDelta) * 0.9);
+      float launchFade = smoothstep(0.0, 0.035, age) * (1.0 - smoothstep(0.84, 1.0, t));
+      vec3 rocketColor = mix(vec3(1.0, 0.32, 0.06), tint, 0.42);
+      radiance += rocketColor *
+                  (head * 42.0 + trail * (5.0 + ember * 12.0) + launchFlash * 18.0) *
+                  (intensity / 12.0) * launchFade;
     } else {
-      // Radial sparks expand quickly, then fade over the remainder of the
-      // requested duration. Angular rays keep the cost fixed rather than
-      // allocating dozens of particle uniforms or drawing another pass.
-      float life = clamp(1.0 - age / duration, 0.0, 1.0);
-      if (life > 0.0) {
-        vec2 delta = (texCoord - burst) * resolution;
+      // Two expanding shells and a hot core read as a real burst rather than a
+      // single ring. Gravity bends the spark field downward as it ages.
+      float burstDuration = max(duration - flight, 0.1);
+      float burstLife = clamp(1.0 - burstAge / burstDuration, 0.0, 1.0);
+      if (burstLife > 0.0) {
+        vec2 delta = burstDelta;
         float radiusFromCenter = length(delta);
-        float maxRadius = min(resolution.x, resolution.y) * 0.16;
-        float expansion = 1.0 - exp(-burstAge * 5.0);
+        float expansion = 1.0 - exp(-burstAge * 4.2);
         float radius = maxRadius * expansion;
         float angle = atan(delta.y, delta.x);
-        float spokes = 18.0 + floor(seed * 12.0);
-        float ray = pow(max(cos(angle * spokes + seed * 6.2831853), 0.0), 10.0);
-        float head = exp(-abs(radiusFromCenter - radius) * 1.4);
-        float tail = exp(-max(radius - radiusFromCenter, 0.0) * 0.18) *
+        float spokes = 24.0 + floor(seed * 20.0);
+        float ray = pow(max(cos(angle * spokes + seed * 6.2831853), 0.0), 14.0);
+        float shell = exp(-abs(radiusFromCenter - radius) * 1.65);
+        float tail = exp(-max(radius - radiusFromCenter, 0.0) * 0.12) *
                      step(radiusFromCenter, radius);
+        float innerRadius = radius * 0.68;
+        float innerShell = exp(-abs(radiusFromCenter - innerRadius) * 2.2) *
+          pow(max(cos(angle * (spokes * 0.73) + seed * 11.0), 0.0), 10.0);
         float core = exp(-radiusFromCenter * radiusFromCenter /
-                         max(maxRadius * maxRadius * 0.015, 1e-4));
-        float twinkle = 0.65 + 0.35 * sin(burstAge * 35.0 + seed * 20.0 +
-                                         radiusFromCenter * 0.7);
-        float fade = life * life;
-        float burstLight = (ray * (head + tail * 0.22) * twinkle + core * 1.8) * fade;
-        radiance += tint * burstLight * (8.0 + intensity * 2.0);
+                         max(maxRadius * maxRadius * 0.008, 1e-4)) * exp(-burstAge * 7.0);
+        float twinkle = 0.55 + 0.45 * sin(burstAge * 42.0 + seed * 20.0 +
+                                         radiusFromCenter * 0.9);
+        float fade = burstLife * burstLife;
+        float burstLight = (ray * (shell + tail * 0.30) * twinkle +
+                            innerShell * 0.42 + core * 2.8) * fade;
+        vec3 burstColor = mix(tint, secondaryTint, 0.25 + 0.25 * sin(seed * 12.0));
+        radiance += burstColor * burstLight * (10.0 + intensity * 2.5);
+        radiance += vec3(1.0, 0.82, 0.58) * core * fade * (3.0 + intensity * 0.35);
       }
     }
   }

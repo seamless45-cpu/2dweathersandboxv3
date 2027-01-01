@@ -252,21 +252,26 @@ check('diagnostic legend: steady frames do not rewrite hidden state or classes',
 
 /* ------------------------------------------------------- camera shake */
 
-check('camera shake: offsets are recycled objects, and the maths is unchanged', () => {
+check('camera shake: offsets are recycled objects, and the maths uses the scaled lifetime', () => {
   const hashAt = app.indexOf('function hashShakeStep(seed, step)');
   const shakeAt = app.indexOf('function getLightningShakeOffset(nowMs)');
   assert(hashAt > 0 && shakeAt > hashAt, 'the shake helpers are not where the test expects them');
   const block = app.slice(hashAt, shakeAt);
   const getShakeSrc = sliceBlock(app.slice(shakeAt), 'function getLightningShakeOffset(nowMs)', 'getLightningShakeOffset');
   const constSrc = [
+    'const SHAKE_DURATION_SCALE = 2.5;',
+    'const ORDINARY_SHAKE_DURATION_SEC = 0.45 * SHAKE_DURATION_SCALE;',
+    'const ORDINARY_SHAKE_DECAY_PER_SEC = 10.0 / SHAKE_DURATION_SCALE;',
+    'const FIREWORK_SHAKE_DURATION_SEC = 0.32 * SHAKE_DURATION_SCALE;',
+    'const FIREWORK_SHAKE_DECAY_PER_SEC = 13.0 / SHAKE_DURATION_SCALE;',
     'const SUPERBOLT_SHAKE_HZ = 9.0;',
-    'const SUPERBOLT_SHAKE_DURATION_MS = 12500.0;',
-    'const SUPERBOLT_SHAKE_PEAK_AMP = 0.450;',
-    'const SUPERBOLT_SHAKE_DECAY_PER_SEC = 0.44;',
+    'const SUPERBOLT_SHAKE_DURATION_MS = 650.0 * SHAKE_DURATION_SCALE;',
+    'const SUPERBOLT_SHAKE_PEAK_AMP = 0.024;',
+    'const SUPERBOLT_SHAKE_DECAY_PER_SEC = 7.5 / SHAKE_DURATION_SCALE;',
     'const HYPERBOLT_SHAKE_HZ = 11.0;',
-    'const HYPERBOLT_SHAKE_DURATION_MS = 12500.0;',
+    'const HYPERBOLT_SHAKE_DURATION_MS = 12500.0 * SHAKE_DURATION_SCALE;',
     'const HYPERBOLT_SHAKE_PEAK_AMP = 0.450;',
-    'const HYPERBOLT_SHAKE_DECAY_PER_SEC = 0.44;'
+    'const HYPERBOLT_SHAKE_DECAY_PER_SEC = 0.44 / SHAKE_DURATION_SCALE;'
   ].join('\n');
 
   const sandbox = {
@@ -280,6 +285,8 @@ check('camera shake: offsets are recycled objects, and the maths is unchanged', 
     superboltShakePhaseSeed: 0,
     hyperboltShakeStartTimeMs: -1,
     hyperboltShakePhaseSeed: 0,
+    fireworkShakeStartTimeMs: -1,
+    fireworkShakePhaseSeed: 0,
     performance,
     Math,
     console
@@ -295,25 +302,44 @@ check('camera shake: offsets are recycled objects, and the maths is unchanged', 
   // A superbolt mid-shake: still one object, and it matches the documented curve.
   sandbox.superboltShakeStartTimeMs = 1000;
   sandbox.superboltShakePhaseSeed = 12.5;
-  const shakeA = sandbox.getLightningShakeOffset(2000);
+  const shakeA = sandbox.getLightningShakeOffset(1250);
   // Read the values out before the next call: the object is shared by design.
   const shakeX = shakeA.x;
   const shakeY = shakeA.y;
-  const shakeB = sandbox.getLightningShakeOffset(2000);
+  const shakeB = sandbox.getLightningShakeOffset(1250);
   assert.strictEqual(shakeA, shakeB, 'a shaking frame must not allocate a new offset object');
-  const elapsedSec = 1.0;
-  const decay = Math.exp(-0.44 * elapsedSec);
+  const elapsedSec = 0.25;
+  const decay = Math.exp(-3.0 * elapsedSec);
   const phaseCycles = elapsedSec * 9.0;
   const wave = Math.sin(2 * Math.PI * phaseCycles);
   const angle = sandbox.hashShakeStep(12.5, Math.floor(phaseCycles)) * Math.PI * 2;
-  const amp = 0.450 * decay * wave;
+  const amp = 0.024 * decay * wave;
   const denom = 1.6 * 1.0;
   assert(Math.abs(shakeX - (amp * Math.cos(angle)) / denom) < 1e-9, 'shake x drifted from the pinned curve');
   assert(Math.abs(shakeY - (amp * Math.sin(angle)) / denom) < 1e-9, 'shake y drifted from the pinned curve');
 
+  // Each former cutoff still has motion in the new, longer envelope, and each
+  // shake ends at exactly 2.5 times its former duration.
+  const durationCases = [
+    ['ordinary', 'getOrdinaryLightningShakeOffset', 'ordinaryShakeStartTimeMs', 450, 1125],
+    ['superbolt', 'getSuperboltShakeOffset', 'superboltShakeStartTimeMs', 650, 1625],
+    ['hyperbolt', 'getHyperboltShakeOffset', 'hyperboltShakeStartTimeMs', 12600, 31250],
+    ['Fireworks', 'getFireworkShakeOffset', 'fireworkShakeStartTimeMs', 320, 800]
+  ];
+  for (const [name, getter, startVariable, formerCutoff, newDuration] of durationCases) {
+    sandbox[startVariable] = 1000;
+    const during = sandbox[getter](1000 + formerCutoff);
+    assert(Math.hypot(during.x, during.y) > 0, name + ' shake ended before its scaled duration');
+    sandbox[startVariable] = 1000;
+    const ended = sandbox[getter](1000 + newDuration);
+    assert.strictEqual(ended.x, 0, name + ' shake x must stop at the scaled duration');
+    assert.strictEqual(ended.y, 0, name + ' shake y must stop at the scaled duration');
+  }
+
   // The master toggle still forgets every pending shake.
+  sandbox.superboltShakeStartTimeMs = 1000;
   sandbox.guiControls.cameraShakeEnabled = false;
-  const off = sandbox.getLightningShakeOffset(2100);
+  const off = sandbox.getLightningShakeOffset(1100);
   assert.strictEqual(off.x, 0);
   assert.strictEqual(off.y, 0);
   assert.strictEqual(sandbox.superboltShakeStartTimeMs, -1, 'the toggle must cancel a pending shake');

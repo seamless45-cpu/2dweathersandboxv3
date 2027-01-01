@@ -713,7 +713,8 @@ const guiControls_default = {
   fxaaEnabled : false,
   temporalAAEnabled : false,
   motionBlurEnabled : false, // opt in; saved user settings are preserved
-  // 0–12× multiplier. 1× is the old 100% setting and 3.5× is the old 350%.
+  // 0–12× multiplier. 1× is the old 100% setting and 3.5× is the old 350%;
+  // the shader applies a 2× visual boost to the resulting shutter.
   // The units marker lets old percentage saves migrate without dividing new saves twice.
   motionBlurIntensity : 1.0,
   motionBlurIntensityUnits : 'multiplier',
@@ -5570,6 +5571,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // never starts a decode: see soundThunder.
     #decodedBuffers = new Map();
     #flashCrackleBuffer = null;
+    #fireworkLaunchBuffer = null;
+    #fireworkBurstBuffer = null;
     #ambientSoundLoads = new Set();
     #ambientSoundLevels = new Map();
     #ambientWallReadbackBuffer = null;
@@ -5594,6 +5597,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       this.audioCtx = new window.AudioContext();
       this.jetEngineSound = new JetEngineSound(this);
       this.#flashCrackleBuffer = this.#createFlashCrackleBuffer();
+      const fireworkBuffers = this.#createFireworkBuffers();
+      this.#fireworkLaunchBuffer = fireworkBuffers.launch;
+      this.#fireworkBurstBuffer = fireworkBuffers.burst;
       // Fetch the thunder set in the background once startup has settled, so the
       // first strike does not wait on a download and decode before it can sound.
       setTimeout(() => this.preloadThunderSounds(), 3000);
@@ -5761,6 +5767,89 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (!candidates.length)
         return null;
       return candidates[Math.floor(Math.random() * candidates.length)];
+    }
+
+    #createFireworkBuffers()
+    {
+      // Original, deterministic synthesis keeps Fireworks asset-free and avoids
+      // a download/decode hitch on the launch or burst frame.
+      if (!this.audioCtx.createBuffer)
+        return { launch : null, burst : null };
+      const sampleRate = this.audioCtx.sampleRate || 48000;
+      const makeBuffer = seconds => {
+        const length = Math.max(1, Math.floor(sampleRate * seconds));
+        const buffer = this.audioCtx.createBuffer(1, length, sampleRate);
+        if (!buffer || typeof buffer.getChannelData !== 'function')
+          return null;
+        const samples = buffer.getChannelData(0);
+        return samples ? { buffer, samples, length } : null;
+      };
+
+      const launch = makeBuffer(0.72);
+      if (launch) {
+        let seed = 0x51f15e;
+        for (let i = 0; i < launch.length; i++) {
+          const t = i / sampleRate;
+          seed = (seed * 16807) % 2147483647;
+          const noise = (seed / 2147483647) * 2 - 1;
+          const fade = Math.min(1, t / 0.012) *
+            Math.min(1, (launch.length - 1 - i) / (sampleRate * 0.08));
+          const chirp = Math.sin(2 * Math.PI * (420 * t + 1050 * t * t));
+          const whistle = chirp * Math.exp(-t * 1.7) * 0.55;
+          const hiss = noise * Math.exp(-t * 4.0) * 0.18;
+          launch.samples[i] = clamp((whistle + hiss) * fade, -1, 1);
+        }
+      }
+
+      const burst = makeBuffer(2.4);
+      if (burst) {
+        let seed = 0x2f17a9;
+        for (let i = 0; i < burst.length; i++) {
+          const t = i / sampleRate;
+          seed = (seed * 16807) % 2147483647;
+          const noise = (seed / 2147483647) * 2 - 1;
+          const fade = Math.min(1, t / 0.004) *
+            Math.min(1, (burst.length - 1 - i) / (sampleRate * 0.18));
+          const boom = Math.sin(2 * Math.PI * (58 * t - 7 * t * t)) * Math.exp(-t * 3.4) * 0.8;
+          const blast = noise * Math.exp(-t * 5.5) * 0.55;
+          const crackleGate = Math.max(0, (noise - 0.45) / 0.55);
+          const crackle = crackleGate * crackleGate * Math.exp(-t * 1.8) * 0.42;
+          const sparkle = Math.sin(2 * Math.PI * (760 * t + 130 * t * t)) *
+            crackleGate * Math.exp(-t * 2.4) * 0.16;
+          burst.samples[i] = clamp((boom + blast + crackle + sparkle) * fade, -1, 1);
+        }
+      }
+      return { launch : launch?.buffer || null, burst : burst?.buffer || null };
+    }
+
+    soundFireworkLaunch(x, y, intensity)
+    {
+      this.#playFirework(this.#fireworkLaunchBuffer, x, y, intensity);
+    }
+
+    soundFireworkBurst(x, y, intensity)
+    {
+      this.#playFirework(this.#fireworkBurstBuffer, x, y, intensity);
+    }
+
+    #playFirework(buffer, x, y, intensity)
+    {
+      if (!buffer || (typeof guiControls !== 'undefined' && !guiControls.sound))
+        return;
+      if (this.audioCtx.state === 'suspended' && this.audioCtx.resume) {
+        try { Promise.resolve(this.audioCtx.resume()).catch(() => {}); }
+        catch (_) { /* A suspended context can still be resumed by the next gesture. */ }
+      }
+      const camXnorm = 1. - (cam.curXpos + 1.0) / 2.0;
+      const camDistFromSim = cellHeight * sim_res_x * 0.5 / Math.max(cam.curZoom, 0.001);
+      const wrappedDx = (x - camXnorm) - Math.round(x - camXnorm);
+      const horizontalDistance = wrappedDx * cellHeight * sim_res_x;
+      const verticalDistance = (y - 0.5) * cellHeight * sim_res_y;
+      const distance = Math.max(Math.hypot(camDistFromSim, horizontalDistance, verticalDistance), 1);
+      const leftRightBalance = clamp(-horizontalDistance / Math.max(camDistFromSim, 1), -1, 1);
+      const safeIntensity = Number.isFinite(intensity) ? Math.max(0, intensity) : 1;
+      const gain = clamp(safeIntensity / Math.max(distance * 0.001, 0.001), 0, 1) * 0.32;
+      this.playOnce(buffer, gain, leftRightBalance, 0);
     }
 
     playOnce(buffer, volume = 1, leftRightBalance = 0, delay = 0)
@@ -8840,7 +8929,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     }
 
     const performanceHelp = {
-      'Motion Blur': ['Adds a lightweight four-tap velocity shutter using the current frame. It needs no extra capture pass or recursive history; precipitation particles are not included.', 'High', 'high'],
+      'Motion Blur': ['Adds a stronger eight-tap velocity shutter using the current frame. It needs no extra capture pass or recursive history; precipitation particles are not included.', 'High', 'high'],
       'Motion Blur Multiplier': ['Controls the shutter trail length from 0× to 12×. Zero disables the visible effect; above 5× shows a frame-drop warning.', 'High', 'high'],
       'Spatial Upscaling (67%)': ['Opt in: renders the scene at 67% of the selected HDR scale per axis and reconstructs it at full canvas resolution. Can soften or lose fine detail. Zoomed-out lightning supersampling takes priority.', 'Variable', 'low'],
       'HDR Render Scale': ['Sets the resolution used to render the HDR scene before it is upscaled. Lower values can improve rendering speed but make details softer.', 'Low', 'low'],
@@ -11883,11 +11972,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (fireworkEvents.length >= FIREWORK_SLOTS)
         fireworkEvents.shift();
       fireworkSequence++;
-      fireworkEvents.push({
+      const event = {
         x : point.x, y : point.y, burstX, burstY,
         startMs : performance.now(), flight, duration, intensity,
         sequence : fireworkSequence
-      });
+      };
+      fireworkEvents.push(event);
+      if (guiControls.sound && soundSystem)
+        soundSystem.soundFireworkLaunch?.(event.x, event.y, intensity);
     };
     // Terrain never exceeds normalized y=1. A click above that line is
     // unambiguously sky, so launch immediately instead of waiting for a GPU
@@ -11915,6 +12007,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (age >= event.flight && !event.burstTriggered) {
         event.burstTriggered = true;
         triggerFireworkCameraShake();
+        if (guiControls.sound && soundSystem)
+          soundSystem.soundFireworkBurst?.(event.burstX, event.burstY, event.intensity);
       }
       const offset = count * 4;
       // x/y = launch, z/w = launch age and time since the midair burst.
@@ -12575,8 +12669,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-26.90'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.90')
+    loadSourceFile('shaders/common.glsl?v=2026-12-26.91'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.91')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -14018,7 +14112,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getPreGeneratedLightningManifest()
   {
     if (!preGeneratedLightningManifestPromise) {
-      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.90')
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.91')
         .then(response => {
           if (!response.ok)
             throw new Error(`Lightning artwork manifest returned ${response.status}`);
@@ -14038,7 +14132,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
     if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
       throw new Error(`Missing pre-rendered lightning tile ${index}`);
-    const image = await loadImage(entry.image + '?v=2026-12-26.90');
+    const image = await loadImage(entry.image + '?v=2026-12-26.91');
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     let width = entry.width, height = entry.height;
     if (mobileArtwork || width > maxTexture || height > maxTexture) {
@@ -14120,7 +14214,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lightningGeneratorWorker;
     try {
-      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.90');
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.91');
     } catch (error) {
       lightningTextureFailures++;
       lightningTextureLastStart = performance.now() + 6000;
@@ -14217,8 +14311,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   createHdrFBO();
 
   createBloomFBOs();
-  // Only TAA needs a canvas-sized history texture. Motion blur uses a cheap
-  // four-tap shutter and keeps just its previous view, not another full-frame
+  // Only TAA needs a canvas-sized history texture. Motion blur uses a bounded
+  // eight-tap shutter and keeps just its previous view, not another full-frame
   // capture texture and copy.
   if (guiControls.temporalAAEnabled)
     createTemporalHistoryTexture();
@@ -15522,19 +15616,24 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let lightningSoundFrame = 0;
   let lastRodCaptureCheckIteration = 0;
   let rodCaptureFrame = 0;
+  // Every shake lasts 2.5 times as long. Decay rates use the inverse scale so
+  // each envelope keeps its original shape instead of fading out early.
+  const SHAKE_DURATION_SCALE = 2.5;
+  const ORDINARY_SHAKE_DURATION_SEC = 0.45 * SHAKE_DURATION_SCALE;
+  const ORDINARY_SHAKE_DECAY_PER_SEC = 10.0 / SHAKE_DURATION_SCALE;
+  const FIREWORK_SHAKE_DURATION_SEC = 0.32 * SHAKE_DURATION_SCALE;
+  const FIREWORK_SHAKE_DECAY_PER_SEC = 13.0 / SHAKE_DURATION_SCALE;
   // Keep the shake well below display refresh to avoid 40 Hz aliasing that
   // could look like a stationary frame on common 40/60/120 Hz displays.
   const SUPERBOLT_SHAKE_HZ = 9.0;
-  const SUPERBOLT_SHAKE_DECAY_PER_SEC = 7.5;
-  const SUPERBOLT_SHAKE_DURATION_MS = 650.0;
+  const SUPERBOLT_SHAKE_DECAY_PER_SEC = 7.5 / SHAKE_DURATION_SCALE;
+  const SUPERBOLT_SHAKE_DURATION_MS = 650.0 * SHAKE_DURATION_SCALE;
   const SUPERBOLT_SHAKE_PEAK_AMP = 0.024;
-  // A hyperbolt hits like a bomb: five times the original intensity and
-  // duration (450 on the 0-100 scale, 12.5 s), requested explicitly. The decay
-  // is the original 2.2/s scaled by the same factor so the envelope still dies
-  // out with the shake instead of going quiet halfway through it.
+  // A hyperbolt retains its high amplitude and now shakes for 31.25 seconds.
+  // Its decay is scaled with the shared lifetime multiplier as well.
   const HYPERBOLT_SHAKE_HZ = 11.0;
-  const HYPERBOLT_SHAKE_DECAY_PER_SEC = 0.44; // 2.2 / 5: decays to ~nothing by the end of 12.5 s
-  const HYPERBOLT_SHAKE_DURATION_MS = 12500.0;
+  const HYPERBOLT_SHAKE_DECAY_PER_SEC = 0.44 / SHAKE_DURATION_SCALE;
+  const HYPERBOLT_SHAKE_DURATION_MS = 12500.0 * SHAKE_DURATION_SCALE;
   const HYPERBOLT_SHAKE_PEAK_AMP = 0.450; // intensity 450 / 1000 of the view height
   const precipitationCountReadback = createPrecipitationCountReadback(gl, NUM_DROPLETS, compactPrecipitationFeedback);
   dropletFollowReadback = createDropletFollowReadback(gl, valsPerDroplet);
@@ -15651,13 +15750,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (ordinaryShakeStartTimeMs < 0 || SETUP_MODE)
       return shakeOffsetZero;
     const elapsedSec = (nowMs - ordinaryShakeStartTimeMs) * 0.001;
-    if (elapsedSec < 0 || elapsedSec >= 0.45) {
+    if (elapsedSec < 0 || elapsedSec >= ORDINARY_SHAKE_DURATION_SEC) {
       ordinaryShakeStartTimeMs = -1;
       return shakeOffsetZero;
     }
     const phase = elapsedSec * 8.0;
     const angle = hashShakeStep(ordinaryShakePhaseSeed, Math.floor(phase)) * Math.PI * 2.0;
-    const envelope = Math.exp(-10.0 * elapsedSec);
+    const envelope = Math.exp(-ORDINARY_SHAKE_DECAY_PER_SEC * elapsedSec);
     const amp = 0.008 * envelope * (0.45 + 0.55 * Math.abs(Math.sin(2.0 * Math.PI * phase)));
     const denom = Math.max(canvas_aspect, 0.1) * Math.max(cam.curZoom, 0.5);
     ordinaryShakeOffset.x = amp * Math.cos(angle) / denom;
@@ -15724,13 +15823,13 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (fireworkShakeStartTimeMs < 0 || SETUP_MODE)
       return shakeOffsetZero;
     const elapsedSec = (nowMs - fireworkShakeStartTimeMs) * 0.001;
-    if (elapsedSec < 0 || elapsedSec >= 0.32) {
+    if (elapsedSec < 0 || elapsedSec >= FIREWORK_SHAKE_DURATION_SEC) {
       fireworkShakeStartTimeMs = -1;
       return shakeOffsetZero;
     }
     const phase = elapsedSec * 10.0;
     const angle = hashShakeStep(fireworkShakePhaseSeed, Math.floor(phase)) * Math.PI * 2.0;
-    const envelope = Math.exp(-13.0 * elapsedSec);
+    const envelope = Math.exp(-FIREWORK_SHAKE_DECAY_PER_SEC * elapsedSec);
     const amp = 0.010 * envelope * Math.sin(2.0 * Math.PI * phase);
     const denom = Math.max(canvas_aspect, 0.1) * Math.max(cam.curZoom, 0.5);
     fireworkShakeOffset.x = amp * Math.cos(angle) / denom;
@@ -18614,7 +18713,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.90');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.91');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

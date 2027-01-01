@@ -33,5 +33,9 @@ assert.match(post, /return clamp\(pow\(max\(color, vec3\(0\.0\)\), ONE_OVER_GAMM
 // Lightning keeps Niels747's original channel radiance without a second
 // global gain or HDR shoulder; bloom handles the optical glow separately.
 assert.match(shader, /return max\(radiance, vec3\(0\.0\)\);/);
-assert.doesNotMatch(shader, /\* 18\.0|peak \/ 24000\.0/);
+const fireworkStart = shader.indexOf('vec3 fireworkRadiance()');
+const fireworkEnd = shader.indexOf('// Derivatives captured', fireworkStart);
+assert(fireworkStart > 0 && fireworkEnd > fireworkStart, 'Fireworks block must be separable from lightning radiance');
+const lightningOnly = shader.slice(0, fireworkStart) + shader.slice(fireworkEnd);
+assert.doesNotMatch(lightningOnly, /\* 18\.0|peak \/ 24000\.0/);
 console.log('Temperature-coloured channels, RGB illumination and retained variant dispatch checks passed');

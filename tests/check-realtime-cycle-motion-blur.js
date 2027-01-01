@@ -113,15 +113,15 @@ check('above 5x shows the exact heavy-frame-drop warning and 5x itself does not'
   /MOTION_BLUR_WARNING = 'excessive blur can cause heavy frame drops\.'/.test(appSource) &&
   /motionBlurWarningElement\.textContent = show \? MOTION_BLUR_WARNING : ''/.test(appSource));
 
-check('multiplier maps legacy 100% to 1x shutter and legacy 350% to 3.5x, through 12x',
+check('multiplier preserves legacy control values with the new 2x visual shutter boost',
   (() => {
     const strengthAt = (multiplier) => Math.min(Math.max(multiplier / 3.5, 0), 12 / 3.5);
-    const shutterAt = (multiplier) => 3.5 * strengthAt(multiplier);
+    const shutterAt = (multiplier) => 7.0 * strengthAt(multiplier);
     return strengthAt(0) === 0 &&
            Math.abs(strengthAt(1) - 2 / 7) < 1e-9 &&
-           Math.abs(shutterAt(1) - 1) < 1e-9 &&
-           Math.abs(shutterAt(3.5) - 3.5) < 1e-9 &&
-           Math.abs(shutterAt(12) - 12) < 1e-9 &&
+           Math.abs(shutterAt(1) - 2) < 1e-9 &&
+           Math.abs(shutterAt(3.5) - 7) < 1e-9 &&
+           Math.abs(shutterAt(12) - 24) < 1e-9 &&
            shutterAt(1) < shutterAt(5) && shutterAt(5) < shutterAt(12);
   })());
 
@@ -139,22 +139,23 @@ check('post shader declares the motion blur uniforms (incl. the scene-velocity p
   /uniform float motionBlurIterPerFrame;/.test(postShader) &&
   /if \(motionBlurEnabled && motionBlurHistoryValid\) \{/.test(postShader));
 
-check('motion blur reprojects camera and fluid motion with four taps and no history feedback',
+check('motion blur reprojects camera and fluid motion with eight taps and no history feedback',
   /vec2 worldUV = vec2\(\(ndc\.x \/ zoom - motionBlurView\.x\)/.test(postShader) &&
   /if \(motionBlurWrap\)/.test(postShader) &&
   /texelFetch\(motionBlurWallTex, cell, 0\)\.y != 0/.test(postShader) &&
   /previousWorld = worldUV - velocity \* motionBlurIterPerFrame/.test(postShader) &&
   /vec2 flow = \(previousNdc - ndc\) \* 0\.5;/.test(postShader) &&
-  /const int TAPS = 4;/.test(postShader) &&
+  /const int TAPS = 8;/.test(postShader) &&
   /float tapWeight = 1\.0 - abs\(2\.0 \* t - 1\.0\)/.test(postShader) &&
   /acc \+= mappedColor\(sampleUV\) \* tapWeight/.test(postShader) &&
   !/temporalShutter|previousExposure/.test(postShader.slice(postShader.indexOf('if (motionBlurEnabled && motionBlurHistoryValid)'))) &&
   !/motionBlurCaptureTexture/.test(appSource));
 
-check('shutter and discontinuous motion are bounded in display pixels',
-  /flowLength < 256\.0/.test(postShader) &&
-  /48\.0 \/ max\(trailLength/.test(postShader) &&
-  /float shutter = 3\.5 \* strength/.test(postShader) &&
+check('stronger shutter and discontinuous motion remain bounded in display pixels',
+  /flowLength < 384\.0/.test(postShader) &&
+  /96\.0 \/ max\(trailLength/.test(postShader) &&
+  /float shutter = 7\.0 \* strength/.test(postShader) &&
+  /smoothstep\(288\.0, 384\.0, flowLength\)/.test(postShader) &&
   /smoothstep\(0\.1, 1\.0, length\(trailPixels\)\)/.test(postShader));
 
 check('motion blur applies to the final image, after both TAA and FXAA',
