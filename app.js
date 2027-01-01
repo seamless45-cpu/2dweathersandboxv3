@@ -34,6 +34,22 @@ const LOAD_RETRY_DELAYS_MS = [300, 900, 2000];
 // loadShader returns null for them, and the caller leaves that program unbuilt.
 const OPTIONAL_SHADER_FILES = new Set(['tornadoDamageShader.frag', 'lightningIlluminationShader.frag']);
 
+// WebGL shader objects do not carry their source filename. Keep that context out
+// of the GL objects themselves so a link failure can still name the exact pair
+// when a driver returns an empty info log.
+const SHADER_SOURCE_NAMES = new WeakMap();
+
+function webglFailureDetail(infoLog, glError)
+{
+  const message = typeof infoLog === 'string' ? infoLog.trim() : '';
+  if (message)
+    return message;
+  const code = Number.isFinite(glError) && glError !== 0
+    ? `; WebGL error 0x${glError.toString(16).toUpperCase().padStart(4, '0')}`
+    : '; no additional driver detail';
+  return 'empty driver info log' + code;
+}
+
 /*
  * The build this page was booted with, read once at parse time.
  */
@@ -2044,6 +2060,7 @@ class FBO // wraps texture, frambuffer and info in one
   texelSizeY;
   texture;
   frameBuffer;
+  isNormalized;
 
   constructor(w, h, internalFormat, format, type, texFilter, wrapMode_S)
   {
@@ -2464,9 +2481,16 @@ function createHdrFBO()
     const height = Math.max(1, Math.floor(canvas.height * scale));
     if (width > maxTextureSize || height > maxTextureSize)
       continue;
-    const candidate = new FBO(width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    let candidate;
+    try {
+      candidate = new FBO(width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    } catch (error) {
+      console.warn(`HDR render target ${width}x${height} could not be allocated; trying a smaller one.`, error);
+      continue;
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, candidate.frameBuffer);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE) {
+      candidate.isNormalized = false;
       if (hdrFBO)
         hdrFBO.dispose();
       hdrFBO = candidate;
@@ -2486,12 +2510,49 @@ function createHdrFBO()
     candidate.dispose();
     console.warn(`HDR render target ${width}x${height} is not renderable on this device; trying a smaller one.`);
   }
+
+  // A device can have enough memory for the simulation but not for another
+  // full-size FP16 display target. Before declaring initialization impossible,
+  // try the same ladder with the universally renderable RGBA8 format. This is
+  // an emergency compatibility path, not a replacement for HDR: bloom and the
+  // optional FP16 lightning attachments are disabled for this target below.
+  // During resize we deliberately do not replace a working old target with a
+  // lower-quality one; the previous-target branch below preserves that contract.
+  if (!hdrFBO) {
+    for (const scale of ladder) {
+      const width = Math.max(1, Math.floor(canvas.width * scale));
+      const height = Math.max(1, Math.floor(canvas.height * scale));
+      if (width > maxTextureSize || height > maxTextureSize)
+        continue;
+      let candidate;
+      try {
+        candidate = new FBO(width, height, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+      } catch (error) {
+        console.warn(`Compatibility render target ${width}x${height} could not be allocated.`, error);
+        continue;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, candidate.frameBuffer);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE) {
+        candidate.isNormalized = true;
+        hdrFBO = candidate;
+        hdrRenderScale = scale;
+        if (guiControls)
+          guiControls.bloomEnabled = false;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        console.warn(`Floating-point HDR targets are unavailable; using a ${Math.round(scale * 100)}% normalized color target with bloom and optional lightning targets disabled.`);
+        return true;
+      }
+      candidate.dispose();
+      console.warn(`Compatibility render target ${width}x${height} is not renderable; trying a smaller one.`);
+    }
+  }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   if (hdrFBO) {
     // Resize could not recreate the target; the previous one still works.
     console.warn('HDR render target could not be recreated; keeping the previous one.');
     return false;
   }
+  console.warn('No floating-point or normalized HDR target could be allocated. Lower the simulation resolution and close other graphics-heavy tabs before retrying.');
   throw new Error('This graphics device cannot allocate the floating-point HDR target the display needs.');
 }
 
@@ -2507,7 +2568,8 @@ function selectZoomHdrFBO(zoom, enabled, suspend = false)
   // A strike temporarily uses the ordinary HDR target. Keep an already allocated zoom target
   // cached instead of disposing and rebuilding it on every flash; the suspension is only a
   // render-path choice, not a change to the user's saved quality setting.
-  const useExtra = !suspend && zoomHdrWanted && hdrRenderScale < 2.0 && !guiControls.superSharpDetail;
+  const useExtra = !(hdrFBO && hdrFBO.isNormalized) && !suspend && zoomHdrWanted &&
+                   hdrRenderScale < 2.0 && !guiControls.superSharpDetail;
   if (!useExtra) {
     if (!suspend || !enabled) {
       if (zoomHdrFBO) zoomHdrFBO.dispose();
@@ -2561,6 +2623,13 @@ function selectLightningDetailFBO(enabled, boundsReady, target = null)
   // allocate above canvas resolution. This keeps the detail composite while
   // making low-quality strikes genuinely cheaper and avoiding strike-time resizes.
   const source = target || (typeof hdrFBO !== 'undefined' ? hdrFBO : null);
+  if (source && source.isNormalized) {
+    if (lightningDetailFBO) {
+      lightningDetailFBO.dispose();
+      lightningDetailFBO = null;
+    }
+    return null;
+  }
   const sourceWidth = source && source.width ? source.width : canvas.width;
   const sourceHeight = source && source.height ? source.height : canvas.height;
   const width = Math.max(1, Math.min(canvas.width, Math.floor(sourceWidth)));
@@ -2694,6 +2763,9 @@ function configureLightningAnisotropy(gl, enabled)
 // partial pixels after tone mapping. Shared bloom still reads the original HDR.
 function ensureLightningCoverageTarget(target)
 {
+  // The normalized compatibility target has no FP16 attachments. Its ordinary
+  // color texture is the post-processing fallback instead.
+  if (target && target.isNormalized) return false;
   if (target.lightningCoverageTexture) return true;
   if (target.lightningCoverageAttempted) return false;
   target.lightningCoverageAttempted = true;
@@ -2767,6 +2839,14 @@ function ensureLightningDetailCoverageTarget(target)
 // full HDR resolution. Bolt geometry, bloom, timing and coverage stay full-res.
 function ensureLightningIlluminationTarget(target)
 {
+  if (target && target.isNormalized) {
+    if (lightningIlluminationFBO) {
+      lightningIlluminationFBO.dispose();
+      lightningIlluminationFBO = null;
+    }
+    lightningIlluminationFailedSize = '';
+    return null;
+  }
   const width = Math.max(1, Math.ceil(target.width * LIGHTNING_ILLUMINATION_SCALE));
   const height = Math.max(1, Math.ceil(target.height * LIGHTNING_ILLUMINATION_SCALE));
   const key = width + 'x' + height;
@@ -2855,6 +2935,17 @@ function createBloomFBOs()
 {
   bloomDetectedBright = false;
   bloomPyramidFrameNum = -1;
+  if (hdrFBO && hdrFBO.isNormalized) {
+    // Do not spend the memory that the compatibility fallback just had to save
+    // on another FP16 pyramid which cannot improve this clipped color path.
+    for (const fbo of bloomFBOs)
+      fbo.dispose();
+    bloomFBOs = [];
+    bloomBaseScale = 0;
+    if (guiControls)
+      guiControls.bloomEnabled = false;
+    return;
+  }
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   // Bloom is the biggest full-screen effect in the frame - about 2.7x its base resolution
   // over twenty-two draws, at 16 bytes per pixel on every level - and lightning forces it on
@@ -12676,8 +12767,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-26.92'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.92')
+    loadSourceFile('shaders/common.glsl?v=2026-12-26.93'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.93')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -14119,7 +14210,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getPreGeneratedLightningManifest()
   {
     if (!preGeneratedLightningManifestPromise) {
-      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.92')
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.93')
         .then(response => {
           if (!response.ok)
             throw new Error(`Lightning artwork manifest returned ${response.status}`);
@@ -14139,7 +14230,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
     if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
       throw new Error(`Missing pre-rendered lightning tile ${index}`);
-    const image = await loadImage(entry.image + '?v=2026-12-26.92');
+    const image = await loadImage(entry.image + '?v=2026-12-26.93');
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     let width = entry.width, height = entry.height;
     if (mobileArtwork || width > maxTexture || height > maxTexture) {
@@ -14221,7 +14312,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lightningGeneratorWorker;
     try {
-      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.92');
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.93');
     } catch (error) {
       lightningTextureFailures++;
       lightningTextureLastStart = performance.now() + 6000;
@@ -14424,6 +14515,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       throw new Error('Unable to allocate shader variant: ' + label);
     gl.shaderSource(fragShader, src);
     gl.compileShader(fragShader);
+    SHADER_SOURCE_NAMES.set(fragShader, label);
     const program = gl.createProgram();
     if (!program) {
       gl.deleteShader(fragShader);
@@ -14442,7 +14534,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const linkOk = shaderOk && gl.getProgramParameter(rec.program, gl.LINK_STATUS);
     if (!linkOk) {
       const log = shaderOk ? gl.getProgramInfoLog(rec.program) : gl.getShaderInfoLog(rec.fragShader);
-      rec.error = new Error(rec.label + ' COMPILATION ' + log);
+      rec.error = new Error(rec.label + ' COMPILATION ' + webglFailureDetail(log, gl.getError()));
       console.error(rec.error.message);
       gl.deleteProgram(rec.program);
       gl.deleteShader(rec.fragShader);
@@ -18652,9 +18744,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (gl.getProgramParameter(program, gl.LINK_STATUS)) {
       return program; // linked succesfully
     } else {
-      const error = gl.getProgramInfoLog(program);
+      const infoLog = gl.getProgramInfoLog(program);
+      const detail = webglFailureDetail(infoLog, gl.getError());
+      const vertexName = SHADER_SOURCE_NAMES.get(vertexShader) || 'unknown vertex shader';
+      const fragmentName = SHADER_SOURCE_NAMES.get(fragmentShader) || 'unknown fragment shader';
       gl.deleteProgram(program);
-      throw new Error('ERROR: ' + error);
+      throw new Error(`WebGL program link failed (${vertexName} + ${fragmentName}): ${detail}`);
     }
   }
 
@@ -18723,7 +18818,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.92');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.93');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
@@ -18759,13 +18854,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const shader = gl.createShader(shaderType);
     if (!shader)
       throw new Error('Unable to allocate shader: ' + filename);
+    SHADER_SOURCE_NAMES.set(shader, filename);
     gl.shaderSource(shader, shaderSource);
     // console.time('compileShader');
     gl.compileShader(shader);
     // console.timeEnd('compileShader')
 
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      const error = new Error(filename + ' COMPILATION ' + gl.getShaderInfoLog(shader));
+      const error = new Error(filename + ' COMPILATION ' +
+                              webglFailureDetail(gl.getShaderInfoLog(shader), gl.getError()));
       gl.deleteShader(shader);
       // An optional pass only costs its own feature if it fails: log it and go on.
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
