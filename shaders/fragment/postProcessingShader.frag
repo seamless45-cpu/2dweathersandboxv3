@@ -3,12 +3,7 @@ precision highp float;
 precision highp sampler2D;
 precision highp isampler2D;
 
-vec2 fragCoord;          // (in) not used just defined for commonDisplay.glsl
 in vec2 texCoord;        // this
-in vec2 texCoordXmY0;    // left
-in vec2 texCoordX0Ym;    // down
-in vec2 texCoordXpY0;    // right
-in vec2 texCoordX0Yp;    // up
 
 uniform vec2 resolution; // sim resolution
 uniform vec2 texelSize;
@@ -48,7 +43,11 @@ uniform bool motionBlurWrap;
 out vec4 fragmentColor;
 
 
-#include "commonDisplay.glsl"
+// This pass only needs the gamma constants. Including the complete display
+// helper library here adds unused functions and uniforms to mobile shader
+// compilation and linking without changing any active post-processing effect.
+const float GAMMA = 2.0;
+const vec3 ONE_OVER_GAMMA = vec3(1. / GAMMA);
 
 float luminance(vec3 color)
 {

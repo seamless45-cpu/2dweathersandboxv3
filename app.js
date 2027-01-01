@@ -39,6 +39,33 @@ const OPTIONAL_SHADER_FILES = new Set(['tornadoDamageShader.frag', 'lightningIll
 // when a driver returns an empty info log.
 const SHADER_SOURCE_NAMES = new WeakMap();
 
+// Last-resort post pass for drivers that cannot link the full shader. Keep this
+// source small: scene visibility, exposure and tone mapping are more important
+// than optional anti-aliasing or reprojection effects on a failing device.
+const POST_PROCESSING_COMPATIBILITY_FRAGMENT_SOURCE = `#version 300 es
+// compatibility post-processing shader
+precision highp float;
+precision highp sampler2D;
+
+in vec2 texCoord;
+uniform sampler2D hdrTex;
+uniform float exposure;
+uniform bool toneMappingEnabled;
+out vec4 fragmentColor;
+
+void main()
+{
+  vec3 color = max(texture(hdrTex, texCoord).rgb, vec3(0.0));
+  color = max(color * exposure, vec3(0.0));
+  if (toneMappingEnabled) {
+    vec3 x = color * 0.6;
+    color = clamp((x * (2.51 * x + 0.03)) /
+                  (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+  }
+  fragmentColor = vec4(clamp(pow(color, vec3(0.5)), 0.0, 1.0), 1.0);
+}
+`;
+
 function webglFailureDetail(infoLog, glError)
 {
   const message = typeof infoLog === 'string' ? infoLog.trim() : '';
@@ -12767,8 +12794,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-26.93'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.93')
+    loadSourceFile('shaders/common.glsl?v=2026-12-26.94'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.94')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -14210,7 +14237,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getPreGeneratedLightningManifest()
   {
     if (!preGeneratedLightningManifestPromise) {
-      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.93')
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.94')
         .then(response => {
           if (!response.ok)
             throw new Error(`Lightning artwork manifest returned ${response.status}`);
@@ -14230,7 +14257,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
     if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
       throw new Error(`Missing pre-rendered lightning tile ${index}`);
-    const image = await loadImage(entry.image + '?v=2026-12-26.93');
+    const image = await loadImage(entry.image + '?v=2026-12-26.94');
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     let width = entry.width, height = entry.height;
     if (mobileArtwork || width > maxTexture || height > maxTexture) {
@@ -14312,7 +14339,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lightningGeneratorWorker;
     try {
-      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.93');
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.94');
     } catch (error) {
       lightningTextureFailures++;
       lightningTextureLastStart = performance.now() + 6000;
@@ -14528,14 +14555,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return { program, fragShader, label, state: 'compiling', error: null };
   }
   // Blocking check of a started variant. Only call once the driver reports completion (or without the extension).
-  function finishFragmentVariant(rec)
+  function finishFragmentVariant(rec, suppressErrorLog = false)
   {
     const shaderOk = gl.getShaderParameter(rec.fragShader, gl.COMPILE_STATUS);
     const linkOk = shaderOk && gl.getProgramParameter(rec.program, gl.LINK_STATUS);
     if (!linkOk) {
       const log = shaderOk ? gl.getProgramInfoLog(rec.program) : gl.getShaderInfoLog(rec.fragShader);
       rec.error = new Error(rec.label + ' COMPILATION ' + webglFailureDetail(log, gl.getError()));
-      console.error(rec.error.message);
+      if (!suppressErrorLog)
+        console.error(rec.error.message);
       gl.deleteProgram(rec.program);
       gl.deleteShader(rec.fragShader);
       rec.state = 'failed';
@@ -14557,9 +14585,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // Blocking variant compile, for the startup programs that are used right away.
   function compileFragmentVariant(vertShader, fragSource, defs, label)
   {
+    const isPostProcessing = String(label).includes('postProcessingShader.frag');
     const rec = startFragmentVariant(vertShader, fragSource, defs, label);
-    if (!finishFragmentVariant(rec))
+    if (!finishFragmentVariant(rec, isPostProcessing)) {
+      if (isPostProcessing) {
+        const compatibilityProgram = createPostProcessingCompatibilityProgram(vertShader);
+        if (compatibilityProgram) {
+          console.warn('Post-processing variant could not be linked; using basic post-processing instead.', rec.error.message);
+          return compatibilityProgram;
+        }
+        console.error(rec.error.message);
+      }
       throw rec.error;
+    }
     return rec.program;
   }
   // Lazy variants that are still compiling, keyed by "cache:key". Each entry commits itself
@@ -15394,7 +15432,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 `;
   }
   const postProcessingFastProgram = compileFragmentVariant(
-    postProcessingVertexShader, makePostProcessingFastSource(postProcessingShaderSource), [],
+    postProcessingVertexShader,
+    fullPostProcessingProgram.__postProcessingCompatibility
+      ? POST_PROCESSING_COMPATIBILITY_FRAGMENT_SOURCE
+      : makePostProcessingFastSource(postProcessingShaderSource), [],
     'shaders/fragment/postProcessingShader.frag (fast path)'
   );
   initPostProcessingProgram(postProcessingProgram);
@@ -18727,6 +18768,41 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     lastSaveTime = new Date();
   }
 
+  function createPostProcessingCompatibilityProgram(vertexShader)
+  {
+    let fragmentShader = null;
+    let program = null;
+    let linked = false;
+    try {
+      fragmentShader = gl.createShader(gl.FRAGMENT_SHADER);
+      if (!fragmentShader)
+        return null;
+      gl.shaderSource(fragmentShader, POST_PROCESSING_COMPATIBILITY_FRAGMENT_SOURCE);
+      gl.compileShader(fragmentShader);
+      if (!gl.getShaderParameter(fragmentShader, gl.COMPILE_STATUS))
+        return null;
+      program = gl.createProgram();
+      if (!program)
+        return null;
+      gl.attachShader(program, vertexShader);
+      gl.attachShader(program, fragmentShader);
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS))
+        return null;
+      program.__postProcessingCompatibility = true;
+      linked = true;
+      return program;
+    } catch (error) {
+      console.warn('Compatibility post-processing shader could not be created.', error);
+      return null;
+    } finally {
+      if (!linked && program)
+        gl.deleteProgram(program);
+      if (fragmentShader)
+        gl.deleteShader(fragmentShader);
+    }
+  }
+
   function createProgram(vertexShader, fragmentShader, transform_feedback_varyings)
   {
     var program = gl.createProgram();
@@ -18749,6 +18825,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const vertexName = SHADER_SOURCE_NAMES.get(vertexShader) || 'unknown vertex shader';
       const fragmentName = SHADER_SOURCE_NAMES.get(fragmentShader) || 'unknown fragment shader';
       gl.deleteProgram(program);
+      const isPostProcessingPair = vertexName === 'shaders/vertex/postProcessingShader.vert' &&
+                                   fragmentName === 'shaders/fragment/postProcessingShader.frag';
+      if (isPostProcessingPair) {
+        const compatibilityProgram = createPostProcessingCompatibilityProgram(vertexShader);
+        if (compatibilityProgram) {
+          console.warn('Full post-processing program could not be linked; using basic post-processing instead.', detail);
+          return compatibilityProgram;
+        }
+      }
       throw new Error(`WebGL program link failed (${vertexName} + ${fragmentName}): ${detail}`);
     }
   }
@@ -18818,7 +18903,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.93');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.94');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
