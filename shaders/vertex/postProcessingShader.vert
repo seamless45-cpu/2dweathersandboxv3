@@ -13,9 +13,6 @@ out vec2 texCoordXpY0; // right
 out vec2 texCoordX0Yp; // up
 out vec2 texCoordX0Ym; // down
 
-out vec2 texCoordXmYp; // left up
-out vec2 texCoordXpYm; // right down
-
 void main()
 {
   texCoord = vertTexCoord;
@@ -24,9 +21,6 @@ void main()
   texCoordXpY0 = texCoord + vec2(texelSize.x, 0.0);
   texCoordX0Yp = texCoord + vec2(0.0, texelSize.y);
   texCoordX0Ym = texCoord + vec2(0.0, -texelSize.y);
-
-  texCoordXmYp = texCoord + vec2(-texelSize.x, texelSize.y);
-  texCoordXpYm = texCoord + vec2(texelSize.x, -texelSize.y);
 
   gl_Position = vec4(vertPosition, 0.0, 1.0);
 }

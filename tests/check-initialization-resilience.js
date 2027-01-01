@@ -21,7 +21,7 @@ function section(start, end) {
 
 const hdrSource = section('function createHdrFBO()', '// A transient 2x HDR target');
 const diagnosticSource = section('const SHADER_SOURCE_NAMES', '/*\n * The build this page was booted with');
-const programSource = section('  function createProgram(', '  async function loadSourceFile');
+const programSource = section('  function createPostProcessingCompatibilityProgram(', '  async function loadSourceFile');
 
 function hdrHarness(options = {}) {
   const gl = {
@@ -87,16 +87,27 @@ function hdrHarness(options = {}) {
 function programHarness(infoLog, glError) {
   const gl = {
     LINK_STATUS : 1,
-    createProgram() { return {}; },
-    attachShader() {},
+    COMPILE_STATUS : 2,
+    FRAGMENT_SHADER : 3,
+    createProgram() { return {shaders : []}; },
+    createShader() { return {source : ''}; },
+    shaderSource(shader, source) { shader.source = source; },
+    compileShader() {},
+    getShaderParameter() { return true; },
+    getShaderInfoLog() { return ''; },
+    attachShader(program, shader) { program.shaders.push(shader); },
     transformFeedbackVaryings() {},
-    linkProgram() {},
-    getProgramParameter() { return false; },
+    linkProgram(program) {
+      program.fakeCompatibility = program.shaders.some(shader =>
+        typeof shader.source === 'string' && shader.source.includes('// compatibility post-processing shader'));
+    },
+    getProgramParameter(program) { return program.fakeCompatibility === true; },
     getProgramInfoLog() { return infoLog; },
     getError() { return glError; },
-    deleteProgram() {}
+    deleteProgram() {},
+    deleteShader() {}
   };
-  const sandbox = {gl};
+  const sandbox = {gl, console : {warn() {}, error() {}}};
   vm.createContext(sandbox);
   vm.runInContext(diagnosticSource + '\n' + programSource + `
     this.rememberShader = (shader, name) => SHADER_SOURCE_NAMES.set(shader, name);
@@ -171,6 +182,19 @@ function programHarness(infoLog, glError) {
   const h = programHarness('too many uniforms', 0);
   assert.throws(() => h.sandbox.createProgram(h.vertex, h.fragment), /too many uniforms/);
   console.log('OK   nonempty program-link log is preserved');
+}
+
+// The full post pass is the one program that can exceed a mobile driver's
+// link budget. A small compatibility program must keep startup alive instead
+// of turning the same empty driver log into another fatal initialization alert.
+{
+  const h = programHarness('', 0);
+  const vertex = {}, fragment = {};
+  h.sandbox.rememberShader(vertex, 'shaders/vertex/postProcessingShader.vert');
+  h.sandbox.rememberShader(fragment, 'shaders/fragment/postProcessingShader.frag');
+  const program = h.sandbox.createProgram(vertex, fragment);
+  assert.strictEqual(program.__postProcessingCompatibility, true);
+  console.log('OK   full post-processing link failure uses the compatibility program');
 }
 
 console.log('\nInitialization resilience checks passed');
