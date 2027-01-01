@@ -664,6 +664,8 @@ const guiControls_default = {
   IR_rate : 1.0,
   tool : 'TOOL_NONE',
   artificialLightningVariant : 'ordinary_cg', // what the Artificial Lightning tool queues on click
+  fireworkIntensity : 12,
+  fireworkDuration : 2.5,
   brushSize : 20,
   wholeWidth : false,
   wholeWidthBrushWidth : 100,
@@ -8017,6 +8019,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     guiControls.microburstStrengthMph = clamp(Number(guiControls.microburstStrengthMph) || 80, 20, 160);
     if (!Object.prototype.hasOwnProperty.call(artificialVariantUniforms, guiControls.artificialLightningVariant))
       guiControls.artificialLightningVariant = 'ordinary_cg';
+    guiControls.fireworkIntensity = clamp(Number(guiControls.fireworkIntensity) || guiControls_default.fireworkIntensity, 1, 12);
+    guiControls.fireworkDuration = clamp(Number(guiControls.fireworkDuration) || guiControls_default.fireworkDuration, 0.5, 5);
     if (!['SPEED_UNIT_KMH', 'SPEED_UNIT_MS', 'SPEED_UNIT_MPH', 'SPEED_UNIT_KT'].includes(guiControls.speedUnit))
       guiControls.speedUnit = 'SPEED_UNIT_KMH';
     hdrRenderScale = renderQualityScales[guiControls.hdrQuality];
@@ -8196,9 +8200,15 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         'Power Line' : 'TOOL_POWER_LINE',
         'Tornado / Waterspout' : 'TOOL_TORNADO',
         'Artificial Lightning' : 'TOOL_ARTIFICIAL_LIGHTNING',
+        'Fireworks' : 'TOOL_FIREWORKS',
       })
       .name('Tool')
       .listen();
+
+    // Fireworks are display-only events: the sky click chooses a launch point,
+    // and the rocket/burst animation finishes on its own wall-clock schedule.
+    UI_folder.add(guiControls, 'fireworkIntensity', 1, 12, 1).name('Firework Intensity');
+    UI_folder.add(guiControls, 'fireworkDuration', 0.5, 5, 0.1).name('Firework Duration (s)');
 
     UI_folder.add(guiControls, 'derechoStrengthMph', 40, 240, 5).name('Derecho Jet (mph)');
     UI_folder.add(guiControls, 'microburstStrengthMph', 20, 160, 5).name('Microburst Downdraft (mph)');
@@ -8967,6 +8977,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function startSimulation()
   {
     SETUP_MODE = false;
+    // A setup tap may have queued the generic pointer path as well as the
+    // immediate preview path. Neither may be consumed after the transition:
+    // doing so would reapply the tap to the newly live terrain/tool state.
+    pendingPointerClientX = null;
+    pendingPointerClientY = null;
+    pendingPointerForcesY = false;
+    setupMousePress = null;
+    setupTouchPress = null;
+    setupMouseMoved = false;
+    setupTouchMoved = false;
+    setupStartPending = false;
     document.body.classList.add('simulation-started');
     gl.useProgram(postProcessingProgram);
     gl.uniform1f(getUniformLoc(postProcessingProgram, 'exposure'), guiControls.exposure);
@@ -9664,6 +9685,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let setupMouseMoved = false;
   let setupTouchPress = null;
   let setupTouchMoved = false;
+  // Touch browsers can synthesize a mouse press/release after touchend. Once
+  // setup has committed, that compatibility press must not become a terrain
+  // brush stroke in the live simulation.
+  let lastTouchInputTimeMs = -Infinity;
   function setupPointerDragged(start, clientX, clientY)
   {
     if (!start) return false;
@@ -9774,6 +9799,12 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   }
   function queuePointerPreviewPosition(event)
   {
+    // A synthetic mousemove following a touch is not a new hover/drag. Pointer
+    // Events still handle the real touch, so only the compatibility mouse
+    // fallback is suppressed here.
+    if (event.type === 'mousemove' && typeof lastTouchInputTimeMs !== 'undefined' &&
+        performance.now() - lastTouchInputTimeMs < 700)
+      return;
     if (SETUP_MODE)
       updateSetupPointerPosition(event.clientX, event.clientY);
     else {
@@ -11775,6 +11806,133 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   // A bounded queue survives pause and full slot arrays; a click inserts one
   // ordinary CG event on the next available simulation iteration.
   const pendingArtificialLightning = [];
+
+  // Fireworks are a bounded, display-only effect. The CPU stores at most eight
+  // launch events; the shader evaluates their rocket and radial burst directly,
+  // so there is no weather particle simulation and no per-frame GPU download.
+  const FIREWORK_SLOTS = 8;
+  const FIREWORK_FLIGHT_SECONDS = 0.62;
+  const fireworkEvents = [];
+  const fireworkEventUniforms = new Float32Array(FIREWORK_SLOTS * 4);
+  const fireworkStyleUniforms = new Float32Array(FIREWORK_SLOTS * 4);
+  let fireworksActiveForFrame = false;
+  let fireworkSequence = 0;
+
+  function resetFireworks()
+  {
+    fireworkEvents.length = 0;
+    fireworkEventUniforms.fill(0);
+    fireworkStyleUniforms.fill(0);
+    fireworksActiveForFrame = false;
+  }
+
+  // Invert the realistic display vertex transform, including camera zoom and
+  // the different simulation/canvas aspect ratios. screenToSimX/Y are brush
+  // coordinates and intentionally do not include zoom; fireworks need the
+  // actual world position sampled by realDispShader.vert.
+  function screenToFireworkWorld(clientX, clientY)
+  {
+    const rect = getCanvasDisplayRect();
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    if (localX < 0 || localY < 0 || localX > rect.width || localY > rect.height)
+      return null;
+    const zoom = Math.max(cam.curZoom, 1e-6);
+    const aspect = Number.isFinite(canvas_aspect) && canvas_aspect > 0 ? canvas_aspect : sim_aspect;
+    const ndcX = 2 * localX / Math.max(rect.width, 1) - 1;
+    const ndcY = 1 - 2 * localY / Math.max(rect.height, 1);
+    let x = 0.5 * (ndcX / zoom - cam.curXpos + 1);
+    const y = 0.5 * (ndcY * sim_aspect / (zoom * aspect) - cam.curYpos * sim_aspect + 1);
+    // The realistic mesh extends well above normalized simulation y=1: the
+    // camera deliberately shows open sky there. Only non-finite coordinates
+    // are invalid; do not reject a valid sky click above the atmosphere.
+    if (!Number.isFinite(x) || !Number.isFinite(y))
+      return null;
+    if (guiControls.wrapHorizontally)
+      x = mod(x, 1);
+    else if (x < 0 || x > 1)
+      return null;
+    return { x, y };
+  }
+
+  function launchFireworkAtClientPoint(clientX, clientY)
+  {
+    if (SETUP_MODE)
+      return false;
+    const point = screenToFireworkWorld(clientX, clientY);
+    if (!point)
+      return false;
+    const queueEvent = (surfaceCell) => {
+      if (SETUP_MODE)
+        return;
+      const surfaceY = surfaceCell < 0 ? 0 : (surfaceCell + 1) / sim_res_y;
+      // A ground click is not a launch command. Leave a small gap so the
+      // terrain silhouette and its immediate vegetation are not launched.
+      if (point.y <= surfaceY + 0.008)
+        return;
+      const duration = clamp(Number(guiControls.fireworkDuration) || 2.5, 0.5, 5);
+      const intensity = clamp(Number(guiControls.fireworkIntensity) || 12, 1, 12);
+      const flight = Math.min(FIREWORK_FLIGHT_SECONDS, duration * 0.28);
+      const rise = clamp(0.16 * (1.0 - point.y * 0.35), 0.07, 0.16);
+      // Do not clamp a high-sky launch back down to the atmosphere: the
+      // display mesh has open sky above y=1 and the burst must remain midair.
+      const burstY = Math.max(point.y + rise, surfaceY + 0.035);
+      const burstX = clamp(point.x + (fireworkSequence % 3 - 1) * 0.012, 0.01, 0.99);
+      // Keep the newest click responsive even during a rapid volley. The cap
+      // is part of the effect's cost bound, not an unbounded particle list.
+      if (fireworkEvents.length >= FIREWORK_SLOTS)
+        fireworkEvents.shift();
+      fireworkSequence++;
+      fireworkEvents.push({
+        x : point.x, y : point.y, burstX, burstY,
+        startMs : performance.now(), flight, duration, intensity,
+        sequence : fireworkSequence
+      });
+    };
+    // Terrain never exceeds normalized y=1. A click above that line is
+    // unambiguously sky, so launch immediately instead of waiting for a GPU
+    // fence behind a busy weather frame. Lower clicks retain the fenced check.
+    if (point.y > 1.0) {
+      queueEvent(-1);
+      return true;
+    }
+    const cellX = clamp(Math.floor(point.x * sim_res_x), 0, sim_res_x - 1);
+    requestTerrainColumn(cellX, queueEvent);
+    return true;
+  }
+
+  function updateFireworks(nowMs)
+  {
+    for (let i = fireworkEvents.length - 1; i >= 0; i--) {
+      const event = fireworkEvents[i];
+      if ((nowMs - event.startMs) * 0.001 >= event.duration)
+        fireworkEvents.splice(i, 1);
+    }
+    fireworksActiveForFrame = !SETUP_MODE && fireworkEvents.length > 0;
+    let count = 0;
+    for (const event of fireworkEvents) {
+      const age = Math.max(0, (nowMs - event.startMs) * 0.001);
+      if (age >= event.flight && !event.burstTriggered) {
+        event.burstTriggered = true;
+        triggerFireworkCameraShake();
+      }
+      const offset = count * 4;
+      // x/y = launch, z/w = launch age and time since the midair burst.
+      fireworkEventUniforms[offset] = event.x;
+      fireworkEventUniforms[offset + 1] = event.y;
+      fireworkEventUniforms[offset + 2] = age;
+      fireworkEventUniforms[offset + 3] = age - event.flight;
+      // burst x/y, intensity, total duration. The shader derives a stable
+      // colour/phase seed from these positions, avoiding another uniform table.
+      fireworkStyleUniforms[offset] = event.burstX;
+      fireworkStyleUniforms[offset + 1] = event.burstY;
+      fireworkStyleUniforms[offset + 2] = event.intensity;
+      fireworkStyleUniforms[offset + 3] = event.duration;
+      count++;
+    }
+    return fireworksActiveForFrame;
+  }
+
   // A full slot array can reject a click after its optimistic crackle. Keep a
   // per-strike marker so a retried readback never plays that crackle twice.
   const playedManualFlashStrikes = new WeakSet();
@@ -11893,6 +12051,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   function mouseDownEvent(e)
   {
+    // Do not let a touch's compatibility mousedown paint terrain after touchend
+    // has already committed the setup tap and left SETUP_MODE.
+    if (e.sourceCapabilities?.firesTouchEvents ||
+        (e.target === canvas && typeof lastTouchInputTimeMs !== 'undefined' &&
+         performance.now() - lastTouchInputTimeMs < 700)) {
+      e.preventDefault();
+      return;
+    }
     // Suppress the browser's own drag/selection *on the canvas only*.
     //
     // The old blanket preventDefault() was removed because it broke dat.gui, and the
@@ -11919,14 +12085,19 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       if (SETUP_MODE) {
         // The setup terrain is the original pointer-driven preview: moving or
         // dragging changes its seed/profile; only a click/tap starts simulation.
+        // Commit the press coordinates now and discard the generic queued
+        // position; otherwise a tap can be followed by a stale queued update.
         setupMousePress = { x : e.clientX, y : e.clientY };
         setupMouseMoved = false;
+        updateSetupPointerPosition(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_STATION') {
         placeWeatherStationAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_BALLOON') {
         placeWeatherBalloonAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING') {
         queueArtificialLightningAtClientPoint(e.clientX, e.clientY);
+      } else if (guiControls.tool == 'TOOL_FIREWORKS') {
+        launchFireworkAtClientPoint(e.clientX, e.clientY);
       } else if (guiControls.tool == 'TOOL_POWER_LINE') {
         if (e.shiftKey)
           removePowerLineAtClientPoint(e.clientX, e.clientY);
@@ -11968,10 +12139,17 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
 
   window.addEventListener('mouseup', function(event) {
+    if (event.sourceCapabilities?.firesTouchEvents ||
+        (event.target === canvas && typeof lastTouchInputTimeMs !== 'undefined' &&
+         performance.now() - lastTouchInputTimeMs < 700))
+      return; // touchend owns the gesture; ignore its compatibility mouseup
     if (event.button == 0) {
       leftMousePressed = false;
       if (SETUP_MODE && setupMousePress) {
         const shouldStart = !setupMouseMoved && !setupPointerDragged(setupMousePress, event.clientX, event.clientY);
+        // The release is the final preview position. In particular, do not let
+        // the press's queued coordinates win the race with the commit frame.
+        updateSetupPointerPosition(event.clientX, event.clientY);
         setupMousePress = null;
         setupMouseMoved = false;
         middleMousePressed = false;
@@ -11995,6 +12173,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   canvas.addEventListener('touchstart', function(event) {
     event.preventDefault();
+    lastTouchInputTimeMs = performance.now();
     if (!SETUP_MODE) return;
     if (event.touches.length === 1) {
       const touch = event.touches[0];
@@ -12014,6 +12193,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   canvas.addEventListener('touchend', function(event) {
     event.preventDefault();
+    lastTouchInputTimeMs = performance.now();
     if (event.touches.length == 0) { // all fingers released
       leftMousePressed = false;
       //   }else if(event.touches.length == 1){
@@ -12022,6 +12202,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       if (SETUP_MODE) {
         const shouldStart = !!setupTouchPress && !setupTouchMoved;
+        if (shouldStart && event.changedTouches.length)
+          updateSetupPointerPosition(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
         setupTouchPress = null;
         setupTouchMoved = false;
         if (shouldStart)
@@ -12040,11 +12222,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         placeLightningRodAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       } else if (guiControls.tool == 'TOOL_ARTIFICIAL_LIGHTNING' && event.changedTouches.length) {
         queueArtificialLightningAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
+      } else if (guiControls.tool == 'TOOL_FIREWORKS' && event.changedTouches.length) {
+        launchFireworkAtClientPoint(event.changedTouches[0].clientX, event.changedTouches[0].clientY);
       }
     }
   }, {passive : false});
 
   canvas.addEventListener('touchcancel', function() {
+    lastTouchInputTimeMs = performance.now();
     leftMousePressed = false;
     setupTouchPress = null;
     setupTouchMoved = false;
@@ -12059,6 +12244,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   canvas.addEventListener('touchmove', function(event) {
     event.preventDefault();
+    lastTouchInputTimeMs = performance.now();
     const rect = getCanvasDisplayRect();
 
     if (event.touches.length == 1) { // single finger
@@ -12389,8 +12575,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-26.89'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.89')
+    loadSourceFile('shaders/common.glsl?v=2026-12-26.90'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.90')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -13001,6 +13187,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     severeWeatherVersion++;
     updateSevereWeatherStatus();
     pendingArtificialLightning.length = 0;
+    resetFireworks();
+    fireworkShakeStartTimeMs = -1;
     manualLightningActiveUntil = -1;
     artificialLightningStatus.status = 'Ready';
     stopFixedLightningSchedule();
@@ -13235,6 +13423,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   let lastHyperboltShakeIteration = 0;
   let hyperboltShakeStartTimeMs = -1;
   let hyperboltShakePhaseSeed = 0;
+  let fireworkShakeStartTimeMs = -1;
+  let fireworkShakePhaseSeed = 0;
 
   let bloomQuery = null;
   let bloomQueryPending = false;
@@ -13300,7 +13490,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     ordinaryShakeStartTimeMs = -1;
     superboltShakeStartTimeMs = -1;
     hyperboltShakeStartTimeMs = -1;
+    fireworkShakeStartTimeMs = -1;
     pendingArtificialLightning.length = 0;
+    resetFireworks();
     stopFixedLightningSchedule();
     artificialLightningStatus.status = 'Ready';
     manualLightningActiveUntil = -1;
@@ -13826,7 +14018,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getPreGeneratedLightningManifest()
   {
     if (!preGeneratedLightningManifestPromise) {
-      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.89')
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.90')
         .then(response => {
           if (!response.ok)
             throw new Error(`Lightning artwork manifest returned ${response.status}`);
@@ -13846,7 +14038,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
     if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
       throw new Error(`Missing pre-rendered lightning tile ${index}`);
-    const image = await loadImage(entry.image + '?v=2026-12-26.89');
+    const image = await loadImage(entry.image + '?v=2026-12-26.90');
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     let width = entry.width, height = entry.height;
     if (mobileArtwork || width > maxTexture || height > maxTexture) {
@@ -13928,7 +14120,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lightningGeneratorWorker;
     try {
-      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.89');
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.90');
     } catch (error) {
       lightningTextureFailures++;
       lightningTextureLastStart = performance.now() + 6000;
@@ -14538,6 +14730,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     gl.uniform2f(getUniformLoc(program, 'lightningIlluminationSceneTexelSize'), 1.0, 1.0);
     gl.uniform1i(getUniformLoc(program, 'powerLineDataTex'), 13);
     gl.uniform1i(getUniformLoc(program, 'powerLineCount'), 0);
+    gl.uniform1i(getUniformLoc(program, 'fireworkCount'), 0);
+    gl.uniform4fv(getUniformLoc(program, 'fireworkEvents[0]'), fireworkEventUniforms);
+    gl.uniform4fv(getUniformLoc(program, 'fireworkStyles[0]'), fireworkStyleUniforms);
     gl.uniform1i(getUniformLoc(program, 'ambientLightTex'), 9);
     gl.uniform1f(getUniformLoc(program, 'dryLapse'), dryLapse);
     gl.uniform1f(getUniformLoc(program, 'cellHeight'), cellHeight);
@@ -15432,6 +15627,14 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     ordinaryShakePhaseSeed = Math.random() * 1000.0;
   }
 
+  function triggerFireworkCameraShake()
+  {
+    if (!guiControls || guiControls.cameraShakeEnabled === false)
+      return;
+    fireworkShakeStartTimeMs = performance.now();
+    fireworkShakePhaseSeed = Math.random() * 1000.0;
+  }
+
   // Camera shake is evaluated every frame, and every one of these used to
   // return a fresh {x, y} object (four or more per frame, ~250 an second). They
   // write into shared scratch objects instead: same numbers, no garbage in the
@@ -15440,6 +15643,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   const ordinaryShakeOffset = { x : 0, y : 0 };
   const superboltShakeOffset = { x : 0, y : 0 };
   const hyperboltShakeOffset = { x : 0, y : 0 };
+  const fireworkShakeOffset = { x : 0, y : 0 };
   const lightningShakeOffset = { x : 0, y : 0 };
 
   function getOrdinaryLightningShakeOffset(nowMs)
@@ -15515,11 +15719,31 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     return hyperboltShakeOffset;
   }
 
+  function getFireworkShakeOffset(nowMs)
+  {
+    if (fireworkShakeStartTimeMs < 0 || SETUP_MODE)
+      return shakeOffsetZero;
+    const elapsedSec = (nowMs - fireworkShakeStartTimeMs) * 0.001;
+    if (elapsedSec < 0 || elapsedSec >= 0.32) {
+      fireworkShakeStartTimeMs = -1;
+      return shakeOffsetZero;
+    }
+    const phase = elapsedSec * 10.0;
+    const angle = hashShakeStep(fireworkShakePhaseSeed, Math.floor(phase)) * Math.PI * 2.0;
+    const envelope = Math.exp(-13.0 * elapsedSec);
+    const amp = 0.010 * envelope * Math.sin(2.0 * Math.PI * phase);
+    const denom = Math.max(canvas_aspect, 0.1) * Math.max(cam.curZoom, 0.5);
+    fireworkShakeOffset.x = amp * Math.cos(angle) / denom;
+    fireworkShakeOffset.y = amp * Math.sin(angle) / denom;
+    return fireworkShakeOffset;
+  }
+
   function getLightningShakeOffset(nowMs)
   {
     // Nothing to evaluate on a quiet frame. Besides avoiding three function
     // calls, this keeps the common frame free of shake bookkeeping entirely.
-    if (ordinaryShakeStartTimeMs < 0 && superboltShakeStartTimeMs < 0 && hyperboltShakeStartTimeMs < 0)
+    const fireworkShakePending = typeof fireworkShakeStartTimeMs !== 'undefined' && fireworkShakeStartTimeMs >= 0;
+    if (ordinaryShakeStartTimeMs < 0 && superboltShakeStartTimeMs < 0 && hyperboltShakeStartTimeMs < 0 && !fireworkShakePending)
       return shakeOffsetZero;
     // Master Camera Shake toggle (Camera folder): when off, no shake is ever
     // applied and any pending shake is forgotten, so it cannot flare back up
@@ -15528,13 +15752,16 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       ordinaryShakeStartTimeMs = -1;
       superboltShakeStartTimeMs = -1;
       hyperboltShakeStartTimeMs = -1;
+      if (typeof fireworkShakeStartTimeMs !== 'undefined')
+        fireworkShakeStartTimeMs = -1;
       return shakeOffsetZero;
     }
     const ordinary = getOrdinaryLightningShakeOffset(nowMs);
     const superbolt = getSuperboltShakeOffset(nowMs);
     const hyperbolt = getHyperboltShakeOffset(nowMs);
-    lightningShakeOffset.x = ordinary.x + superbolt.x + hyperbolt.x;
-    lightningShakeOffset.y = ordinary.y + superbolt.y + hyperbolt.y;
+    const firework = fireworkShakePending ? getFireworkShakeOffset(nowMs) : shakeOffsetZero;
+    lightningShakeOffset.x = ordinary.x + superbolt.x + hyperbolt.x + firework.x;
+    lightningShakeOffset.y = ordinary.y + superbolt.y + hyperbolt.y + firework.y;
     return lightningShakeOffset;
   }
 
@@ -15656,6 +15883,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // One pointer update per frame (see the mousemove listener): everything downstream
     // reads mouseX/mouseY, from the brush to the CAPE hover.
     applyPendingPointerPosition();
+    // Firework age is wall-clock based, so pause, frame caps and simulation-rate
+    // changes cannot stretch or freeze the requested 2.5 s display event.
+    updateFireworks(performance.now());
     // Everything queued by earlier frames has completed exactly when the fence list is
     // empty, so this is the one honest "the driver is idle" signal available to script.
     // Download sites consult it through gpuDownloadsDeferred().
@@ -15746,6 +15976,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // whenever the queue has drained, and on the normal rotation otherwise. A frame that is
     // behind the GPU gains no round trip it would have to pay for.
     const gpuQueueDrained = !gpuQueueBusy;
+    // A completed query is useful even while older frames are still queued.
+    // Availability is deliberately only read on the existing rotation or on a
+    // drained queue: asking the GPU process for status on every busy frame would
+    // itself become a stall. The answer, whenever harvested, is consumed at
+    // once by the frame's active-state calculation below.
     const lightningProbeEarly = lightActQueryPending && gpuQueueDrained && !gpuProbeDue(1);
     if (lightActQueryPending && (gpuProbeDue(1) || gpuQueueDrained) &&
         gl.getQueryParameter(lightActQuery, gl.QUERY_RESULT_AVAILABLE)) {
@@ -15826,6 +16061,10 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       gl.disable(gl.BLEND);
       gl.viewport(0, 0, sim_res_x, sim_res_y);
       gl.useProgram(setupProgram);
+      // The setup shader uses pixel-space fragCoord for its terrain noise.
+      // Restore the simulation quad explicitly: a preceding post/display pass
+      // may have left its normalized-UV quad bound on the previous frame.
+      gl.bindVertexArray(fluidVao);
       const setupSeed = Number.isFinite(mouseXinSim) ? mouseXinSim : sim_res_x * 0.5;
       gl.uniform1f(getUniformLoc(setupProgram, 'seed'), setupSeed);
       const displayHeight = getCanvasDisplayHeight();
@@ -16962,7 +17201,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const simTopPx = Math.max(0, Math.min(sceneHdrFBO.height, Math.ceil((simNdcY1 * 0.5 + 0.5) * sceneHdrFBO.height)));
       const hasValidBand = simBottomPx <= simTopPx;
       const rodsActiveNow = lightningRods.length > 0;
-      const aboveSkyVisible = simTopPx < sceneHdrFBO.height && (rodsActiveNow || powerLines.length > 0 || cursorType !== 0);
+      const aboveSkyVisible = simTopPx < sceneHdrFBO.height &&
+        (rodsActiveNow || powerLines.length > 0 || cursorType !== 0 || fireworksActiveForFrame);
       const bandTopPx = aboveSkyVisible ? sceneHdrFBO.height : Math.min(sceneHdrFBO.height, simTopPx + 1);
       const skyScissorActive = !SETUP_MODE && skyCoversViewport && hasValidBand && simBottomPx > 1;
       if (skyScissorActive) {
@@ -16991,6 +17231,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const vectorsActiveNow = cam.curZoom / sim_res_x > 0.003 && displayVectorField !== 0.0;
       const singleMrtNow = !hasLightningCoverage;
       const canSplitSubsurface = !SETUP_MODE && hasValidBand && simBottomPx > 0 && simBottomPx < bandTopPx && cursorType === 0;
+      // Fireworks need the complete scene band, including above-sky fragments;
+      // keep the original split predicate intact for all quiet frames.
+      const splitSubsurfaceForFrame = canSplitSubsurface && !fireworksActiveForFrame;
       // Artwork still arriving: one band per frame (see pumpLightningTextureUpload).
       pumpLightningTextureUpload();
       const wantedLightningTexNum = Math.floor(iterNum / 400) % numLightningTextures;
@@ -17043,6 +17286,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
                      lightningIlluminationUpdatedThisFrame && !!lightningIlluminationTarget ? 1 : 0);
         gl.uniform2f(getUniformLoc(prog, 'lightningIlluminationSceneTexelSize'),
                      1.0 / sceneHdrFBO.width, 1.0 / sceneHdrFBO.height);
+        // The detail pass is a lightning channel target, never a firework
+        // target. Ordinary scene variants share this bounded event table.
+        gl.uniform1i(getUniformLoc(prog, 'fireworkCount'), (!detailOnly && !SETUP_MODE) ? fireworkEvents.length : 0);
+        gl.uniform4fv(getUniformLoc(prog, 'fireworkEvents[0]'), fireworkEventUniforms);
+        gl.uniform4fv(getUniformLoc(prog, 'fireworkStyles[0]'), fireworkStyleUniforms);
       };
 
       pumpLazyFragmentVariants();
@@ -17052,7 +17300,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
       const bandDefs = realisticBandDefs({
         singleMrt: singleMrtNow, lightning: lightningStateNeeded, colorCache: lightningColorCacheReady,
         rods: rodsActiveNow, cursor: cursorType !== 0, power: powerLines.length > 0,
-        canSplit: canSplitSubsurface, disableAboveSky: !aboveSkyVisible && !SETUP_MODE && hasValidBand
+        canSplit: splitSubsurfaceForFrame, disableAboveSky: !aboveSkyVisible && !SETUP_MODE && hasValidBand
       });
 
       // A band variant that is still compiling draws with the closest linked variant that has
@@ -17062,7 +17310,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         : selectRealisticDisplayProgram(false, false, false);
 
       gpuProfiler.begin('scene');
-      if (canSplitSubsurface) {
+      if (splitSubsurfaceForFrame) {
         const subProg = singleMrtNow ? subsurfaceDisplayProgram : subsurfaceDisplayCoverageProgram;
         bindRealisticCommonUniforms(subProg);
         const subH = Math.min(sceneHdrFBO.height, simBottomPx + 1);
@@ -17109,7 +17357,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           gl.activeTexture(gl.TEXTURE13);
           gl.bindTexture(gl.TEXTURE_2D, powerLineDataTexture);
         }
-        const fullScissor = !SETUP_MODE && hasValidBand && bandTopPx < sceneHdrFBO.height;
+        const fullScissor = !SETUP_MODE && hasValidBand && bandTopPx < sceneHdrFBO.height && !fireworksActiveForFrame;
         if (fullScissor) {
           gl.enable(gl.SCISSOR_TEST);
           gl.scissor(0, 0, sceneHdrFBO.width, Math.max(1, bandTopPx));
@@ -17262,6 +17510,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
           }
         }
 
+        // Fireworks are known-bright HDR content, so do not wait for the
+        // asynchronous bright-pass answer to discover them on their first frame.
+        // The ordinary query remains the source of truth after the event ends.
+        if (fireworksActiveForFrame)
+          bloomDetectedBright = true;
         // "Nothing is bright" is an answer about a frame one probe cycle old, so trusting it
         // on its own drops the glow while the scene is still emitting light. A pyramid this
         // recent is reused instead (see BLOOM_PYRAMID_HOLD_FRAMES); past the hold the gate
@@ -18361,7 +18614,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.89');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.90');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);

@@ -330,29 +330,45 @@ void main()
       // Bound the cost and footprint on teleports and very fast pans.
       trailPixels *= min(1.0, 48.0 / max(trailLength, 1e-6));
       vec2 trail = trailPixels * canvasTexelSize;
-      // Four taps are enough for a bounded shutter without evaluating the full
-      // post pipeline twelve times. There is deliberately no previous-frame
-      // exposure here: that required an extra capture pass and could recursively
-      // smear lightning after the camera stopped.
-      const int TAPS = 4;
-      vec3 acc = vec3(0.0);
-      float coveredWeight = 0.0;
-      for (int i = 0; i < TAPS; i++) {
-        float t = (float(i) + 0.5) / float(TAPS);
-        // A triangular shutter weights the center of the exposure most heavily,
-        // avoiding the hard, equally-bright tail produced by a box filter.
-        float tapWeight = 1.0 - abs(2.0 * t - 1.0);
-        vec2 sampleUV = texCoord - trail * t;
-        if (all(greaterThanEqual(sampleUV, vec2(0.0))) && all(lessThanEqual(sampleUV, vec2(1.0)))) {
-          acc += mappedColor(sampleUV) * tapWeight;
-          coveredWeight += tapWeight;
+      // Smoothly fade the effect below one display pixel of motion, and ease
+      // out at the discontinuity cutoff instead of making a hard visibility
+      // jump when a camera teleports past it.
+      float blend = smoothstep(0.1, 1.0, length(trailPixels));
+      blend *= 1.0 - smoothstep(192.0, 256.0, flowLength);
+      if (blend > 0.0) {
+        if (trailLength < 2.0) {
+          // A subpixel shutter is visually indistinguishable from one midpoint
+          // sample. Avoid four full post-pipeline evaluations for this common
+          // case; longer trails retain the smoother triangular kernel below.
+          vec2 sampleUV = texCoord - trail * 0.5;
+          if (all(greaterThanEqual(sampleUV, vec2(0.0))) && all(lessThanEqual(sampleUV, vec2(1.0)))) {
+            vec3 blurred = mappedColor(sampleUV);
+            outputCol = mix(outputCol, blurred, blend);
+          }
+        } else {
+          // Four taps are enough for a bounded shutter without evaluating the
+          // full post pipeline twelve times. There is deliberately no
+          // previous-frame exposure here: that required an extra capture pass
+          // and could recursively smear lightning after the camera stopped.
+          const int TAPS = 4;
+          vec3 acc = vec3(0.0);
+          float coveredWeight = 0.0;
+          for (int i = 0; i < TAPS; i++) {
+            float t = (float(i) + 0.5) / float(TAPS);
+            // A triangular shutter weights the center of the exposure most
+            // heavily, avoiding the hard, equally-bright tail of a box filter.
+            float tapWeight = 1.0 - abs(2.0 * t - 1.0);
+            vec2 sampleUV = texCoord - trail * t;
+            if (all(greaterThanEqual(sampleUV, vec2(0.0))) && all(lessThanEqual(sampleUV, vec2(1.0)))) {
+              acc += mappedColor(sampleUV) * tapWeight;
+              coveredWeight += tapWeight;
+            }
+          }
+          if (coveredWeight > 0.0) {
+            vec3 blurred = acc / coveredWeight;
+            outputCol = mix(outputCol, blurred, blend);
+          }
         }
-      }
-      if (coveredWeight > 0.0) {
-        vec3 blurred = acc / coveredWeight;
-        // Smoothly fade the effect below one display pixel of motion.
-        float blend = smoothstep(0.1, 1.0, length(trailPixels));
-        outputCol = mix(outputCol, blurred, blend);
       }
     }
   }
