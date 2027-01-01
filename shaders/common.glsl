@@ -343,11 +343,14 @@ float lightningStrikeTemperature(vec4 strike, vec4 meta)
 }
 
 // Tanner Helland's blackbody fit, converted from sRGB to linear RGB and
-// normalized by the largest linear component. Normalizing blue alone (the old
-// implementation) lets red exceed one at warm temperatures and makes the HDR
-// core wash out. Normalizing the maximum preserves a unit radiance peak while
-// retaining the temperature's actual chromaticity, including deep blue at hot
-// lightning temperatures.
+// normalized by the largest linear component. The raw spectrum is useful for
+// warm objects, but a literal 25–70 kK discharge spectrum is extremely blue and
+// makes the visible channel (and the light it throws on clouds) look like a
+// coloured LED. Real high-current channels have a blue-white halo and a nearly
+// white-hot core. Keep the temperature-dependent chromaticity, then gently
+// desaturate it toward that hot-core appearance. Blue remains the unit peak at
+// discharge temperatures, so the existing HDR radiance and bloom gains retain
+// their meaning; warm blackbody colours are unchanged.
 vec3 planckBlackbody(float kelvin)
 {
   if (isnan(kelvin) || isinf(kelvin))
@@ -369,7 +372,18 @@ vec3 planckBlackbody(float kelvin)
   rgb = clamp(rgb / 255.0, 0.0, 1.0);
   vec3 linearRgb = pow(rgb, vec3(2.2));
   float peak = max(linearRgb.r, max(linearRgb.g, linearRgb.b));
-  return linearRgb / max(peak, 1e-4);
+  vec3 color = linearRgb / max(peak, 1e-4);
+
+  // The visible return stroke is not a idealized blackbody spectrum seen
+  // through a prism. Blend in a cool white core as the channel gets hotter;
+  // retain a little violet-blue at the halo temperatures. The second, weaker
+  // blend makes very hot superbolts approach neutral white without clipping
+  // the hue or changing their unit radiance peak.
+  float hotChannel = smoothstep(10000.0, 45000.0, kelvin);
+  color = mix(color, vec3(1.0, 0.95, 1.0), 0.78 * hotChannel);
+  float whiteHotCore = 0.45 * smoothstep(45000.0, 180000.0, kelvin);
+  color = mix(color, vec3(1.0), whiteHotCore);
+  return color / max(max(color.r, max(color.g, color.b)), 1e-4);
 }
 
 // Variant glow is shared by the per-strike state pass and the display fallback.

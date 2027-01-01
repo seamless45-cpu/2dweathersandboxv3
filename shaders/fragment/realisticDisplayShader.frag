@@ -144,6 +144,88 @@ vec3 onLight; // extra light that lights up objects, just like sunlight and shad
 bool lightningStrikeActive = true;
 int lightningStrikeSlotLimit = LIGHTNING_SLOTS;
 vec3 rodGlow = vec3(0.0); // the rod's own light (tip corona, strike surge): drawn over whatever stands in front of it
+
+// Fireworks are display-only HDR light, not weather-simulation particles. The
+// CPU owns at most eight short-lived events and uploads their current ages;
+// this function is entirely skipped when there is no active event. Keeping the
+// result in rodGlow is intentional: it is additive light which remains in the
+// bolt-free background, so lightning coverage cannot subtract a firework.
+#define FIREWORK_SLOTS 8
+uniform int fireworkCount;
+uniform vec4 fireworkEvents[FIREWORK_SLOTS];  // launch xy, launch age, burst age
+uniform vec4 fireworkStyles[FIREWORK_SLOTS]; // burst xy, intensity, total duration
+
+vec3 fireworkRadiance()
+{
+  vec3 radiance = vec3(0.0);
+  if (fireworkCount <= 0)
+    return radiance;
+
+  for (int i = 0; i < FIREWORK_SLOTS; i++) {
+    if (i >= fireworkCount)
+      continue;
+    vec4 event = fireworkEvents[i];
+    vec4 style = fireworkStyles[i];
+    float age = max(event.z, 0.0);
+    float burstAge = event.w;
+    float duration = max(style.w, 0.1);
+    float intensity = clamp(style.z, 1.0, 12.0);
+    float seed = fract(event.x * 17.17 + event.y * 31.31 +
+                       style.x * 13.7 + style.y * 7.1);
+    vec3 tint = hsv2rgb(vec3(fract(seed + 0.08), 0.72, 1.0));
+    vec2 launch = event.xy;
+    vec2 burst = style.xy;
+
+    if (burstAge < 0.0) {
+      // A short rising rocket and a bounded trail. The flight time is recovered
+      // from the two uploaded ages, so duration changes need no extra uniform.
+      float flight = max(age - burstAge, 0.001);
+      float t = clamp(age / flight, 0.0, 1.0);
+      vec2 rocket = mix(launch, burst, t);
+      rocket.x += sin(t * 3.14159265) * 0.008 * (seed - 0.5);
+      vec2 rocketDelta = (texCoord - rocket) * resolution;
+      float head = exp(-dot(rocketDelta, rocketDelta) * 1.8);
+
+      vec2 trailDelta = (texCoord - launch) * resolution;
+      vec2 trailVector = (rocket - launch) * resolution;
+      float trailT = clamp(dot(trailDelta, trailVector) /
+                           max(dot(trailVector, trailVector), 1e-4), 0.0, 1.0);
+      vec2 closest = trailVector * trailT;
+      float trailDistance = length(trailDelta - closest);
+      float trail = exp(-trailDistance * trailDistance * 2.5) * (1.0 - t * 0.65);
+      float launchFade = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.82, 1.0, t));
+      radiance += mix(vec3(1.0, 0.42, 0.10), tint, 0.35) *
+                  (head * 35.0 + trail * 8.0) * (intensity / 12.0) * launchFade;
+    } else {
+      // Radial sparks expand quickly, then fade over the remainder of the
+      // requested duration. Angular rays keep the cost fixed rather than
+      // allocating dozens of particle uniforms or drawing another pass.
+      float life = clamp(1.0 - age / duration, 0.0, 1.0);
+      if (life > 0.0) {
+        vec2 delta = (texCoord - burst) * resolution;
+        float radiusFromCenter = length(delta);
+        float maxRadius = min(resolution.x, resolution.y) * 0.16;
+        float expansion = 1.0 - exp(-burstAge * 5.0);
+        float radius = maxRadius * expansion;
+        float angle = atan(delta.y, delta.x);
+        float spokes = 18.0 + floor(seed * 12.0);
+        float ray = pow(max(cos(angle * spokes + seed * 6.2831853), 0.0), 10.0);
+        float head = exp(-abs(radiusFromCenter - radius) * 1.4);
+        float tail = exp(-max(radius - radiusFromCenter, 0.0) * 0.18) *
+                     step(radiusFromCenter, radius);
+        float core = exp(-radiusFromCenter * radiusFromCenter /
+                         max(maxRadius * maxRadius * 0.015, 1e-4));
+        float twinkle = 0.65 + 0.35 * sin(burstAge * 35.0 + seed * 20.0 +
+                                         radiusFromCenter * 0.7);
+        float fade = life * life;
+        float burstLight = (ray * (head + tail * 0.22) * twinkle + core * 1.8) * fade;
+        radiance += tint * burstLight * (8.0 + intensity * 2.0);
+      }
+    }
+  }
+  return radiance;
+}
+
 // Derivatives captured before any divergent strike, terrain or cloud branches.
 // These describe one actual HDR render-target pixel, including render scale/zoom.
 vec2 screenTexDx, screenTexDy;
@@ -2087,7 +2169,10 @@ void main()
   }
 #endif
 
-  if (!skipAboveSky) {
+  // Above-sky fragments normally skip the object/composition block. An active
+  // firework is additive sky light too, so opt those fragments back in; with
+  // no rods or power lines the object loops remain empty.
+  if (!skipAboveSky || fireworkCount > 0) {
 #ifndef DISABLE_POWER_LINES_DISPLAY
   if (powerLineCount > 0) {
     float worldScaleX = 1.0 / max(aspectRatios[0], 1e-4);
@@ -2381,6 +2466,9 @@ void main()
     }
   }
 #endif
+  // Additive display light only. It deliberately does not enter emittedLight:
+  // emittedLight is the lightning channel used by the coverage resolve.
+  rodGlow += fireworkRadiance();
   opacity = clamp(opacity, 0.0, 1.0);
   if (opacity == 0.0 && all(equal(emittedLight, vec3(0.0))) && all(equal(rodGlow, vec3(0.0)))) {
     // Transparent clear air: skip lightTex, ambientLightTex, softHdrClamp, and all three MRT framebuffer blends.
