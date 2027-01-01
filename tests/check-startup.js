@@ -9,13 +9,16 @@
 // every simulation start, while every pin suite in tests/ stayed green —
 // because none of them ran the startup path at all. This suite runs it.
 //
-// Five phases, each with a fresh sandbox:
+// Eight phases, each with a fresh sandbox:
 //   A. happy path — every file loads, startup completes, no alert
 //   B. one flaky shader request — retried, startup still completes
 //   C. one shader that always fails — startup shows the alert naming the file,
 //      and the Start button is re-enabled afterwards
 //   D. an image that always fails — same surface (alert naming the image)
 //   E. oversized HDR target — startup degrades down the scale ladder and completes
+//   F. missing float-blend extension — startup still completes
+//   G. unsupported precipitation framebuffer — a useful alert is shown
+//   H. viewport resize during shader loading — deferred until programs exist
 //
 // Usage:  node tests/check-startup.js
 
@@ -204,6 +207,11 @@ function makeFakeElement(tag) {
 // ---------------------------------------------------------------------
 function runStartup(phase) {
   const options = typeof phase === 'object' ? phase : {};
+  const earlyResize = options.earlyResize === true;
+  const windowListeners = new Map();
+  const animationFrameCallbacks = [];
+  const resizeSettleCallbacks = [];
+  let earlyResizeFired = false;
   const failFetchOnce = new Set(options.failFetchOnce || []);
   const failFetchAlways = new Set(options.failFetchAlways || []);
   const failImagesAlways = new Set(options.failImagesAlways || []);
@@ -323,9 +331,35 @@ function runStartup(phase) {
     get src() { return ''; }
   }
 
+  const flushEarlyResize = () => {
+    if (!earlyResize || earlyResizeFired) return;
+    earlyResizeFired = true;
+    spy.earlyResizeFired = true;
+    try {
+      // This runs after the app has registered its resize listener, but before
+      // the shader Promise.all() has created boundaryProgram. Change the fake
+      // canvas rect too: an unchanged size returns before touching programs.
+      const canvasElement = knownIds.mainCanvas;
+      if (canvasElement) {
+        canvasElement.getBoundingClientRect = () => ({
+          width: 1000, height: 600, left: 0, top: 0, right: 1000, bottom: 600
+        });
+      }
+      spy.earlyResizeCanvasChanged = !!canvasElement;
+      for (const listener of windowListeners.get('resize') || []) listener({});
+      for (const callback of animationFrameCallbacks.splice(0)) callback(0);
+      for (const callback of resizeSettleCallbacks.splice(0)) callback();
+    } catch (error) {
+      // A browser reports an event-handler exception as a page error. Preserve
+      // it in the spy instead of turning it into a shader-fetch retry.
+      spy.earlyResizeError = error;
+    }
+  };
+
   const fakeFetch = async (url) => {
     const clean = String(url).split('?')[0].split('#')[0];
     spy.fetchCalls.push(clean);
+    if (clean === 'shaders/fragment/velocityShader.frag') flushEarlyResize();
     const count = (spy.fetchAttempts.get(clean) || 0) + 1;
     spy.fetchAttempts.set(clean, count);
     const fail = failFetchAlways.has(clean) || (failFetchOnce.has(clean) && count === 1);
@@ -370,8 +404,13 @@ function runStartup(phase) {
   const realSetTimeout = setTimeout;
   // Near-zero delays so retries and backoff stay deterministic in tests.
   // Not unref'd: an await in the startup path must be able to keep the loop alive.
-  const fastSetTimeout = (fn, ms, ...args) =>
-    realSetTimeout(fn, Math.min(ms === undefined ? 0 : ms, 1), ...args);
+  const fastSetTimeout = (fn, ms, ...args) => {
+    if (earlyResize && ms === 120) {
+      resizeSettleCallbacks.push(() => fn(...args));
+      return resizeSettleCallbacks.length;
+    }
+    return realSetTimeout(fn, Math.min(ms === undefined ? 0 : ms, 1), ...args);
+  };
 
   const consoleSpy = {
     log() {}, info() {}, warn() {},
@@ -403,7 +442,13 @@ function runStartup(phase) {
     clearTimeout: () => {},
     setInterval: () => 1,
     clearInterval: () => {},
-    requestAnimationFrame: () => 1,
+    requestAnimationFrame: (callback) => {
+      if (earlyResize) {
+        animationFrameCallbacks.push(callback);
+        return animationFrameCallbacks.length;
+      }
+      return 1;
+    },
     cancelAnimationFrame: () => {},
     performance: { now: () => Date.now() },
     URL, URLSearchParams, TextDecoder, TextEncoder, Headers, Response, Request,
@@ -418,9 +463,19 @@ function runStartup(phase) {
   sandbox.window.innerWidth = 1600;
   sandbox.window.innerHeight = 900;
   sandbox.window.AudioContext = FakeAudioContext;
-  sandbox.window.addEventListener = () => {};
-  sandbox.window.removeEventListener = () => {};
-  sandbox.addEventListener = () => {};
+  const addWindowListener = (type, listener) => {
+    if (!windowListeners.has(type)) windowListeners.set(type, []);
+    windowListeners.get(type).push(listener);
+  };
+  const removeWindowListener = (type, listener) => {
+    const listeners = windowListeners.get(type) || [];
+    const index = listeners.indexOf(listener);
+    if (index >= 0) listeners.splice(index, 1);
+  };
+  sandbox.window.addEventListener = addWindowListener;
+  sandbox.window.removeEventListener = removeWindowListener;
+  sandbox.addEventListener = addWindowListener;
+  sandbox.removeEventListener = removeWindowListener;
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
@@ -437,7 +492,10 @@ function runStartup(phase) {
 
   return Promise.resolve()
     .then(() => loadData())
-    .then(() => ({ spy, settled: true, error: null }))
+    .then(() => {
+      spy.finalCanvasSize = knownIds.mainCanvas ? [knownIds.mainCanvas.width, knownIds.mainCanvas.height] : null;
+      return { spy, settled: true, error: null };
+    })
     .catch((error) => ({ spy, settled: false, error }));
 }
 
@@ -504,6 +562,19 @@ function assertStartupCompleted(name, result) {
   assertStartupCompleted('no float-blend extension', F);
   const G = await runStartup({ incompletePrecipitation: true });
   check('unsupported precipitation framebuffer gives a useful error', G.settled && G.spy.alertCalls.some(message => message.includes('Precipitation framebuffer')));
+
+  // ---------------------------------------------------------
+  // phase H: a viewport resize arrives after the resize listener is installed
+  // but while shader loading has not yet created boundaryProgram.
+  // ---------------------------------------------------------
+  const H = await runStartup({ earlyResize: true });
+  assertStartupCompleted('early resize during shader loading', H);
+  check('early resize: the test reached the vulnerable loading window', H.spy.earlyResizeFired === true && H.spy.earlyResizeCanvasChanged === true);
+  check('early resize: no uncaught resize exception', !H.spy.earlyResizeError,
+        H.spy.earlyResizeError && H.spy.earlyResizeError.message);
+  check('early resize: final startup pass applies the deferred viewport size',
+        H.spy.finalCanvasSize && H.spy.finalCanvasSize[0] === 1000 && H.spy.finalCanvasSize[1] === 600,
+        JSON.stringify(H.spy.finalCanvasSize));
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

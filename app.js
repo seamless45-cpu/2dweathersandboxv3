@@ -4743,6 +4743,11 @@ async function prepareSounding()
 
 async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initialRainDrops, initialWorldFlags = null)
 {
+  // Resize observers can fire while shaders and programs are still being
+  // initialized. Defer canvas reallocation until the final startup pass so an
+  // early event cannot touch let-bound programs before their declarations run.
+  let renderResourcesReady = false;
+
   // A new simulation starts with the procedural sky; local media belongs to the
   // previous simulation's session and cannot be restored from a save file.
   clearBackgroundMedia();
@@ -9541,6 +9546,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function resizeSimulationCanvases(force = false)
   {
     resizeAnimationFrame = undefined;
+    if (!renderResourcesReady)
+      return;
     const {displayWidth, displayHeight} = syncCanvasAspect();
     const pixelRatio = getRenderPixelRatio();
     const width = Math.max(1, Math.floor(displayWidth * pixelRatio));
@@ -12669,8 +12676,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-26.91'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.91')
+    loadSourceFile('shaders/common.glsl?v=2026-12-26.92'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.92')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -14112,7 +14119,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getPreGeneratedLightningManifest()
   {
     if (!preGeneratedLightningManifestPromise) {
-      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.91')
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.92')
         .then(response => {
           if (!response.ok)
             throw new Error(`Lightning artwork manifest returned ${response.status}`);
@@ -14132,7 +14139,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
     if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
       throw new Error(`Missing pre-rendered lightning tile ${index}`);
-    const image = await loadImage(entry.image + '?v=2026-12-26.91');
+    const image = await loadImage(entry.image + '?v=2026-12-26.92');
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     let width = entry.width, height = entry.height;
     if (mobileArtwork || width > maxTexture || height > maxTexture) {
@@ -14214,7 +14221,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lightningGeneratorWorker;
     try {
-      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.91');
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.92');
     } catch (error) {
       lightningTextureFailures++;
       lightningTextureLastStart = performance.now() + 6000;
@@ -15889,6 +15896,9 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   requestAnimationFrame(draw);
   await loadingBar.set(100, 'Simulation ready');
   await loadingBar.remove(true);
+  // Apply the latest viewport only after every program used by the resize path
+  // has been initialized. Early resize events were deliberately deferred above.
+  renderResourcesReady = true;
   resizeSimulationCanvases();
 
   // Lightning snapshots are harvested at a frame boundary, before this frame's
@@ -18713,7 +18723,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.91');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.92');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
