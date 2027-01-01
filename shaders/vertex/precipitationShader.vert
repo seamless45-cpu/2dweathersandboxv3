@@ -84,11 +84,13 @@ float severeWeatherRainMask(vec2 p)
 {
   float mask = 0.0;
   for (int swIndex = 0; swIndex < severeWeatherCount; swIndex++) {
-    vec4 swInfo = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2, 0), 0);
+    // Reject vertically empty droplets with the metadata first. The position
+    // fetch is unnecessary until an event can actually contribute a mask.
     vec4 swMeta = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2 + 1, 0), 0);
     float swStrength = abs(swMeta.w);
     if (swStrength < 0.00001 || p.y < swMeta.z - 0.5 / resolution.y || p.y > swMeta.y + 0.5 / resolution.y)
       continue;
+    vec4 swInfo = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2, 0), 0);
     float dx = p.x - swInfo.x;
     if (severeWeatherWrapHorizontally)
       dx = mod(dx + 0.5, 1.0) - 0.5;
@@ -161,9 +163,15 @@ void main()
     // spawn. Avoid the second random texture fetch and temperature work; the
     // brush can override cloud requirements, so it keeps the full path.
     water = texture(waterTex, texCoord);
-    float severeRainMask = severeWeatherRainMask(texCoord);
-    float severeRainRoll = random2d(vec2(mass[WATER] * 1.71 + 3.3, mass[ICE] * 2.13 + iterNum * 0.77));
-    bool severeRain = severeRainMask > 0.0 && severeRainRoll < severeRainMask * 0.08;
+    // There is no event work in an ordinary clear-weather frame. When events
+    // exist, only a droplet inside a rain shaft needs the random roll; the
+    // roll expression and threshold are unchanged for droplets that spawn.
+    float severeRainMask = severeWeatherCount > 0 ? severeWeatherRainMask(texCoord) : 0.0;
+    bool severeRain = false;
+    if (severeRainMask > 0.0) {
+      float severeRainRoll = random2d(vec2(mass[WATER] * 1.71 + 3.3, mass[ICE] * 2.13 + iterNum * 0.77));
+      severeRain = severeRainRoll < severeRainMask * 0.08;
+    }
     if (precipBrushActive != 1 && !severeRain && water[CLOUD] <= min(aboveZeroThreshold, subZeroThreshold)) {
       gl_PointSize = 1.0;
       feedback[MASS] = 1.0;

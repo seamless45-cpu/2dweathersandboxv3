@@ -290,21 +290,24 @@ void main()
     // accumulating unbounded velocity. Solid cells never enter this branch.
     if (severeWeatherCount > 0) {
       for (int swIndex = 0; swIndex < severeWeatherCount; swIndex++) {
-        vec4 swInfo = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2, 0), 0);
+        // The metadata is enough to reject almost all of the grid before
+        // fetching the position/radius texel. Besides saving a fetch, this
+        // keeps the expensive horizontal and pulse work out of empty air.
         vec4 swMeta = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2 + 1, 0), 0);
         float swStrength = abs(swMeta.w);
         if (swStrength < 0.00001)
           continue;
+        float swBottom = swMeta.z;
+        float swTop = swMeta.y;
+        if (texCoord.y < swBottom - 0.5 / resolution.y || texCoord.y > swTop + 0.5 / resolution.y)
+          continue;
+        vec4 swInfo = texelFetch(severeWeatherDataTex, ivec2(swIndex * 2, 0), 0);
         float swDx = texCoord.x - swInfo.x;
         if (severeWeatherWrapHorizontally)
           swDx = mod(swDx + 0.5, 1.0) - 0.5;
         float swDxCells = swDx * resolution.x;
         float swRadiusX = max(swInfo.z * resolution.x, 1.0);
         float swNx = swDxCells / swRadiusX;
-        float swBottom = swMeta.z;
-        float swTop = swMeta.y;
-        if (texCoord.y < swBottom - 0.5 / resolution.y || texCoord.y > swTop + 0.5 / resolution.y)
-          continue;
         float swDepth = max(swTop - swBottom, 0.0001);
         float swVertical = clamp((texCoord.y - swBottom) / swDepth, 0.0, 1.0);
         // A small coherent pulse keeps the persistent forcing alive without
