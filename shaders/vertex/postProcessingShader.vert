@@ -4,23 +4,14 @@ precision highp float;
 layout(location = 0) in vec2 vertPosition;
 layout(location = 1) in vec2 vertTexCoord;
 
-uniform vec2 texelSize;
-
-// normalized texure positions. p = plus 1      m = minus 1
-out vec2 texCoord;     // this
-out vec2 texCoordXmY0; // left
-out vec2 texCoordXpY0; // right
-out vec2 texCoordX0Yp; // up
-out vec2 texCoordX0Ym; // down
+// Keep the post-processing interface to one highp varying. Some mobile drivers
+// reject links when unused vertex outputs change the varying layout or when the
+// stages infer different precisions. Bloom computes neighbor UVs from texCoord
+// and texelSize instead.
+out highp vec2 texCoord;
 
 void main()
 {
   texCoord = vertTexCoord;
-
-  texCoordXmY0 = texCoord + vec2(-texelSize.x, 0.0);
-  texCoordXpY0 = texCoord + vec2(texelSize.x, 0.0);
-  texCoordX0Yp = texCoord + vec2(0.0, texelSize.y);
-  texCoordX0Ym = texCoord + vec2(0.0, -texelSize.y);
-
   gl_Position = vec4(vertPosition, 0.0, 1.0);
 }

@@ -2,15 +2,12 @@
 precision mediump float;
 precision mediump sampler2D;
 
-// in vec2 texCoord;     // this
-in vec2 texCoordXmY0; // left
-in vec2 texCoordX0Ym; // down
-in vec2 texCoordXpY0; // right
-in vec2 texCoordX0Yp; // up
+in highp vec2 texCoord;
 
 out vec4 fragmentColor;
 
 uniform sampler2D bloomTexture;
+uniform vec2 texelSize;
 
 // A NaN sample in the bloom pyramid smears across the whole frame as it
 // iterates down the chain. Treat non-finite taps as black so a single bad
@@ -24,10 +21,14 @@ vec4 finiteTap(vec2 uv)
 
 void main()
 {
+  // Derive neighbor UVs here instead of exporting four unused varyings from
+  // the shared post vertex shader. The arithmetic is identical to the old
+  // vertex-shader UVs, including the direction of Y.
+  vec2 stepUv = texelSize;
   vec4 sum = vec4(0.0);
-  sum += finiteTap(texCoordXmY0);
-  sum += finiteTap(texCoordX0Ym);
-  sum += finiteTap(texCoordXpY0);
-  sum += finiteTap(texCoordX0Yp);
+  sum += finiteTap(texCoord - vec2(stepUv.x, 0.0));
+  sum += finiteTap(texCoord - vec2(0.0, stepUv.y));
+  sum += finiteTap(texCoord + vec2(stepUv.x, 0.0));
+  sum += finiteTap(texCoord + vec2(0.0, stepUv.y));
   fragmentColor = sum * 0.25;
 }

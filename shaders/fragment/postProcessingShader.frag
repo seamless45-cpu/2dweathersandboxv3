@@ -3,7 +3,7 @@ precision highp float;
 precision highp sampler2D;
 precision highp isampler2D;
 
-in vec2 texCoord;        // this
+in highp vec2 texCoord;  // this
 
 uniform vec2 resolution; // sim resolution
 uniform vec2 texelSize;

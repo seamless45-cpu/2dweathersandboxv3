@@ -2,11 +2,7 @@
 precision highp float;
 precision highp sampler2D;
 
-in vec2 texCoord;     // this
-in vec2 texCoordXmY0; // left
-in vec2 texCoordX0Ym; // down
-in vec2 texCoordXpY0; // right
-in vec2 texCoordX0Yp; // up
+in highp vec2 texCoord;
 
 uniform sampler2D hdrTex;
 // Bolt-free HDR background. Equal to hdrTex when no lightning coverage target is active.

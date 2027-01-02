@@ -197,4 +197,44 @@ function programHarness(infoLog, glError) {
   console.log('OK   full post-processing link failure uses the compatibility program');
 }
 
+// The post vertex shader is shared by the full post pass, its compatibility
+// fallback, bright-pass isolation and bloom blur. Keep its varying interface
+// minimal: an unused-output layout has triggered empty-log link failures on
+// mobile drivers, and the fallback must use the same compatible interface.
+{
+  const vertex = fs.readFileSync(path.join(ROOT, 'shaders/vertex/postProcessingShader.vert'), 'utf8');
+  const compatibility = app.match(/const POST_PROCESSING_COMPATIBILITY_FRAGMENT_SOURCE = `([\s\S]*?)`;/);
+  assert(compatibility, 'missing post-processing compatibility source');
+  const fragments = [
+    fs.readFileSync(path.join(ROOT, 'shaders/fragment/postProcessingShader.frag'), 'utf8'),
+    compatibility[1],
+    fs.readFileSync(path.join(ROOT, 'shaders/fragment/isolateBrightPartsShader.frag'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'shaders/fragment/bloomBlurShader.frag'), 'utf8')
+  ];
+  const names = (source, direction) => [...source.matchAll(
+    new RegExp('^\\s*' + direction + '\\s+(?:(?:highp|mediump|lowp)\\s+)?vec2\\s+(\\w+)\\s*;', 'gm')
+  )].map(match => match[1]);
+  for (const source of [vertex, ...fragments])
+    assert.match(source, /^(?:out|in) highp vec2 texCoord;/m,
+      'post UV precision must match at both stages');
+  const outputs = names(vertex, 'out');
+  assert.deepStrictEqual(outputs, ['texCoord']);
+  for (const fragment of fragments) {
+    const inputs = names(fragment, 'in');
+    assert(inputs.includes('texCoord'));
+    assert(inputs.every(name => outputs.includes(name)),
+      'fragment input has no matching post vertex output: ' + inputs.join(', '));
+  }
+  const bloom = fragments[3];
+  assert.match(bloom, /uniform vec2 texelSize;/);
+  for (const tap of [
+    'finiteTap(texCoord - vec2(stepUv.x, 0.0))',
+    'finiteTap(texCoord - vec2(0.0, stepUv.y))',
+    'finiteTap(texCoord + vec2(stepUv.x, 0.0))',
+    'finiteTap(texCoord + vec2(0.0, stepUv.y))'
+  ])
+    assert(bloom.includes(tap), 'bloom lost its neighbor tap: ' + tap);
+  console.log('OK   post programs share one varying and bloom keeps four neighbor taps');
+}
+
 console.log('\nInitialization resilience checks passed');
