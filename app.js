@@ -4247,33 +4247,45 @@ let gpuFrameFences = [];
 //
 // Starvation guard: on a device where the GPU is *always* a frame behind, deferring
 // forever would silently stop thunder, camera shake and rod captures. After
-// GPU_DOWNLOAD_STARVE_FRAMES consecutive deferred frames one download is allowed through
-// regardless - a late hitch beats a missing feature.
+// GPU_DOWNLOAD_STARVE_FRAMES consecutive deferred frames one shared retry is allowed
+// through, then a fresh deferral window starts - a late hitch beats a missing feature,
+// without turning a permanently busy GPU into a synchronous poll on every tick.
 const GPU_DOWNLOAD_STARVE_FRAMES = 4;
 let gpuQueueBusy = false;
 let gpuDownloadDeferralFrames = 0;
 let gpuDownloadDeferralsTotal = 0;
 let gpuDownloadForcedTotal = 0;
 let gpuDeferralLoggedThisFrame = false;
+let gpuDownloadForcedThisFrame = false;
 
 function gpuDownloadsDeferred()
 {
   if (!gpuQueueBusy) {
     gpuDownloadDeferralFrames = 0; // the GPU caught up: nothing is starving
+    gpuDownloadForcedThisFrame = false;
     return false;
   }
+  // Every consumer in one animation-frame pass must make the same decision. In
+  // particular, a forced retry must not be consumed by the first poller while
+  // the remaining pollers start downloading again on the next call. Clear the
+  // forced marker when starting a new busy decision as well as at the frame
+  // boundary, so a gate used by a non-draw caller cannot inherit an old retry.
+  if (!gpuDeferralLoggedThisFrame)
+    gpuDownloadForcedThisFrame = false;
+  if (gpuDeferralLoggedThisFrame)
+    return !gpuDownloadForcedThisFrame;
+  gpuDeferralLoggedThisFrame = true;
   if (gpuDownloadDeferralFrames >= GPU_DOWNLOAD_STARVE_FRAMES) {
-    if (!gpuDeferralLoggedThisFrame) {
-      gpuDeferralLoggedThisFrame = true;
-      gpuDownloadForcedTotal++;
-    }
-    return false; // starving: let this one through
+    // Allow one retry, then start a fresh deferral window. Returning false on
+    // every later call would turn a permanently busy GPU into a per-tick poll
+    // of queries and fences, which is itself a synchronous GPU round trip.
+    gpuDownloadForcedTotal++;
+    gpuDownloadForcedThisFrame = true;
+    gpuDownloadDeferralFrames = 0;
+    return false;
   }
-  if (!gpuDeferralLoggedThisFrame) {
-    gpuDeferralLoggedThisFrame = true;
-    gpuDownloadDeferralFrames++;
-    gpuDownloadDeferralsTotal++;
-  }
+  gpuDownloadDeferralFrames++;
+  gpuDownloadDeferralsTotal++;
   return true;
 }
 
@@ -16071,7 +16083,11 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     if (gpuDownloadsDeferred())
       return;
     acknowledgeManualLightning(manualLightningReadback.poll());
-    pollTornadoGate();
+    // This batch runs on cap/fence-skipped ticks, which return before a frame
+    // fence is added. Do not poll tornadoGate() here: a completed gate can
+    // dispatch another scan, and that new query would otherwise be polled again
+    // on the next skipped tick with gpuQueueBusy still false.
+    // The rendered-frame path below owns both harvesting and dispatching it.
     pollTornadoScan();
     if (pendingTerrainColumnReads.length)
       pollTerrainColumnReads();
@@ -16133,6 +16149,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // Download sites consult it through gpuDownloadsDeferred().
     gpuQueueBusy = gpuFrameFences.length > 0;
     gpuDeferralLoggedThisFrame = false;
+    gpuDownloadForcedThisFrame = false;
     pollDropletFollow();
     pollWeatherBalloonReadback();
     const renderCap = maximumFrameRateValue(guiControls.maxFrameRate);
@@ -16446,14 +16463,18 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
       // Harvest fenced tornado readbacks regardless of the pause state, so a
       // batch requested just before the pause can never strand itself. Both
-      // polls are a single clientWaitSync when nothing is in flight.
-      gpuProfiler.cpuBegin('tornado readbacks');
-      pollTornadoGate();
-      pollTornadoScan();
-      pollTornadoSteering();
-      pollTornadoDamage();
-      pollStormLabelScan();
-      gpuProfiler.cpuEnd('tornado readbacks');
+      // polls are a single clientWaitSync when nothing is in flight. Use the
+      // same per-frame download decision as the skipped-frame batch: polling
+      // these statuses on every busy rendered frame reintroduces the stall.
+      if (!gpuDownloadsDeferred()) {
+        gpuProfiler.cpuBegin('tornado readbacks');
+        pollTornadoGate();
+        pollTornadoScan();
+        pollTornadoSteering();
+        pollTornadoDamage();
+        pollStormLabelScan();
+        gpuProfiler.cpuEnd('tornado readbacks');
+      }
 
       if (!guiControls.paused) { // Simulation part
 
@@ -17012,7 +17033,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
         // the slot manager pulls it from the bounded artificial queue and the
         // strike lands on the rod's tip. Runs once per frame (not per
         // iteration), throttled further by the per-rod cooldown.
-        pollGeneratorRodReadback();
+        if (!gpuDownloadsDeferred())
+          pollGeneratorRodReadback();
         if (iterNum > lastLightningGeneratorScanIteration + 2 && iterNum % 15 === 0) {
           lastLightningGeneratorScanIteration = iterNum;
           tryLightningGeneratorStrike();

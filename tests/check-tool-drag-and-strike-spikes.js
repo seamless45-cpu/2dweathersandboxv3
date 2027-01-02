@@ -120,7 +120,7 @@ check('an idle GPU never defers a download', () => {
   assert.strictEqual(s.state().deferrals, 0);
 });
 
-check('a busy GPU defers, then starves the guard and forces one through', () => {
+check('a busy GPU defers, then starves the guard and retries once', () => {
   const s = loadGate();
   s.setBusy(true);
   const results = [];
@@ -128,10 +128,26 @@ check('a busy GPU defers, then starves the guard and forces one through', () => 
     s.newFrame();
     results.push(s.gate());
   }
-  // Four frames deferred, the fifth and everything after lets a download through.
-  assert.deepStrictEqual(results, [true, true, true, true, false, false, false, false]);
-  assert.strictEqual(s.state().deferrals, 4);
-  assert.strictEqual(s.state().forced, 4, 'each frame the guard let through is counted, not silent');
+  // Four frames defer, the fifth allows one shared retry, then a fresh window
+  // starts. A permanently busy GPU must not poll every tick forever.
+  assert.deepStrictEqual(results, [true, true, true, true, false, true, true, true]);
+  assert.strictEqual(s.state().deferrals, 7);
+  assert.strictEqual(s.state().forced, 1, 'the bounded retry is counted, not silent');
+});
+
+check('a forced retry is shared and does not leak into the next frame', () => {
+  const s = loadGate();
+  s.setBusy(true);
+  for (let frame = 0; frame < 4; frame++) {
+    s.newFrame();
+    assert.strictEqual(s.gate(), true);
+  }
+  s.newFrame();
+  assert.strictEqual(s.gate(), false, 'the starvation window opens the retry');
+  assert.strictEqual(s.gate(), false, 'every consumer shares that retry');
+  s.newFrame();
+  assert.strictEqual(s.gate(), true, 'the next busy frame starts a fresh deferral');
+  assert.strictEqual(s.gate(), true, 'the new deferral is shared too');
 });
 
 check('one deferral per frame, however many sites ask', () => {
@@ -164,6 +180,27 @@ check('the batch poller is gated as a whole', () => {
   assert(body.indexOf('if (gpuDownloadsDeferred())') < body.indexOf('acknowledgeManualLightning'),
     'the gate must come before any poll, or the first one still downloads');
   assert(firstStatement.length > 0);
+});
+
+check('skipped ticks harvest readbacks without submitting a new tornado query', () => {
+  const body = sliceBlock(app, 'function pollPendingGpuReadbacks()');
+  // This function is called by the cap/fence early-return paths, which do not
+  // add a frame fence. pollTornadoGate() can dispatch another scan, so leaving
+  // it here would poll that new query again on the next skipped tick.
+  assert(!/pollTornadoGate\(\)/.test(body),
+    'skipped-frame harvesting must leave tornado gate dispatch to a rendered frame');
+  assert(/pollTornadoScan\(\)/.test(body), 'already-fenced scan data must still be harvested');
+  const draw = sliceBlock(app, 'function draw(frameTimestamp)');
+  assert(/if \(!gpuDownloadsDeferred\(\)\) \{[\s\S]*?pollTornadoGate\(\);/.test(draw),
+    'the rendered-frame path must still harvest and dispatch the tornado gate');
+});
+
+check('direct tornado and generator-rod polls use the same busy-frame gate', () => {
+  const draw = sliceBlock(app, 'function draw(frameTimestamp)');
+  assert(/if \(!gpuDownloadsDeferred\(\)\) \{[\s\S]*?pollTornadoGate\(\);[\s\S]*?pollStormLabelScan\(\);/.test(draw),
+    'the direct tornado batch must be deferred as a whole');
+  assert(/if \(!gpuDownloadsDeferred\(\)\)\s*\n\s*pollGeneratorRodReadback\(\);/.test(draw),
+    'generator-rod status and download must not poll through a busy queue');
 });
 
 check('both lightning downloads are gated at the frame boundary', () => {
