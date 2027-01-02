@@ -47,7 +47,7 @@ const POST_PROCESSING_COMPATIBILITY_FRAGMENT_SOURCE = `#version 300 es
 precision highp float;
 precision highp sampler2D;
 
-in vec2 texCoord;
+in highp vec2 texCoord;
 uniform sampler2D hdrTex;
 uniform float exposure;
 uniform bool toneMappingEnabled;
@@ -12806,8 +12806,8 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
 
   // load shaders
   var [commonSource, commonDisplaySource] = await Promise.all([
-    loadSourceFile('shaders/common.glsl?v=2026-12-26.94'),
-    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.94')
+    loadSourceFile('shaders/common.glsl?v=2026-12-26.95'),
+    loadSourceFile('shaders/commonDisplay.glsl?v=2026-12-26.95')
   ]);
 
   let realisticDisplayShaderSource = '';
@@ -14249,7 +14249,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   function getPreGeneratedLightningManifest()
   {
     if (!preGeneratedLightningManifestPromise) {
-      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.94')
+      preGeneratedLightningManifestPromise = fetch('resources/lightning/artwork.json?v=2026-12-26.95')
         .then(response => {
           if (!response.ok)
             throw new Error(`Lightning artwork manifest returned ${response.status}`);
@@ -14269,7 +14269,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     const entry = manifest && Array.isArray(manifest.tiles) ? manifest.tiles[index] : null;
     if (!entry || !entry.image || !Array.isArray(entry.path) || entry.path.length !== 512)
       throw new Error(`Missing pre-rendered lightning tile ${index}`);
-    const image = await loadImage(entry.image + '?v=2026-12-26.94');
+    const image = await loadImage(entry.image + '?v=2026-12-26.95');
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     let width = entry.width, height = entry.height;
     if (mobileArtwork || width > maxTexture || height > maxTexture) {
@@ -14351,7 +14351,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
   {
     let lightningGeneratorWorker;
     try {
-      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.94');
+      lightningGeneratorWorker = new Worker('./lightningGenerator.js?v=2026-12-26.95');
     } catch (error) {
       lightningTextureFailures++;
       lightningTextureLastStart = performance.now() + 6000;
@@ -18925,7 +18925,7 @@ async function mainScript(initialBaseTex, initialWaterTex, initialWallTex, initi
     // cache after the sources change (e.g. the cloud-density lightning tuning)
     let shaderSource;
     try {
-      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.94');
+      shaderSource = await loadSourceFile(filename + '?v=2026-12-26.95');
     } catch (error) {
       if (OPTIONAL_SHADER_FILES.has(nameIn)) {
         console.error('Optional shader unavailable:', error.message);
